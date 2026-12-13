@@ -289,6 +289,7 @@ jobs:
 
   publish:
     needs: [version, toolchain]
+    if: always() && !cancelled() && needs.version.result == 'success' && needs.toolchain.result == 'success' && needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
