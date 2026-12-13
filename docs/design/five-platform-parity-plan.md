@@ -412,6 +412,20 @@ pnpm --filter @bake-native/e2e-tests exec e2e run --config e2e.react-shadcn.conf
 > - **Next Recommended Task**: `<Task ID>` — 다음 세션이 바로 집을 작업
 > ```
 
+### Iteration 40 — 2026-12-13 — `css-c1-paint` 6/6 `✓ same` (누적 316/385 = 82.1%) 및 Galaxy A18 `77a672951` 검증
+
+- **Android 실기기 Galaxy A18 (`77a672951`, 8/8 실행, 오류 0 · 플리커 0 px · 주입 차이 2/2 검출)**:
+  - `app-rtl-root` light/dark: **구조 차이 0건**(`document [1366, 844]`, `#root > div.app [976, 0, 390, 844]` Chromium 정확 일치). 잔여 픽셀(`2.177%`/`2.127%`)은 `commit.rs`가 `set_scroll_to`를 `apply_tree` 직전에 호출해 `maxScrollX == 0`으로 클램프되던 원인 확정(Wave 41 반영).
+  - `react-shadcn-data` light/dark: `BadgeCheckIcon` 12×12 SVG 차이 **0 px 완전 해소**(잔여 `0.084%`는 데스크톱 대비 흰색 텍스트 잉크 비율만).
+  - `showcase-motion` light/dark: 구조 차이 0건, 플리커 0 px.
+- **GPUI CSS 페인트 이펙트 파이프라인 (`bake-host-gpui`)**:
+  - `effects.rs` 신설: `bake_svg::BoxCanvas` 기반 오프스크린 스키아 동등 래스터라이저(`box-shadow` 외부/다중/inset, `outline` solid/dashed/dotted/rounded/`outline-offset`, W3C `filter` 컬러 매트릭스·가우시안 `blur`·`drop-shadow`, `raster_text_shadows`, 단위 테스트 4종 추가).
+  - `decorations.rs` · `element.rs` · `scene.rs` · `mac_glyphs.rs`: `Decoration::Effects`, `Decoration::Gradient`의 배경색 합성+둥근 모서리 마스크, `Decoration::Rounded`의 `padding_clip`(비대칭 테두리 `background-clip: padding-box`), 필터 컨테이너의 단순 자식 박스 합성(`effect_children`), 익명 텍스트 노드의 `text-shadow` 상속 및 CoreText 글리프 마스크 추출 연결.
+- **macOS `parity5` 검증**:
+  - **`css-c1-paint` 6 / 6 `✓ same`**(light/dark × phone/tablet/desktop 전부 통과, 누적 **316 / 385 = 82.1%**), `app-starter+mutated` **2 / 2 `✓ caught`**.
+- **다음 단계 (Wave 41)**:
+  - `bake-core` RTL 루트 `set_scroll_to`를 `apply_tree` 이후로 이동(Android/iOS `app-rtl-root` 초기 스크롤 `976` 동기화) + Android `word-break: break-all` + GPUI `font-face` 6셀 + `react-shadcn-dialog-open` (`backdrop-filter: blur`) + `tabs` 6셀.
+
 ### Iteration 39 — 2026-12-13 — `showcase-motion` 6/6 + `codex-relay` 데스크톱 4/4 `✓ same` (누적 310/385 = 80.5%) 및 `bake-core` RTL 루트 시프트
 
 - **전 플랫폼 코어 수정 (`bake-core`)**:

@@ -9,20 +9,54 @@ pub(crate) enum Decoration {
     Gradient {
         bg: Rare<BackgroundStyle>,
         radii: [f32; 4],
+        background: u32,
     },
     Rounded {
         radii: [f32; 4],
         widths: [f32; 4],
         border: u32,
         background: u32,
+        padding_clip: bool,
     },
+    Effects(Box<crate::effects::BoxEffectSpec>),
 }
 
 impl Decoration {
     fn raster(&self, w: u32, h: u32, scale: f32) -> Option<image::RgbaImage> {
         match self {
-            Self::Gradient { bg, radii } => {
+            Self::Gradient {
+                bg,
+                radii,
+                background,
+            } => {
                 let mut img = crate::gradients::raster(bg, w, h, scale);
+                let bg_a = ((background >> 24) & 0xFF) as u32;
+                if bg_a > 0 {
+                    let bg_r = ((background >> 16) & 0xFF) as u32;
+                    let bg_g = ((background >> 8) & 0xFF) as u32;
+                    let bg_b = (background & 0xFF) as u32;
+                    let raw: &mut [u8] = img.as_mut();
+                    for px in raw.chunks_exact_mut(4) {
+                        let sa = px[3] as u32;
+                        if sa == 255 {
+                            continue;
+                        }
+                        let inv = 255 - sa;
+                        let out_a = sa + (bg_a * inv + 127) / 255;
+                        if out_a == 0 {
+                            px.fill(0);
+                            continue;
+                        }
+                        let blend = |sc: u32, dc: u32| -> u8 {
+                            let premul = sc * sa + ((dc * bg_a + 127) / 255) * inv;
+                            ((premul + out_a / 2) / out_a).min(255) as u8
+                        };
+                        px[0] = blend(px[0] as u32, bg_b);
+                        px[1] = blend(px[1] as u32, bg_g);
+                        px[2] = blend(px[2] as u32, bg_r);
+                        px[3] = out_a as u8;
+                    }
+                }
                 if radii.iter().any(|&r| r > 0.0) {
                     let mut canvas =
                         bake_svg::BoxCanvas::new(w, h, bake_svg::Transform::IDENTITY, (0, 0))?;
@@ -53,22 +87,67 @@ impl Decoration {
                 widths,
                 border,
                 background,
+                padding_clip,
             } => {
                 let mut canvas =
                     bake_svg::BoxCanvas::new(w, h, bake_svg::Transform::IDENTITY, (0, 0))?;
-                // Paint the fill and border together. An opaque rounded border hides
-                // half its width of background, including along the antialiased arc.
-                bake_svg::paint_plain_box(
-                    &mut canvas,
-                    w as f32,
-                    h as f32,
-                    radii.map(|r| r * scale),
-                    widths.map(|b| b * scale),
-                    border.rotate_left(8),
-                    background.rotate_left(8),
-                );
+                if *padding_clip && widths.iter().any(|&b| b > 0.0) {
+                    let [bt, br, bb, bl] = widths.map(|b| (b * scale).max(0.0));
+                    let clamped = bake_svg::clamp_border_radii(
+                        w as f64,
+                        h as f64,
+                        radii.map(|r| (r * scale) as f64),
+                    )
+                    .map(|v| v as f32);
+                    let outer = bake_svg::RoundedRect::new(
+                        0.0,
+                        0.0,
+                        w as f32,
+                        h as f32,
+                        clamped.map(|v| (v, v)),
+                    );
+                    let inner = bake_svg::RoundedRect::new(
+                        bl,
+                        bt,
+                        (w as f32 - bl - br).max(0.0),
+                        (h as f32 - bt - bb).max(0.0),
+                        [
+                            ((clamped[0] - bl).max(0.0), (clamped[0] - bt).max(0.0)),
+                            ((clamped[1] - br).max(0.0), (clamped[1] - bt).max(0.0)),
+                            ((clamped[2] - br).max(0.0), (clamped[2] - bb).max(0.0)),
+                            ((clamped[3] - bl).max(0.0), (clamped[3] - bb).max(0.0)),
+                        ],
+                    );
+                    let argb_to_svg = |argb: u32| {
+                        bake_svg::SvgRgba::new(
+                            ((argb >> 16) & 0xFF) as f64 / 255.0,
+                            ((argb >> 8) & 0xFF) as f64 / 255.0,
+                            (argb & 0xFF) as f64 / 255.0,
+                            ((argb >> 24) & 0xFF) as f64 / 255.0,
+                        )
+                    };
+                    if (*background >> 24) > 0 {
+                        canvas.fill_rrect(&inner, argb_to_svg(*background));
+                    }
+                    if (*border >> 24) > 0 {
+                        canvas.fill_ring(&outer, &inner, argb_to_svg(*border));
+                    }
+                } else {
+                    // Paint the fill and border together. An opaque rounded border hides
+                    // half its width of background, including along the antialiased arc.
+                    bake_svg::paint_plain_box(
+                        &mut canvas,
+                        w as f32,
+                        h as f32,
+                        radii.map(|r| r * scale),
+                        widths.map(|b| b * scale),
+                        border.rotate_left(8),
+                        background.rotate_left(8),
+                    );
+                }
                 image::RgbaImage::from_raw(w, h, crate::images::straight_bgra(canvas.finish().data))
             }
+            Self::Effects(spec) => crate::effects::raster_box_effects(spec, scale),
         }
     }
 }
@@ -103,9 +182,9 @@ impl DecorationCache {
         // Bound texture dimensions even for a background spanning a long page.
         let scale = match decoration {
             Decoration::Gradient { .. } => scale.min(4096.0 / w.max(h)),
-            Decoration::Rounded { .. } => {
+            Decoration::Rounded { .. } | Decoration::Effects(_) => {
                 // Keep oversize layers on the GPU instead of resampling a thin border.
-                if w.max(h) * scale > 4096.0 || w * h * scale * scale > 1_048_576.0 {
+                if w.max(h) * scale > 4096.0 || w * h * scale * scale > 2_097_152.0 {
                     return None;
                 }
                 scale
@@ -140,6 +219,7 @@ mod tests {
             widths: [1.0; 4],
             border: 0xff1d1d1f,
             background: 0xfffde2e1,
+            padding_clip: false,
         };
         let image = card.raster(120, 35, 1.0).unwrap();
         assert_eq!(image.get_pixel(0, 0)[3], 0);
@@ -160,6 +240,7 @@ mod tests {
             widths: [1.0; 4],
             border: 0x80ff0000,
             background: 0,
+            padding_clip: false,
         };
         let image = ring.raster(32, 32, 2.0).unwrap();
         assert_eq!(image.get_pixel(1, 1)[3], 0);
@@ -177,7 +258,7 @@ mod tests {
                 bake_css::GradientStop { color: bake_css::Rgba::WHITE, position: None },
             ],
         });
-        let grad = Decoration::Gradient { bg, radii: [10.0; 4] };
+        let grad = Decoration::Gradient { bg, radii: [10.0; 4], background: 0 };
         let image = grad.raster(32, 32, 1.0).unwrap();
         assert_eq!(image.get_pixel(0, 0)[3], 0);
         assert_eq!(image.get_pixel(31, 0)[3], 0);

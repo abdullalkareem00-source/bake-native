@@ -785,8 +785,63 @@ fn paint_record(
         // Snap both box edges independently. Text keeps its fractional layout origin.
         let content_bounds = bounds;
         let bounds = if general_xform { bounds } else { snapped_box(bounds, window.scale_factor()) };
-        // 1. Box shadow
-        if rec.shadow.radius > 0.0 || rec.shadow.elevation > 0.0 || rec.shadow.color_argb != 0 {
+
+        // 1. Unified CSS paint effects path (outer/multiple/inset `box-shadow`, `outline`,
+        //    `filter` chain, and filtered child boxes) rasterized via Skia-parity `BoxCanvas`.
+        let uniform_border = rec.uniform_border_color();
+        let has_media_for_fx = rec.bg_image.is_some() || matches!(rec.content, PaintContent::Image { .. });
+        let painted_effects = !general_xform
+            && !has_media_for_fx
+            && uniform_border.is_some()
+            && rec.border_style == 0
+            && !rec.opacity_group_has_ancestor_bg
+            && crate::effects::has_box_effects(&rec.css_effects, rec.border_is_ring)
+            && {
+                let scale = window.scale_factor();
+                let bw: f32 = bounds.size.width.into();
+                let bh: f32 = bounds.size.height.into();
+                let [ot, or, ob, ol] = crate::effects::effects_outsets(&rec.css_effects, scale);
+                let real_border = rec.has_visible_border() && !rec.border_is_ring;
+                let spec = crate::effects::BoxEffectSpec {
+                    w: bw,
+                    h: bh,
+                    radii: clamped_r,
+                    border_widths: if real_border { rec.border_widths } else { [0.0; 4] },
+                    border_color: if real_border { uniform_border.unwrap_or(0) } else { 0 },
+                    bg_argb: rec.bg_argb,
+                    text_color_argb: rec.text_color_argb,
+                    background_clip: rec.background_clip,
+                    css_background: rec.css_background.clone(),
+                    css_effects: rec.css_effects.clone(),
+                    children: rec.effect_children.clone(),
+                    clip_children: rec.content_clip.is_some(),
+                };
+                let fx_bounds = Bounds {
+                    origin: point(bounds.origin.x - px(ol), bounds.origin.y - px(ot)),
+                    size: size(px(bw + ol + or), px(bh + ot + ob)),
+                };
+                svg_cache
+                    .borrow_mut()
+                    .decorations
+                    .get(
+                        crate::decorations::Decoration::Effects(Box::new(spec)),
+                        bw + ol + or,
+                        bh + ot + ob,
+                        scale,
+                    )
+                    .is_some_and(|image| {
+                        let mut ok = false;
+                        paint_with_opacity(rec.opacity, fx_bounds, window, cx, |window, _cx| {
+                            ok = window
+                                .paint_image(fx_bounds, Corners::all(px(0.0)), image, 0, false)
+                                .is_ok();
+                        });
+                        ok
+                    })
+            };
+
+        // 1b. Legacy fallback box shadow (RN numeric shadow / transformed box)
+        if !painted_effects && (rec.shadow.radius > 0.0 || rec.shadow.elevation > 0.0 || rec.shadow.color_argb != 0) {
             let blur = if rec.shadow.radius > 0.0 {
                 rec.shadow.radius
             } else {
@@ -815,12 +870,11 @@ fn paint_record(
         }
 
         // 2. Background (solid or CSS linear-gradient) + borders
-        let gradient_image = !general_xform && crate::gradients::needs_image(&rec.css_background);
-        let has_grad = !gradient_image && rec.gradient.is_active();
-        let has_bg = has_grad || ((rec.bg_argb >> 24) & 0xFF) > 0;
+        let gradient_image = !painted_effects && !general_xform && crate::gradients::needs_image(&rec.css_background);
+        let has_grad = !painted_effects && !gradient_image && rec.gradient.is_active();
+        let has_bg = !painted_effects && !gradient_image && (has_grad || ((rec.bg_argb >> 24) & 0xFF) > 0);
         let padding_box = rec.padding_box(clamped_r);
-        let has_border = rec.has_visible_border();
-        let uniform_border = rec.uniform_border_color();
+        let has_border = !painted_effects && rec.has_visible_border();
         let has_media_layer = gradient_image
             || rec.bg_image.is_some()
             || matches!(rec.content, PaintContent::Image { .. });
@@ -871,6 +925,7 @@ fn paint_record(
                             widths: if has_border { rec.border_widths } else { [0.0; 4] },
                             border: if has_border { uniform_border_argb } else { 0 },
                             background: rec.bg_argb,
+                            padding_clip: false,
                         },
                         bounds.size.width.into(), bounds.size.height.into(), window.scale_factor(),
                     ).is_some_and(|image| {
@@ -880,32 +935,30 @@ fn paint_record(
                         });
                         ok
                     }),
-                Some(([t, r, b, l], inner)) if has_bg && !has_border
-                    && inner.iter().all(|[rx, ry]| (rx - ry).abs() < 1e-3)
-                    && inner.iter().any(|[rx, _]| *rx > 0.0) =>
-                {
-                    let iw = (f32::from(bounds.size.width) - l - r).max(0.0);
-                    let ih = (f32::from(bounds.size.height) - t - b).max(0.0);
-                    let inner_bounds = Bounds {
-                        origin: point(bounds.origin.x + px(l), bounds.origin.y + px(t)),
-                        size: size(px(iw), px(ih)),
-                    };
-                    iw > 0.0 && ih > 0.0 && svg_cache.borrow_mut().decorations.get(
+                Some(_) if clamped_r.iter().any(|&r| r > 0.0) => svg_cache
+                    .borrow_mut()
+                    .decorations
+                    .get(
                         crate::decorations::Decoration::Rounded {
-                            radii: inner.map(|[rx, _]| rx),
-                            widths: [0.0; 4],
-                            border: 0,
-                            background: rec.bg_argb,
+                            radii: clamped_r,
+                            widths: rec.border_widths,
+                            border: if has_border { uniform_border_argb } else { 0 },
+                            background: if has_bg { rec.bg_argb } else { 0 },
+                            padding_clip: true,
                         },
-                        iw, ih, window.scale_factor(),
-                    ).is_some_and(|image| {
+                        bounds.size.width.into(),
+                        bounds.size.height.into(),
+                        window.scale_factor(),
+                    )
+                    .is_some_and(|image| {
                         let mut ok = false;
-                        paint_with_opacity(rec.opacity, inner_bounds, window, cx, |window, _cx| {
-                            ok = window.paint_image(inner_bounds, Corners::all(px(0.0)), image, 0, false).is_ok();
+                        paint_with_opacity(rec.opacity, bounds, window, cx, |window, _cx| {
+                            ok = window
+                                .paint_image(bounds, Corners::all(px(0.0)), image, 0, false)
+                                .is_ok();
                         });
                         ok
-                    })
-                }
+                    }),
                 _ => false,
             };
 
@@ -1090,6 +1143,7 @@ fn paint_record(
                 crate::decorations::Decoration::Gradient {
                     bg: rec.css_background.clone(),
                     radii: grad_radii,
+                    background: rec.bg_argb,
                 },
                 grad_bounds.size.width.into(), grad_bounds.size.height.into(), window.scale_factor(),
             ).expect("gradient raster is infallible");
@@ -1250,6 +1304,91 @@ fn paint_record(
                                             + px(baseline_y - draw_y))
                                             * 0.5;
                                     window.paint_strikethrough(point(seg_x, st_y), px(seg_w), st);
+                                }
+                                #[cfg(target_os = "macos")]
+                                if !rec.css_effects.text_shadow.is_empty() {
+                                    let mut masks: Vec<(i32, i32, u32, u32, Vec<u8>)> = Vec::new();
+                                    let (mut min_x, mut min_y) = (i32::MAX, i32::MAX);
+                                    let (mut max_x, mut max_y) = (i32::MIN, i32::MIN);
+                                    {
+                                        let mut cache = svg_cache.borrow_mut();
+                                        let SvgImageCache { glyphs, base_dir, .. } = &mut *cache;
+                                        for run in &shaped.runs {
+                                            for glyph in &run.glyphs {
+                                                if glyph.is_emoji {
+                                                    continue;
+                                                }
+                                                let gx = seg_x
+                                                    + px(letter_spaced_glyph_x(
+                                                        seg_text,
+                                                        glyph.index,
+                                                        f32::from(glyph.position.x),
+                                                        ls,
+                                                    ));
+                                                let pos = point(gx, px(baseline_y));
+                                                if let Some((lx, ty, gw, gh, alpha)) = glyphs.glyph_alpha(
+                                                    window,
+                                                    base_dir.as_deref(),
+                                                    pos,
+                                                    run.font_id,
+                                                    glyph.id,
+                                                    shaped.font_size,
+                                                    *smoothing,
+                                                ) {
+                                                    min_x = min_x.min(lx);
+                                                    min_y = min_y.min(ty);
+                                                    max_x = max_x.max(lx + gw as i32);
+                                                    max_y = max_y.max(ty + gh as i32);
+                                                    masks.push((lx, ty, gw, gh, alpha));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !masks.is_empty() && max_x > min_x && max_y > min_y {
+                                        let cw = (max_x - min_x) as u32;
+                                        let ch = (max_y - min_y) as u32;
+                                        let mut combined = vec![0u8; (cw as usize) * (ch as usize)];
+                                        for (lx, ty, gw, gh, alpha) in masks {
+                                            for row in 0..gh {
+                                                let dy = (ty - min_y) as u32 + row;
+                                                for col in 0..gw {
+                                                    let dx = (lx - min_x) as u32 + col;
+                                                    let dst_i = (dy * cw + dx) as usize;
+                                                    let a = alpha[(row * gw + col) as usize];
+                                                    if a > combined[dst_i] {
+                                                        combined[dst_i] = a;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if let Some((img, ox, oy)) = crate::effects::raster_text_shadows(
+                                            &combined,
+                                            cw,
+                                            ch,
+                                            &rec.css_effects.text_shadow,
+                                            scale,
+                                        ) {
+                                            let sw = img.width() as f32 / scale;
+                                            let sh = img.height() as f32 / scale;
+                                            let render_img = std::sync::Arc::new(gpui::RenderImage::new(
+                                                smallvec::smallvec![image::Frame::new(img)],
+                                            ));
+                                            let s_bounds = Bounds {
+                                                origin: point(
+                                                    px((min_x + ox) as f32 / scale),
+                                                    px((min_y + oy) as f32 / scale),
+                                                ),
+                                                size: size(px(sw), px(sh)),
+                                            };
+                                            let _ = window.paint_image(
+                                                s_bounds,
+                                                Corners::all(px(0.0)),
+                                                render_img,
+                                                0,
+                                                false,
+                                            );
+                                        }
+                                    }
                                 }
                                 for run in &shaped.runs {
                                     for glyph in &run.glyphs {

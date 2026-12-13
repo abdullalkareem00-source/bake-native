@@ -196,6 +196,9 @@ pub struct PaintRecord {
     pub bg_image: Option<BgImagePaint>,
     pub gradient: GradientSpec,
     pub(crate) css_background: bake_css::Rare<bake_css::BackgroundStyle>,
+    pub(crate) css_effects: bake_css::Rare<bake_css::EffectsStyle>,
+    pub(crate) text_color_argb: u32,
+    pub(crate) effect_children: Vec<crate::effects::EffectChildBox>,
     pub radius: [f32; 4], // tl, tr, br, bl
     pub border_widths: [f32; 4], // t, r, b, l
     pub border_colors: [u32; 4], // t, r, b, l (ARGB)
@@ -737,6 +740,9 @@ fn make_backdrop_record(vp: Frame, bg_argb: u32) -> PaintRecord {
         bg_image: None,
         gradient: GradientSpec::default(),
         css_background: bake_css::Rare::new(),
+        css_effects: bake_css::Rare::new(),
+        text_color_argb: 0,
+        effect_children: Vec::new(),
         radius: [0.0; 4],
         border_widths: [0.0; 4],
         border_colors: [0; 4],
@@ -1202,6 +1208,9 @@ unsafe fn visit_node(
                 bg_image: None,
                 gradient: GradientSpec::default(),
                 css_background: bake_css::Rare::new(),
+                css_effects: bake_css::Rare::new(),
+                text_color_argb: 0,
+                effect_children: Vec::new(),
                 radius: [0.0; 4],
                 border_widths: [0.0; 4],
                 border_colors: [0; 4],
@@ -1248,6 +1257,9 @@ unsafe fn visit_node(
                 bg_image: None,
                 gradient: GradientSpec::default(),
                 css_background: bake_css::Rare::new(),
+                css_effects: bake_css::Rare::new(),
+                text_color_argb: 0,
+                effect_children: Vec::new(),
                 radius: [0.0; 4],
                 border_widths: [0.0; 4],
                 border_colors: [0; 4],
@@ -1565,6 +1577,77 @@ unsafe fn visit_node(
         _ => PaintContent::Box,
     };
 
+    let mut css_effects = n
+        .css_computed
+        .as_ref()
+        .map(|s| s.fx.clone())
+        .unwrap_or_default();
+    // CSS `text-shadow` is inherited; anonymous text nodes (`data-bake-text`) have no
+    // `css_computed` of their own, so inherit `text_shadow` from the nearest ancestor that sets it.
+    if css_effects.text_shadow.is_empty() && matches!(content, PaintContent::Text { .. }) {
+        let mut anc = n.parent;
+        while !anc.is_null() {
+            let an = &*anc;
+            if let Some(cs) = &an.css_computed {
+                if !cs.fx.text_shadow.is_empty() {
+                    css_effects.write().text_shadow = cs.fx.text_shadow.clone();
+                    break;
+                }
+            }
+            anc = an.parent;
+        }
+    }
+    let has_filter = css_effects.filter.iter().any(bake_css::CssFilterOp::is_supported);
+    // Capture simple plain-box children of a filtered container (e.g. `.p-blur > .p-dot`,
+    // `.p-drop > .p-dot`) into one offscreen layer so `filter: blur() | drop-shadow()` operates
+    // on the combined parent + children bitmap.
+    let mut effect_children: Vec<crate::effects::EffectChildBox> = Vec::new();
+    let mut absorb_filtered_children = false;
+    if has_filter && !n.children.is_empty() && vk == bake_core::tags::VIEW_KIND_VIEW {
+        let all_simple = n.children.iter().all(|&c| {
+            let cn = &*c;
+            !cn.removed
+                && !cn.computed.is_hidden()
+                && cn.effective_view_kind() == bake_core::tags::VIEW_KIND_VIEW
+                && cn.children.is_empty()
+                && cn.text.is_none()
+                && !cn.computed.has_transform
+                && cn.handlers == 0
+        });
+        if all_simple {
+            for &c in &n.children {
+                let cn = &*c;
+                let cf = cn.applied.frame.unwrap_or_default();
+                effect_children.push(crate::effects::EffectChildBox {
+                    x: cf.x * scale_x,
+                    y: cf.y * scale_y,
+                    w: cf.w * scale_x,
+                    h: cf.h * scale_y,
+                    radii: [
+                        cn.computed.border_radius_tl * font_scale,
+                        cn.computed.border_radius_tr * font_scale,
+                        cn.computed.border_radius_br * font_scale,
+                        cn.computed.border_radius_bl * font_scale,
+                    ],
+                    bg_argb: cn.computed.background_color,
+                    border_widths: [
+                        cn.computed.border_width_top * scale_y,
+                        cn.computed.border_width_right * scale_x,
+                        cn.computed.border_width_bottom * scale_y,
+                        cn.computed.border_width_left * scale_x,
+                    ],
+                    border_color: cn.computed.active_border_color(),
+                    css_background: cn
+                        .css_computed
+                        .as_ref()
+                        .map(|s| s.bg.clone())
+                        .unwrap_or_default(),
+                });
+            }
+            absorb_filtered_children = true;
+        }
+    }
+
     let focus_visible = doc.input.focused == node && doc.input.focus_visible;
     let mut record = PaintRecord {
         node_ptr: node as usize,
@@ -1577,6 +1660,9 @@ unsafe fn visit_node(
         bg_image,
         gradient: n.computed.gradient,
         css_background,
+        css_effects,
+        text_color_argb: n.computed.inherited.color,
+        effect_children,
         radius: [
             n.computed.border_radius_tl * font_scale,
             n.computed.border_radius_tr * font_scale,
@@ -1671,6 +1757,9 @@ unsafe fn visit_node(
         effective_clip
     };
     out.push(record);
+    if absorb_filtered_children {
+        return;
+    }
 
     // Virtualized List: position each bound slot by its `GpuiVirtualListState` offset
     if vk == VIEW_KIND_LIST {
@@ -1823,6 +1912,9 @@ mod tests {
             bg_image: None,
             gradient: GradientSpec::default(),
             css_background: Default::default(),
+            css_effects: Default::default(),
+            text_color_argb: 0,
+            effect_children: Vec::new(),
             radius: [0.0; 4],
             border_widths: [0.0; 4],
             border_colors: [0; 4],

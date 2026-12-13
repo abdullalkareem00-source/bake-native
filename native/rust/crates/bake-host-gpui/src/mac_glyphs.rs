@@ -141,17 +141,60 @@ impl GlyphCache {
             .paint_image(bounds, Corners::all(px(0.0)), mask.image.clone(), 0, false)
             .ok()
     }
+
+    /// Rasterize a glyph to its device-pixel A8 coverage mask and `(left_px, top_px, w, h)`
+    /// position for CSS `text-shadow` compositing.
+    pub fn glyph_alpha(
+        &mut self,
+        window: &mut Window,
+        base: Option<&Path>,
+        pos: Point<Pixels>,
+        face: FontId,
+        glyph: GlyphId,
+        font_size: Pixels,
+        smoothing: CssFontSmoothing,
+    ) -> Option<(i32, i32, u32, u32, Vec<u8>)> {
+        let font = self
+            .fonts
+            .entry(face)
+            .or_insert_with(|| {
+                resolve(
+                    window,
+                    self.bundled.get_or_insert_with(|| bundled_fonts(base)),
+                    face,
+                )
+            })
+            .as_ref()?;
+        let scale = window.scale_factor();
+        let x = (f32::from(pos.x) * scale * 4.0).round() * 0.25;
+        let y = f32::from(pos.y) * scale;
+        let quarter = ((x - x.floor()) * 4.0).floor() as u8;
+        let (left, top, w, h, alpha) =
+            rasterize_alpha(font, glyph, (f32::from(font_size) * scale).to_bits(), quarter, smoothing)?;
+        Some((
+            (x.floor() as i32) + left,
+            (y.round() as i32) - top,
+            w as u32,
+            h as u32,
+            alpha,
+        ))
+    }
 }
 
-fn rasterize(face: &CTFont, key: &Key) -> Option<Mask> {
-    let font = face.clone_with_font_size(f32::from_bits(key.size) as f64);
-    // GPUI 0.2 uses a repr(C) u32 for GlyphId, as for raw_glyph_id in element.rs.
-    let glyph = unsafe { std::mem::transmute::<GlyphId, u32>(key.glyph) } as u16;
+fn rasterize_alpha(
+    face: &CTFont,
+    glyph_id: GlyphId,
+    size_bits: u32,
+    quarter: u8,
+    smoothing: CssFontSmoothing,
+) -> Option<(i32, i32, usize, usize, Vec<u8>)> {
+    let font = face.clone_with_font_size(f32::from_bits(size_bits) as f64);
+    let glyph = unsafe { std::mem::transmute::<GlyphId, u32>(glyph_id) } as u16;
     let rect = font.get_bounding_rects_for_glyphs(kCTFontOrientationHorizontal, &[glyph]);
     if rect.size.width <= 0.0 || rect.size.height <= 0.0 {
         return None;
     }
-    let shift = f64::from(key.quarter) * 0.25;
+    let shift = f64::from(quarter) * 0.25;
     let left = (rect.origin.x + shift).floor();
     let bottom = rect.origin.y.floor();
     let top = (rect.origin.y + rect.size.height).ceil();
@@ -169,17 +212,26 @@ fn rasterize(face: &CTFont, key: &Key) -> Option<Mask> {
         ALPHA_ONLY,
     );
     let smooth = matches!(
-        key.smoothing,
+        smoothing,
         CssFontSmoothing::Auto | CssFontSmoothing::SubpixelAntialiased
     );
     ctx.set_allows_font_smoothing(smooth);
     ctx.set_should_smooth_fonts(smooth);
-    ctx.set_should_antialias(key.smoothing != CssFontSmoothing::None);
+    ctx.set_should_antialias(smoothing != CssFontSmoothing::None);
     ctx.set_allows_font_subpixel_positioning(true);
     ctx.set_should_subpixel_position_fonts(true);
     ctx.set_allows_font_subpixel_quantization(false);
     ctx.set_should_subpixel_quantize_fonts(false);
     font.draw_glyphs(&[glyph], &[CGPoint::new(shift - left, -bottom)], ctx);
+    Some((left as i32, top as i32, w, h, alpha))
+}
+
+fn rasterize(face: &CTFont, key: &Key) -> Option<Mask> {
+    let (left, top, w, h, alpha) = rasterize_alpha(face, key.glyph, key.size, key.quarter, key.smoothing)?;
+    let smooth = matches!(
+        key.smoothing,
+        CssFontSmoothing::Auto | CssFontSmoothing::SubpixelAntialiased
+    );
     let [r, g, b, a] = key.rgba.to_be_bytes();
     let mut pixels = image::RgbaImage::new(w as u32, h as u32);
     // Alpha-only contexts lose the foreground-dependent darkening of smoothed type.
