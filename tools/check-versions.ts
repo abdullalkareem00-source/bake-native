@@ -104,13 +104,13 @@ export function versionIssues({ tag }: { tag?: any } = {}) {
       if (key !== 'darwin-arm64')
         issues.push(`${name} lists an Apple runtime, which only darwin-arm64 builds and uses`);
     }
-    // `pnpm pack` writes every file that is not a "bin" entry as 0644: the tools of a macOS or
-    // Linux package are named here, or they install without the executable bit and cannot run.
+    // `pnpm pack` writes every file that is not a "bin" entry as 0644: the tools and apps of a
+    // macOS or Linux package are named here, or they install without the executable bit and cannot run.
     if (os !== 'win32')
       expect(
         `${name} publishConfig.executableFiles`,
         JSON.stringify(pkg.publishConfig?.executableFiles),
-        JSON.stringify(tools.map((tool) => `./bin/${tool}`)),
+        JSON.stringify([...tools, ...apps].map((tool) => `./bin/${tool}`)),
       );
     if (!tools.includes('hermesc')) issues.push(`${name} has no hermesc`);
     for (const tool of tools.filter((tool) => tool !== 'hermesc')) {
