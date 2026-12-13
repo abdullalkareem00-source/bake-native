@@ -412,6 +412,18 @@ pnpm --filter @bake-native/e2e-tests exec e2e run --config e2e.react-shadcn.conf
 > - **Next Recommended Task**: `<Task ID>` — 다음 세션이 바로 집을 작업
 > ```
 
+### Iteration 42 — 2026-12-13 — `font-face` 6/6 `✓ same` (누적 332/385 = 86.2%): GPUI `@font-face` WOFF2·가변 축·`unicode-range` 엔진
+
+- **코어 텍스트 측정 확장 (`bake-core`)**:
+  - `doc.rs` · `doc/commit.rs` · `doc/text_measure.rs`: C ABI `HostCallbacks`를 건드리지 않고 Rust 호스트 전용 `styled_measure` / `styled_font_metrics` 콜백과 `node_font_families` 상속 탐색을 추가해 CSS `font-family` 리스트·`italic`·`word-break` 기반 측정 경로 연결(`docs/public/studio/bake-core.wasm` 재빌드 및 `tests/e2e/bake-studio/web.ts` 전체 통과).
+- **GPUI `@font-face` 모듈 신설 (`bake-host-gpui`)**:
+  - `fonts.rs` 신설: `bake_text::FontFaceSet` 기반 CSS Fonts 4 §5.2 매칭(정적 웨이트 `400`/`500→400`/`600→700`/`700`, `unicode-range` 세그먼트 분할, 미선언 패밀리 폴스루, `font-synthesis: none` 보존) + macOS CoreText `CTFontManagerCreateFontDescriptorsFromData`(`.ttf`/`.otf`/`.woff2` 네이티브 디코드)·`kCTFontVariationAttribute`(`wght` 축)·`CTLine` 멀티런 셰이핑·`CGContext` 래스터화 + 단위 테스트 3종 추가.
+  - `host.rs` · `scene.rs` · `images.rs` · `element.rs`: 번들 `manifest.json`의 `fonts[].css` 로드, `PaintContent::Text.font_family` 전파, 프레임 단위 캐시(`SvgImageCache.font_lines`) 및 Blink 베이스라인 정렬 페인트 연결.
+- **macOS `parity5` 검증 (8셀)**:
+  - **`font-face` 6 / 6 `✓ same`**(light/dark × phone/tablet/desktop 전부 통과, 누적 **332 / 385 = 86.2%**), `app-starter+mutated` **2 / 2 `✓ caught`**.
+- **다음 단계 (Wave 43)**:
+  - Windows Galaxy A18 원격 검증 재위임(`app-rtl-root`, `css-c1`, `app-starter+mutated`) + `bake-core` 멀티런 인라인 단어 분할(`codex-relay-preview` 6셀 · `inbox` 9셀 · `app-inline` 6셀 = +21셀 타깃).
+
 ### Iteration 41 — 2026-12-13 — `tabs` 6/6 + `norrow-*-scrolled` 4/4 `✓ same` (누적 326/385 = 84.7%), `codex-relay-preview` 구조 0-diff 및 Android RTL 스크롤·`break-all` 코어 수정
 
 - **전 플랫폼 코어 수정 (`bake-core`)**:

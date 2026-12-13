@@ -1,10 +1,31 @@
 use super::*;
 use std::cell::RefCell;
 
+fn node_font_families(n: &Node) -> &[String] {
+    if let Some(cs) = &n.css_computed {
+        if !cs.font_family.is_empty() {
+            return cs.font_family.as_slice();
+        }
+    }
+    let mut anc = n.parent;
+    while !anc.is_null() {
+        let an = unsafe { &*anc };
+        if let Some(cs) = &an.css_computed {
+            if !cs.font_family.is_empty() {
+                return cs.font_family.as_slice();
+            }
+        }
+        anc = an.parent;
+    }
+    &[]
+}
+
 // One cache per layout pass. The callback borrows only the measured items, leaving
 // the document free to update the layout tree between passes.
 pub(super) unsafe fn measurer(
     host: HostCallbacks,
+    styled_measure: Option<StyledMeasureFn>,
+    styled_font_metrics: Option<StyledFontMetricsFn>,
     dpr: f32,
     text_items: &RefCell<Vec<*mut Node>>,
 ) -> impl FnMut(*mut Node, MeasureWidth) -> (f32, f32) + '_ {
@@ -142,6 +163,8 @@ pub(super) unsafe fn measurer(
         }
         let font_size = n.computed.inherited.font_size;
         let weight = n.computed.inherited.font_weight;
+        let italic = n.computed.inherited.font_style != 0;
+        let families = node_font_families(n);
         let ws = n.computed.inherited.white_space;
         let nowrap = ws == 1;
         let pre = ws == 2;
@@ -158,6 +181,49 @@ pub(super) unsafe fn measurer(
             } else {
                 0.0
             };
+            if let Some(sm) = styled_measure {
+                if !families.is_empty() {
+                    let host_max_w = if eff_max_w.is_finite() && eff_max_w > 0.0 && extra_w < 0.0 {
+                        eff_max_w - extra_w
+                    } else {
+                        eff_max_w
+                    };
+                    if let Some((mut out_w, mut out_h)) = sm(
+                        host.ctx,
+                        families,
+                        s,
+                        font_size,
+                        weight,
+                        italic,
+                        ml,
+                        host_max_w,
+                        n.computed.inherited.word_break,
+                    ) {
+                        if extra_w.abs() > 0.001 && out_w > 0.0 {
+                            out_w = (out_w + extra_w).max(0.0);
+                            if eff_max_w.is_finite() && eff_max_w > 0.0 {
+                                out_w = out_w.min(eff_max_w);
+                            }
+                        }
+                        if line_h_override > 0.0 && out_h > 0.0 {
+                            let single_line_h = styled_font_metrics
+                                .and_then(|fm| fm(host.ctx, families, font_size, weight, italic))
+                                .map(|m| m.normal_line_height.max(1.0))
+                                .unwrap_or(out_h.max(1.0));
+                            let mut lines = (out_h / single_line_h).round().max(1.0);
+                            if ml > 0 {
+                                lines = lines.min(ml as f32);
+                            }
+                            out_h = lines * line_h_override;
+                        }
+                        if out_w < eff_max_w {
+                            let units = dpr * 64.0;
+                            out_w = ((out_w * units).ceil() / units).min(eff_max_w);
+                        }
+                        return (out_w, out_h);
+                    }
+                }
+            }
             if let Some(measure_fn) = host.measure_text {
                 let mut out_w = 0.0f32;
                 let mut out_h = 0.0f32;

@@ -756,6 +756,7 @@ fn paint_record(
     default_font: Option<&str>,
     single_face_font: bool,
     ellipsis_cmap_glyph: Option<u32>,
+    app_fonts: &Rc<RefCell<crate::fonts::AppFontRegistry>>,
     svg_cache: &Rc<RefCell<SvgImageCache>>,
     window: &mut Window,
     cx: &mut App,
@@ -1163,6 +1164,7 @@ fn paint_record(
                 text,
                 color_argb,
                 font_size,
+                font_family,
                 font_weight,
                 smoothing,
                 italic,
@@ -1183,7 +1185,154 @@ fn paint_record(
                     let text_bounds = inset_bounds(bounds, *insets);
                     let content_w: f32 = text_bounds.size.width.into();
                     let content_h: f32 = text_bounds.size.height.into();
-                    if content_w > 0.5 && content_h > 0.5 {
+                    let use_custom_faces = content_w > 0.5
+                        && content_h > 0.5
+                        && cfg!(target_os = "macos")
+                        && app_fonts
+                            .borrow()
+                            .should_use_custom_faces(font_family, default_font);
+                    if use_custom_faces {
+                        let scale = window.scale_factor();
+                        let s = f64::from(scale).max(1.0);
+                        let (font_asc, font_desc, natural_lh) = app_fonts
+                            .borrow_mut()
+                            .line_metrics(font_family, *font_size, *font_weight, *italic)
+                            .unwrap_or((*font_size * 0.8, *font_size * 0.2, *font_size * 1.2));
+                        let lh_f = if *line_height > 0.0 { *line_height } else { natural_lh };
+                        let lh = px(lh_f);
+                        let ls = *letter_spacing;
+                        let has_ls = ls.abs() > 0.01;
+                        let wrapped = wrap_text_lines_styled(
+                            text,
+                            content_w,
+                            *max_lines,
+                            *ellipsis,
+                            *preserve_spaces,
+                            *nowrap,
+                            *word_break,
+                            |seg| {
+                                if seg.is_empty() {
+                                    return 0.0;
+                                }
+                                let base = app_fonts
+                                    .borrow_mut()
+                                    .measure_line_width(seg, font_family, *font_size, *font_weight, *italic)
+                                    .unwrap_or(0.0);
+                                if has_ls && seg != "…" {
+                                    (base + ls * (seg.chars().count() as f32)).max(0.0)
+                                } else {
+                                    base
+                                }
+                            },
+                        );
+                        let total_h = lh * (wrapped.len() as f32);
+                        let y_start = if wrapped.len() <= 1 {
+                            ((text_bounds.size.height - total_h) * 0.5).max(px(0.0))
+                        } else {
+                            px(0.0)
+                        };
+                        let asc_r = bake_text::round_device(f64::from(font_asc.abs()), s) as f32;
+                        let desc_r = bake_text::round_device(f64::from(font_desc.abs()), s) as f32;
+                        let above = bake_core::doc::half_leading_above(lh_f - (asc_r + desc_r), s as f32);
+                        let smooth_u8 = match smoothing {
+                            bake_css::CssFontSmoothing::Auto => 0,
+                            bake_css::CssFontSmoothing::Antialiased => 1,
+                            bake_css::CssFontSmoothing::SubpixelAntialiased => 2,
+                            bake_css::CssFontSmoothing::None => 3,
+                        };
+                        let own_bg_painted = ((rec.bg_argb >> 24) & 0xFF) > 0;
+                        let eff_argb = if let Some(grp) = rec
+                            .opacity_group
+                            .filter(|_| rec.opacity_group_has_ancestor_bg || own_bg_painted)
+                        {
+                            preblend_argb_over_backdrop(*color_argb, grp.backdrop_argb, grp.group_opacity)
+                        } else {
+                            *color_argb
+                        };
+                        let eff_opacity = if let Some(grp) = rec
+                            .opacity_group
+                            .filter(|_| rec.opacity_group_has_ancestor_bg || own_bg_painted)
+                        {
+                            grp.inner_opacity
+                        } else {
+                            rec.opacity
+                        };
+                        for (idx, (line, has_ell)) in wrapped.iter().enumerate() {
+                            let full_line: std::borrow::Cow<'_, str> = if *has_ell {
+                                std::borrow::Cow::Owned(format!("{line}…"))
+                            } else {
+                                std::borrow::Cow::Borrowed(line.as_str())
+                            };
+                            if full_line.is_empty() {
+                                continue;
+                            }
+                            let align_str = if matches!(*text_align, 1 | 2) {
+                                full_line.trim_end_matches(' ')
+                            } else {
+                                full_line.as_ref()
+                            };
+                            let line_w = app_fonts
+                                .borrow_mut()
+                                .measure_line_width(align_str, font_family, *font_size, *font_weight, *italic)
+                                .unwrap_or(0.0);
+                            let x_off = match *text_align {
+                                1 => ((content_w - line_w) * 0.5).max(0.0),
+                                2 => (content_w - line_w).max(0.0),
+                                _ => 0.0,
+                            };
+                            let x_pos = f32::from(text_bounds.origin.x) + x_off;
+                            let y_pos = f32::from(text_bounds.origin.y + y_start + lh * (idx as f32));
+                            let target_baseline =
+                                bake_text::round_device(f64::from(y_pos + above + asc_r), s) as f32;
+                            let x_snapped = (x_pos * scale * 4.0).round() * 0.25;
+                            let quarter_x = ((x_snapped - x_snapped.floor()) * 4.0).floor() as u8;
+                            let key = crate::fonts::FontLineKey {
+                                text: full_line.as_ref().to_owned(),
+                                families: font_family.as_ref().clone(),
+                                font_size_bits: font_size.to_bits(),
+                                weight: *font_weight,
+                                italic: *italic,
+                                argb: eff_argb,
+                                smoothing: smooth_u8,
+                                scale_bits: scale.to_bits(),
+                                quarter_x,
+                                letter_spacing_bits: ls.to_bits(),
+                            };
+                            if let Some((img, ox, oy, iw, ih, _, _, _)) =
+                                svg_cache.borrow_mut().get_or_raster_font_line(key, || {
+                                    app_fonts.borrow_mut().raster_line(
+                                        full_line.as_ref(),
+                                        font_family,
+                                        *font_size,
+                                        *font_weight,
+                                        *italic,
+                                        eff_argb,
+                                        *smoothing,
+                                        scale,
+                                        quarter_x,
+                                        ls,
+                                    )
+                                })
+                            {
+                                let img_bounds = Bounds {
+                                    origin: point(
+                                        px(x_snapped.floor() / scale + ox),
+                                        px(target_baseline + oy),
+                                    ),
+                                    size: size(px(iw), px(ih)),
+                                };
+                                paint_with_opacity(eff_opacity, img_bounds, window, cx, |window, _cx| {
+                                    let _ = window.paint_image(
+                                        img_bounds,
+                                        Corners::all(px(0.0)),
+                                        img,
+                                        0,
+                                        false,
+                                    );
+                                });
+                            }
+                        }
+                    } else if content_w > 0.5 && content_h > 0.5 {
                         let own_bg_painted = ((rec.bg_argb >> 24) & 0xFF) > 0;
                         let (color, eff_fg_argb, eff_bg_argb) =
                             if let Some(grp) = rec.opacity_group.filter(|_| rec.opacity_group_has_ancestor_bg || own_bg_painted) {
@@ -2731,12 +2880,13 @@ impl Element for BakeGpuiRootElement {
         self.svg_cache.borrow_mut().decorations.begin_frame(window);
         self.svg_cache.borrow_mut().release_canvas_frames(window);
         let origin = bounds.origin;
-        let (default_font, single_face, ellipsis_gid, root_bg_argb, separate_modals, cursor_style) = {
+        let (default_font, single_face, ellipsis_gid, app_fonts, root_bg_argb, separate_modals, cursor_style) = {
             let h = self.host.borrow();
             (
                 h.default_font_family().map(ToOwned::to_owned),
                 h.is_single_face_font(),
                 h.ellipsis_cmap_glyph(),
+                h.app_fonts(),
                 unsafe { h.doc.canvas_argb() },
                 h.separate_modal_layer(),
                 h.hovered_cursor_style(),
@@ -2763,6 +2913,7 @@ impl Element for BakeGpuiRootElement {
                 default_font.as_deref(),
                 single_face,
                 ellipsis_gid,
+                &app_fonts,
                 &self.svg_cache,
                 window,
                 cx,
@@ -2975,12 +3126,13 @@ impl Element for BakeGpuiModalOverlayElement {
         cx: &mut App,
     ) {
         let origin = bounds.origin;
-        let (default_font, single_face, ellipsis_gid, cursor_style) = {
+        let (default_font, single_face, ellipsis_gid, app_fonts, cursor_style) = {
             let h = self.host.borrow();
             (
                 h.default_font_family().map(ToOwned::to_owned),
                 h.is_single_face_font(),
                 h.ellipsis_cmap_glyph(),
+                h.app_fonts(),
                 h.hovered_cursor_style(),
             )
         };
@@ -2993,6 +3145,7 @@ impl Element for BakeGpuiModalOverlayElement {
                 default_font.as_deref(),
                 single_face,
                 ellipsis_gid,
+                &app_fonts,
                 &self.svg_cache,
                 window,
                 cx,

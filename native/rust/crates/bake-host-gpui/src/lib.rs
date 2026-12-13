@@ -15,6 +15,7 @@ pub mod element;
 mod control_paint;
 mod decorations;
 mod effects;
+mod fonts;
 mod gradients;
 pub mod header_icons;
 pub mod host;

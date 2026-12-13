@@ -6,10 +6,12 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -116,10 +118,10 @@ pub fn wrap_text_lines_styled<F>(
     preserve_spaces: bool,
     nowrap: bool,
     word_break: u8,
-    measure: F,
+    mut measure: F,
 ) -> Vec<(String, bool)>
 where
-    F: Fn(&str) -> f32,
+    F: FnMut(&str) -> f32,
 {
     if text.is_empty() {
         return Vec::new();
@@ -154,7 +156,7 @@ where
         }
         match limit_w {
             Some(mw) if measure(para) > mw => {
-                wrap_paragraph(para, mw, preserve_spaces, word_break, &measure, &mut lines)
+                wrap_paragraph_pub(para, mw, preserve_spaces, word_break, &mut measure, &mut lines)
             }
             _ => lines.push(para.to_owned()),
         }
@@ -348,15 +350,15 @@ fn wrap_opportunities(para: &str, word_break: u8) -> Vec<usize> {
     ops
 }
 
-fn wrap_paragraph<F>(
+pub(crate) fn wrap_paragraph_pub<F>(
     para: &str,
     mw: f32,
     preserve_spaces: bool,
     word_break: u8,
-    measure: &F,
+    measure: &mut F,
     lines: &mut Vec<String>,
 ) where
-    F: Fn(&str) -> f32,
+    F: FnMut(&str) -> f32,
 {
     let mut ops = wrap_opportunities(para, word_break);
     ops.push(para.len());
@@ -435,6 +437,54 @@ unsafe extern "C" fn gpui_font_metrics(
         }
         None => 0,
     }
+}
+
+unsafe fn gpui_styled_font_metrics(
+    ctx: *mut c_void,
+    families: &[String],
+    font_size: f32,
+    weight: u16,
+    italic: bool,
+) -> Option<bake_core::doc::HostFontMetrics> {
+    if ctx.is_null() {
+        return None;
+    }
+    let st = &*(ctx as *const SharedHostState);
+    let default_font = st.default_font_family.as_ref().map(|s| s.as_ref());
+    let mut reg = st.app_fonts.borrow_mut();
+    if !reg.should_use_custom_faces(families, default_font) {
+        return None;
+    }
+    let (ascent, descent, normal_line_height) = reg.line_metrics(families, font_size, weight, italic)?;
+    Some(bake_core::doc::HostFontMetrics {
+        ascent,
+        descent,
+        normal_line_height,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn gpui_styled_measure_text(
+    ctx: *mut c_void,
+    families: &[String],
+    text: &str,
+    font_size: f32,
+    weight: u16,
+    italic: bool,
+    max_lines: u8,
+    max_w: f32,
+    word_break: u8,
+) -> Option<(f32, f32)> {
+    if ctx.is_null() {
+        return None;
+    }
+    let st = &*(ctx as *const SharedHostState);
+    let default_font = st.default_font_family.as_ref().map(|s| s.as_ref());
+    let mut reg = st.app_fonts.borrow_mut();
+    if !reg.should_use_custom_faces(families, default_font) {
+        return None;
+    }
+    reg.measure_wrapped(text, families, font_size, weight, italic, max_lines, max_w, word_break)
 }
 
 /// The font `gpui_measure_text` shapes with where GPUI's text system measures: the host's default
@@ -911,6 +961,7 @@ struct SharedHostState {
     screen_group_store_path: Option<PathBuf>,
     default_font_family: Option<SharedString>,
     single_face_font: bool,
+    app_fonts: Rc<RefCell<crate::fonts::AppFontRegistry>>,
     ellipsis_cmap_glyph: Option<u32>,
     modules: HashMap<&'static str, crate::ModuleDefinition>,
     module_handler: Option<DesktopModuleHandler>,
@@ -953,6 +1004,7 @@ impl Default for SharedHostState {
             screen_group_store_path: None,
             default_font_family: None,
             single_face_font: false,
+            app_fonts: Rc::new(RefCell::new(crate::fonts::AppFontRegistry::default())),
             ellipsis_cmap_glyph: None,
             modules: HashMap::new(),
             module_handler: None,
@@ -1565,6 +1617,8 @@ impl BakeDesktopHost {
             ..Default::default()
         };
         let mut doc = Doc::new(host_cb, 1 as *mut c_void);
+        doc.styled_measure = Some(gpui_styled_measure_text);
+        doc.styled_font_metrics = Some(gpui_styled_font_metrics);
         doc.layout.html_pickers = true;
         doc.viewport_w = width;
         doc.viewport_h = height;
@@ -1806,13 +1860,23 @@ impl BakeDesktopHost {
         // The bundle's fonts join the text measure (Windows), as the page's fonts do in Chromium.
         if dir.as_deref() != self.bundle_dir.as_deref() && dir.is_some() {
             crate::text_measure::install(dir.as_deref());
+            if let Some(d) = dir.as_deref() {
+                *self.state.app_fonts.borrow_mut() = crate::fonts::AppFontRegistry::from_bundle_dir(d);
+            }
             unsafe {
                 if !self.doc.root.is_null() {
                     mark_dirty(self.doc.root, bake_core::node::DIRTY_LAYOUT | bake_core::node::DIRTY_SUBTREE);
                 }
             }
         }
+        if dir.is_none() {
+            *self.state.app_fonts.borrow_mut() = crate::fonts::AppFontRegistry::default();
+        }
         self.bundle_dir = dir;
+    }
+
+    pub(crate) fn app_fonts(&self) -> Rc<RefCell<crate::fonts::AppFontRegistry>> {
+        self.state.app_fonts.clone()
     }
 
     /// Record the attached native desktop window handle (`HWND` on Windows, `NSWindow *` on macOS)

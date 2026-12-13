@@ -55,7 +55,13 @@ impl Doc {
             let dpr = if self.dpr > 0.0 && self.dpr.is_finite() { self.dpr } else { 1.0 };
             let root_lid = (*root).layout_id;
             let text_items = std::cell::RefCell::new(Vec::new());
-            let mut measure_node = text_measure::measurer(host, dpr, &text_items);
+            let mut measure_node = text_measure::measurer(
+                host,
+                self.styled_measure,
+                self.styled_font_metrics,
+                dpr,
+                &text_items,
+            );
             self.layout.set_env(crate::layout::LayoutEnv {
                 host,
                 dpr: self.dpr,

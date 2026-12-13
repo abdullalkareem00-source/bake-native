@@ -286,9 +286,20 @@ pub(crate) type ReleaseQueue = Arc<Mutex<Vec<ReleasePtr>>>;
 
 pub type CanvasPresenter = unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, *const u8);
 
+/// Optional Rust-host text measurer receiving the node's CSS `font-family` list, `italic`, and
+/// `word_break` (kept outside `#[repr(C)] HostCallbacks` so the C ABI stays frozen).
+pub type StyledMeasureFn =
+    unsafe fn(*mut c_void, &[String], &str, f32, u16, bool, u8, f32, u8) -> Option<(f32, f32)>;
+
+/// Optional Rust-host font metrics callback receiving CSS `font-family` and `italic`.
+pub type StyledFontMetricsFn =
+    unsafe fn(*mut c_void, &[String], f32, u16, bool) -> Option<HostFontMetrics>;
+
 pub struct Doc {
     pub present_canvas: Option<CanvasPresenter>,
     pub host: HostCallbacks,
+    pub styled_measure: Option<StyledMeasureFn>,
+    pub styled_font_metrics: Option<StyledFontMetricsFn>,
     pub layout: TaffyLayout,
     pub root: *mut Node,
     pub viewport_w: f32,
@@ -331,6 +342,8 @@ impl Doc {
     pub fn new(host: HostCallbacks, root_view: *mut c_void) -> Box<Doc> {
         let mut doc = Box::new(Doc {
             host,
+            styled_measure: None,
+            styled_font_metrics: None,
             present_canvas: None,
             layout: TaffyLayout::new(),
             root: std::ptr::null_mut(),

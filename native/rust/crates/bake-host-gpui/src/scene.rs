@@ -89,6 +89,7 @@ pub enum PaintContent {
         text: String,
         color_argb: u32,
         font_size: f32,
+        font_family: std::sync::Arc<Vec<String>>,
         font_weight: u16,
         smoothing: bake_css::CssFontSmoothing,
         italic: bool,
@@ -1437,10 +1438,14 @@ unsafe fn visit_node(
                     None
                 }
             });
+            let font_family = text_css
+                .map(|s| s.font_family.clone())
+                .unwrap_or_else(|| std::sync::Arc::new(Vec::new()));
             PaintContent::Text {
                 text: transformed,
                 color_argb: meta.map_or(n.computed.inherited.color, |m| m.argb),
                 font_size,
+                font_family,
                 smoothing: text_css.map_or(bake_css::CssFontSmoothing::Auto, |s| s.font_smoothing),
                 font_weight: meta.map_or(n.computed.inherited.font_weight, |m| m.weight),
                 italic: meta.map_or(n.computed.inherited.font_style != 0, |m| m.italic != 0),

@@ -442,10 +442,23 @@ pub fn probe_image_natural_size(src: &str, base_dir: Option<&Path>) -> Result<(f
 
 type SvgBaseKey = (String, u32, u32, u32, u32, u32, u64);
 
+pub(crate) struct CachedFontLine {
+    pub image: Arc<RenderImage>,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub advance: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub used: bool,
+}
+
 pub struct SvgImageCache {
     pub(crate) decorations: crate::decorations::DecorationCache,
     #[cfg(target_os = "macos")]
     pub(crate) glyphs: crate::mac_glyphs::GlyphCache,
+    pub(crate) font_lines: HashMap<crate::fonts::FontLineKey, Option<CachedFontLine>>,
     canvases: HashMap<usize, (std::sync::Weak<bake_core::custom_view::CanvasFrame>, Arc<RenderImage>)>,
     svg_entries: HashMap<(String, u32, u32, u32, u32, u32, u8, u64), Arc<RenderImage>>,
     /// Cached un-premultiplied straight BGRA8 pixels keyed without opacity so varying opacity
@@ -465,6 +478,7 @@ impl Default for SvgImageCache {
             canvases: HashMap::new(),
             #[cfg(target_os = "macos")]
             glyphs: Default::default(),
+            font_lines: HashMap::new(),
             svg_entries: HashMap::new(),
             svg_base_rasters: HashMap::new(),
             svg_rasterize_count: 0,
@@ -497,6 +511,47 @@ impl SvgImageCache {
             let _ = window.drop_image(image.clone());
             false
         });
+        self.font_lines.retain(|_, entry| {
+            let Some(line) = entry else { return false };
+            if !std::mem::take(&mut line.used) {
+                let _ = window.drop_image(line.image.clone());
+                return false;
+            }
+            true
+        });
+    }
+
+    pub(crate) fn get_or_raster_font_line(
+        &mut self,
+        key: crate::fonts::FontLineKey,
+        raster: impl FnOnce() -> Option<crate::fonts::RasterizedLine>,
+    ) -> Option<(Arc<RenderImage>, f32, f32, f32, f32, f32, f32, f32)> {
+        let slot = self.font_lines.entry(key).or_insert_with(|| {
+            let r = raster()?;
+            Some(CachedFontLine {
+                image: Arc::new(RenderImage::new(smallvec![image::Frame::new(r.image)])),
+                offset_x: r.offset_x,
+                offset_y: r.offset_y,
+                width: r.width,
+                height: r.height,
+                advance: r.advance,
+                ascent: r.ascent,
+                descent: r.descent,
+                used: true,
+            })
+        });
+        let line = slot.as_mut()?;
+        line.used = true;
+        Some((
+            line.image.clone(),
+            line.offset_x,
+            line.offset_y,
+            line.width,
+            line.height,
+            line.advance,
+            line.ascent,
+            line.descent,
+        ))
     }
 
     pub fn canvas_image(&mut self, frame: &Arc<bake_core::custom_view::CanvasFrame>) -> Arc<RenderImage> {
