@@ -660,8 +660,14 @@ export function App() {
     };
     for (const kind of ['octane', 'react'] as const) {
       const eager = existsSync(headlessBin) ? settled(buildProject(files(kind), false).distDir).postIdleTexts : null;
-      // No `resumable` in bake.config.ts and `resumable: true` are the same; 'interaction' is the calibration.
-      for (const resumable of [undefined, true, 'interaction'] as const) {
+      // A screen with nothing to press would never wake on input, so 'interaction' fails the build.
+      assert.throws(
+        () => buildProject(files(kind), 'interaction'),
+        /resumable: 'interaction' needs an interactive element on every baked screen, but the first screen for mac has no element with a press/,
+        kind,
+      );
+      // No `resumable` in bake.config.ts and `resumable: true` are the same.
+      for (const resumable of [undefined, true] as const) {
         const { distDir, manifest } = buildProject(files(kind), resumable);
         const what = `${kind} resumable: ${resumable ?? '(default)'}`;
         assert.equal(manifest.resumable, resumable ?? true, what);
@@ -671,13 +677,8 @@ export function App() {
         assert.equal(out.bakedLoaded, true, what);
         assert.equal(out.chunksLoadedOnBoot, 0, `${what}: the baked frame is shown before the runtime is evaluated`);
         assert.equal(out.viewsCreatedOnIdleAdopt, 0, `${what}: waking adopts the baked views`);
-        if (resumable === 'interaction') {
-          assert.equal(out.chunksLoadedAfterIdle, 0, `${what}: waits for the first input`);
-          assert.deepEqual(out.postIdleTexts, ['Baked Only'], what);
-        } else {
-          assert.ok(out.chunksLoadedAfterIdle >= 1, `${what}: wakes after the baked frame`);
-          assert.deepEqual(out.postIdleTexts, eager, `${what}: settles like resumable: false`);
-        }
+        assert.ok(out.chunksLoadedAfterIdle >= 1, `${what}: wakes after the baked frame`);
+        assert.deepEqual(out.postIdleTexts, eager, `${what}: settles like resumable: false`);
       }
     }
   },
@@ -979,9 +980,11 @@ export function OrdersScreen() @{
   </div>
 }
 `,
-        'src/screens/Checkout.tsrx': `export function CheckoutScreen() @{
+        'src/screens/Checkout.tsrx': `import { setScreenGroup } from '@bake-native/octane';
+export function CheckoutScreen() @{
   <div>
     <p>Checkout Ready</p>
+    <button onClick={() => setScreenGroup('public')}>Back</button>
   </div>
 }
 `,

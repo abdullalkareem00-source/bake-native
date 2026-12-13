@@ -150,7 +150,7 @@ The boot shell requires a baked native build without hot reload. Enabling it con
 | Setting | When the main chunk loads |
 | --- | --- |
 | `resumable: true` (default) | Right after the baked first screen, or on an earlier interaction. Effects run without a tap. |
-| `resumable: 'interaction'` | On the first interaction that needs the main chunk. Octane can handle some taps separately. |
+| `resumable: 'interaction'` | On the first interaction. The build fails if a baked screen has nothing to tap, type into or scroll. |
 | `resumable: false` | Immediately, with no boot shell |
 
 Without a snapshot, startup is immediate. `bake build` has no flag for this.

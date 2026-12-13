@@ -27,6 +27,7 @@ import { type BuildTools, bakeExcluded } from './build-bundle.ts';
 import { buildNativeSources, type NativeSources } from './build-sources.ts';
 import { previewScreens, type NativePreviews } from './build-preview.ts';
 import { framePlan, emitFrames, verifyFrames } from './build-frames.ts';
+import { hasInteractiveNode, interactionWakeError } from './interaction-wake.ts';
 import { writeBundleNotices } from './build-notices.ts';
 import { type NativeDevState, devAppModule, devPatch } from './build-hmr.ts';
 import { hermescCompile, compileNative } from './build-hermes.ts';
@@ -199,6 +200,16 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
     inputs,
   );
   const { declaredScreens } = previews;
+  if (resumable && resumableWake === 'interaction' && opts.bake && !excluded) {
+    const baked = declaredScreens
+      ? declaredScreens.entries.filter((e) => e.bake !== false).map((e) => [e.name, previews.screenPreviews.get(e.name)] as const)
+      : [['', previews.preview] as const];
+    const err = interactionWakeError(
+      target,
+      baked.filter(([, p]) => p && !hasInteractiveNode(p.mockBn?._root)).map(([name]) => name),
+    );
+    if (err) throw err;
+  }
   // bake check: the last fail-closed check is a packaged app's own native calls against its
   // modules (as below); then no bundle, bytecode or registration.
   const pkg = PACKAGED_TARGETS.includes(target) ? packageConfig(opts.root, support.absent) : null;

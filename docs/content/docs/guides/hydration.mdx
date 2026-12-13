@@ -87,6 +87,7 @@ Copy the entire output, including `chunks/`, to the host. Relaunch and test both
 
 <Callout type="info" title="When should I wait for the first tap?">
   Use `'interaction'` when the first screen only waits for input, so nothing loads until the user taps.
+  The build fails if any baked screen has nothing to tap, type into or scroll.
   [Resumability](/docs/concepts/resumability) explains how React and Octane handle the first interaction.
 </Callout>
 

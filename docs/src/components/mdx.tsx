@@ -40,6 +40,7 @@ import {
   SnapshotAdaptDiagram,
   StartupOrderDiagram,
 } from './concept-diagrams';
+import { ResumableModesDiagram } from './resumable-modes-diagram';
 import { FrameworkTab, FrameworkTabs } from './framework-tabs';
 import { LaunchFrameDiagram } from './launch-frame-diagram';
 import { LaunchDiagram } from './launch-diagram';
@@ -92,6 +93,7 @@ export function getMDXComponents(components?: MDXComponents) {
     OneEngineStackDiagram,
     Pre,
     ResumabilityChart,
+    ResumableModesDiagram,
     ResumabilityTimelineDiagram,
     SnapshotAdaptDiagram,
     StartupOrderDiagram,

@@ -23,7 +23,7 @@ One `app.hbc` makes Hermes evaluate every screen and every `import()` target bef
 - The entry moves to `chunks/app-main-<hash8>.hbc`; `app.hbc` is a 2.5–6.5 KiB stub.
 - If `__bn.hasBakedTree()` is true the stub stays dormant; otherwise, or while baking, it wakes at once.
 - The first event wakes `app-main` synchronously and forwards that event in the same turn. `resize`, `visualviewport` and visibility events do not wake it.
-- Frame wake (`resumable: true`, the default): `setTimeout(wake, 1)` after boot, cleared by an earlier tap. Not 0 ms: hosts drain zero-delay timers with the boot script's own work before the first commit. Mount `useEffect`s and animations run without a tap, and `React.lazy` + `<Suspense>` still split. `'interaction'` sets no timer.
+- Frame wake (`resumable: true`, the default): `setTimeout(wake, 1)` after boot, cleared by an earlier tap. Not 0 ms: hosts drain zero-delay timers with the boot script's own work before the first commit. Mount `useEffect`s and animations run without a tap, and `React.lazy` + `<Suspense>` still split. `'interaction'` sets no timer, and the build fails when a baked screen has no node with a user-input handler (`interaction-wake.ts`), since nothing could wake it.
 
 **Route splitting** (`lazyRouteScreensPlugin`, native builds):
 
@@ -49,7 +49,8 @@ One `app.hbc` makes Hermes evaluate every screen and every `import()` target bef
 |---|---|---|---|---|
 | E1 | A single-chunk app emits no map or chunk; a resumable split rewrites requires to logical IDs; the default shell wakes after 1 ms and `'interaction'` sets no timer | `node --input-type=module -e "import{splitNativeChunks as s}from'./packages/cli/src/native-chunks.ts';const e={isEntry:true,name:'app',fileName:'app.js',code:\"exports.go=()=>require('./chunks/f-x.js')\",moduleIds:[]},f=c=>({name:'feature',fileName:'chunks/f-x.js',code:c,moduleIds:[]}),a=s([e,f('1')],{resumable:true}),b=s([e,f('2')],{resumable:true}),i=s([e,f('1')],{resumable:true,wake:'interaction'});console.log(s([e]).chunkMap,a.chunkMap['app-main']===b.chunkMap['app-main'],a.chunkMap.feature===b.chunkMap.feature,a.js===b.js,a.extraChunks.some(c=>c.code.includes('require(\"feature\")')),a.js.includes('setTimeout(wake,1)'),i.js.includes('setTimeout'))"` | `undefined true false false true true false` | ✅ 2026-12-13 |
 | E2 | The `vendor` group and its share rule | `packages/cli/src/build-bundle.ts:813-822` | `name: 'vendor'`, `minShareCount` `1` for React resumable, else `2` | ✅ 2026-12-13 read |
-| E3 | Shells, frame wake, route split, QRL taps without `app-main`, `@if` escalation | `pnpm exec vitest run packages/cli/test/lazy-chunks.test.ts` with hermesc and `BAKE_HEADLESS` | `17 passed` | ✅ 2026-12-13 |
+| E3 | Shells, frame wake, route split, QRL taps without `app-main`, `@if` escalation | `pnpm exec vitest run packages/cli/test/lazy-chunks.test.ts` with `cargo` on PATH and `BAKE_HEADLESS=$PWD/native/rust/target/release/bake_headless` | `17 passed` | ✅ 2026-12-13 |
+| E4 | `'interaction'` fails on a baked screen with no user-input handler, counting only the 16 handler bits `frame.baked` keeps | `pnpm exec vitest run packages/cli/test/interaction-wake.test.ts` | `2 passed` | ✅ 2026-12-13 |
 
 ## Risks
 

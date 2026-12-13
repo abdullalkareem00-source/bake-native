@@ -380,7 +380,7 @@ Compares how Bake Native's pre-baked Frame 0 + Resumable QRL / lazy chunk loadin
 
 #### Apple iPhone 12 (`iPhone13,2`, 60 Hz, iOS 26.6.1, arm64 Release) — 20-Screen Heavy Catalog App (4-Way)
 
-Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 interleaved cold launches after 1 priming launch). Bake Native uses pre-baked Frame 0 + Resumable QRL (Octane) / Resumable Idle (React); Nitro UI runs Static Hermes AOT; React Native runs Fabric + Hermes. Every metric is derived directly from a native Perfetto trace.
+Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 interleaved cold launches after 1 priming launch). Bake Native uses pre-baked Frame 0 + Resumable QRL (Octane) / Resumable after frame (React); Nitro UI runs Static Hermes AOT; React Native runs Fabric + Hermes. Every metric is derived directly from a native Perfetto trace.
 
 | Rank | Configuration | First Content | First Successful Interaction (0 ms tap) | Pre-Hermes Queued | Warm 2nd Tap | Memory @ First | Memory After Tap | Trace |
 | :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
@@ -391,7 +391,7 @@ Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 in
 
 #### Samsung Galaxy A18 (`SM-A185N`, 90 Hz, Android 17, arm64-v8a Release) — 20-Screen Heavy Catalog App (4-Way)
 
-Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 interleaved cold launches after 1 priming launch). Bake Native uses pre-baked Frame 0 + Resumable QRL (Octane) / Resumable Idle (React); Nitro UI runs Static Hermes AOT; React Native runs Fabric + Hermes. Every metric is derived directly from a native Perfetto trace.
+Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 interleaved cold launches after 1 priming launch). Bake Native uses pre-baked Frame 0 + Resumable QRL (Octane) / Resumable after frame (React); Nitro UI runs Static Hermes AOT; React Native runs Fabric + Hermes. Every metric is derived directly from a native Perfetto trace.
 
 | Rank | Configuration | First Content | First Successful Interaction (0 ms tap) | Pre-Hermes Queued | Warm 2nd Tap | Memory @ First | Memory After Tap | Trace |
 | :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
@@ -402,7 +402,7 @@ Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 in
 
 Cold OS-process Hermes + Rolldown + pre-baked snapshot measurements (15 runs, 2 warm-up, updated `2026-12-12`). Every arm's timings are derived from a Perfetto-compatible execution trace.
 
-#### 20-Screen App: Monolithic vs Resumable Idle vs Resumable QRL
+#### 20-Screen App: Monolithic vs Resumable after frame vs Resumable QRL
 
 | Arm | Boot Bytecode | Loaded @ Tap | Chunks (Boot → Tap) | Frame 0 Baked | JS Ready (Dead-Zone) | First Tap | Warm 2nd Tap | 1-Screen Delta | Trace |
 | --- | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: |

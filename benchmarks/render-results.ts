@@ -655,7 +655,7 @@ function renderLarge20DeviceSection(dev, includeTraceLinks = true) {
   const lines = [
     `#### ${dev.name} (\`${dev.model}\`, ${dev.refreshHz} Hz, ${dev.os}) — 20-Screen Heavy Catalog App (4-Way)`,
     '',
-    'Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 interleaved cold launches after 1 priming launch). Bake Native uses pre-baked Frame 0 + Resumable QRL (Octane) / Resumable Idle (React); Nitro UI runs Static Hermes AOT; React Native runs Fabric + Hermes. Every metric is derived directly from a native Perfetto trace.',
+    'Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 interleaved cold launches after 1 priming launch). Bake Native uses pre-baked Frame 0 + Resumable QRL (Octane) / Resumable after frame (React); Nitro UI runs Static Hermes AOT; React Native runs Fabric + Hermes. Every metric is derived directly from a native Perfetto trace.',
     '',
     `| Rank | Configuration | First Content | First Successful Interaction (0 ms tap) | Pre-Hermes Queued | Warm 2nd Tap | Memory @ First | Memory After Tap | Trace |`,
     '| :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
@@ -702,7 +702,7 @@ function renderResumabilitySection(data, includeTraceLinks = true) {
     }
   };
 
-  renderGroup('20-Screen App: Monolithic vs Resumable Idle vs Resumable QRL', multi);
+  renderGroup('20-Screen App: Monolithic vs Resumable after frame vs Resumable QRL', multi);
   renderGroup('Heavy-Feature App: Eager vs Lazy vs Resumable', heavy);
   return lines.join('\n');
 }
