@@ -49,6 +49,25 @@ for (const renderer of RENDERERS) {
         assert.ok(app.includes('https://bake-native.com/demo/'));
       }
       assert.ok(files.includes('src/styles.css'));
+      const { dependencies } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      const routers = Object.keys(dependencies).filter((name) => name.endsWith('-router'));
+      assert.deepEqual(routers, template === 'router' ? ['@bake-native/' + renderer + '-router'] : []);
+      if (template === 'router') {
+        assert.match(dependencies['@bake-native/screens'], /^link:/);
+        assert.ok(!files.includes('native/bake-native-screen/BakeNativeScreen.native.ts'));
+        const app = readFileSync(join(dir, 'src/App' + extension), 'utf8');
+        assert.equal(app.match(/<Header /g)?.length, 2);
+        assert.match(app, /<RouterProvider/);
+        const blank = join(dir, 'blank');
+        createApp({ dir: blank, name: 'sample', renderer, template: 'blank', targets: ['web'] });
+        assert.deepEqual(readFileSync(join(dir, 'src/styles.css')), readFileSync(join(blank, 'src/styles.css')));
+        assert.ok(app.includes("router.push('/about/$name', { params: { name: APP } })"));
+        assert.ok(app.includes('route.params.name'));
+        assert.ok(app.includes('Hello World') && app.includes('https://bake-native.com/demo/'));
+        assert.match(app, />Back<\/button>/);
+        assert.ok(app.includes('router.back()'));
+        assert.doesNotMatch(app, /Increment|setCount/);
+      }
       assert.ok(files.filter((file) => /\.tsr?x$/.test(file)).every((file) => file.endsWith(extension)));
       assert.equal(files.includes('components.json'), renderer === 'react' && template === 'shadcn');
       assert.ok(!files.some((file) => /^(android|ios|macos|windows)\//.test(file)));

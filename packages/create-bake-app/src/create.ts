@@ -13,6 +13,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reporter, type Reporter } from '../../cli/src/terminal.ts';
 import * as ops from '../../cli/src/bake-add.ts';
+import { starterDependencies } from './starter-dependencies.ts';
 import { RENDERERS, TEMPLATES, templateName, type BakeRenderer, type BakeTemplate } from './templates.ts';
 
 export type BakeTarget = 'web' | 'ios' | 'android' | 'mac' | 'windows';
@@ -25,7 +26,6 @@ export const DEFAULT_MODULES = ['clipboard', 'linking', 'share', 'haptics'];
 /** Where the prebuilt Apple runtime is unpacked in an app, relative to its root. */
 const APPLE_RUNTIME_DIR = '.bake/native/bakenative';
 const SCREENS_SPEC = 'BakeNativeScreen.native.ts';
-const SCREENS_PACKAGE = '@bake-native/screens';
 
 export const APP_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
 export const APP_ID_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -54,7 +54,6 @@ interface PackageMeta {
   cli: { name: string; version: string };
   react: { name: string; version: string; react: string; reactDom: string; reactTypes: string };
   octane: { name: string; version: string; octane: string; oxc: string };
-  screens: { name: string; version: string };
   tools: { typescript: string };
   shadcn: {
     tailwindcss: string;
@@ -212,6 +211,14 @@ export const TEMPLATE_INFO: Record<BakeTemplate, TemplateMetadata> = {
     layout: () => '',
     configBlock: '',
   },
+  router: {
+    label: 'router',
+    hint: 'Home and About routes with native headers',
+    summary: 'a two-screen router starter with native headers',
+    entryDesc: (renderer) => 'the routes (@bake-native/' + renderer + '-router) and Header on each screen',
+    layout: () => '',
+    configBlock: '',
+  },
   shadcn: {
     label: 'shadcn',
     hint: 'Tailwind v4 + shadcn/ui starter (Button, Card, Badge)',
@@ -345,6 +352,12 @@ export function templateValues(
     BAKENATIVE_CLI: inCheckout ? `link:${join(repo, 'packages/cli').replaceAll('\\', '/')}` : meta.cli.version,
     OXC: meta.octane.oxc,
     ...targetValues(targets, prebuilt, renderer),
+    ...(template === 'router'
+      ? {
+          SCREENS_NOTE:
+            'In `__APP_ENTRY__`, Home passes the app name to About as a route parameter. Use Back to return home.',
+        }
+      : {}),
   };
 }
 
@@ -364,7 +377,7 @@ function packageJson(
   template: BakeTemplate,
   values: Record<string, string>,
   meta: PackageMeta,
-  screensVersion?: string,
+  dependencies: Record<string, string>,
 ) {
   const pkg = JSON.parse(text);
   const scripts: Record<string, string> = {
@@ -400,7 +413,7 @@ function packageJson(
     pkg.devDependencies.postcss = meta.shadcn.postcss;
     pkg.devDependencies.tailwindcss = meta.shadcn.tailwindcss;
   }
-  if (screensVersion) pkg.dependencies[SCREENS_PACKAGE] = screensVersion;
+  Object.assign(pkg.dependencies, dependencies);
   return JSON.stringify(pkg, null, 2) + '\n';
 }
 
@@ -421,11 +434,8 @@ export function createApp(o: CreateOptions) {
   if (!existsSync(overlayDir)) throw new Error(`Missing starter template "${values.STARTER}".`);
   const targets = TARGETS.filter((t) => o.targets.includes(t));
   const screensDir = join(packageRoot, 'dist/screens');
-  const screensVersion = hasMobileHost(targets)
-    ? checkout()
-      ? `link:${join(repo, 'packages/screens').replaceAll('\\', '/')}`
-      : meta.screens.version
-    : undefined;
+  const mobile = hasMobileHost(targets);
+  const dependencies = starterDependencies(o.renderer, o.template, mobile, checkout() ? repo : undefined);
   const skipped = TARGETS.filter((t) => !targets.includes(t)).flatMap((t) => HOST_DIRS[t] ?? []);
   const written = new Set<string>();
 
@@ -453,7 +463,7 @@ export function createApp(o: CreateOptions) {
           copyFileSync(from, to);
         } else {
           let text = fill(readFileSync(from, 'utf8'), values);
-          if (rel === 'package.json') text = packageJson(text, targets, o.template, values, meta, screensVersion);
+          if (rel === 'package.json') text = packageJson(text, targets, o.template, values, meta, dependencies);
           if (rel === 'tsconfig.json') {
             const config = JSON.parse(text);
             if (targets.every((target) => target === 'web')) {
@@ -477,6 +487,12 @@ export function createApp(o: CreateOptions) {
   };
 
   copyTree(baseDir, true);
+  if (o.template === 'router') {
+    const blank = join(templatesRoot, templateName(o.renderer, 'blank'));
+    mkdirSync(join(dest, 'src'), { recursive: true });
+    copyFileSync(join(blank, 'src/styles.css'), join(dest, 'src/styles.css'));
+    written.add('src/styles.css');
+  }
   copyTree(overlayDir, false);
 
   // Ship the same version catalog as the runtime so Maven consumers need no source checkout.
@@ -487,7 +503,7 @@ export function createApp(o: CreateOptions) {
     }
   }
 
-  if (screensVersion) {
+  if (mobile) {
     const dir = join(dest, 'native/bake-native-screen');
     mkdirSync(dir, { recursive: true });
     copyFileSync(join(screensDir, SCREENS_SPEC), join(dir, SCREENS_SPEC));

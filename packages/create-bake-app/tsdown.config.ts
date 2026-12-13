@@ -120,10 +120,6 @@ function writeMetadata() {
       octane: String(compat.octane),
       oxc: String(cliPkg.dependencies['@tsrx/oxc']),
     },
-    screens: {
-      name: String(screensPkg.name),
-      version: String(screensPkg.version),
-    },
     tools: {
       typescript: resolveCatalog('typescript', cliPkg.devDependencies.typescript, catalogs),
     },

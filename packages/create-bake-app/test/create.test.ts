@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -128,6 +129,16 @@ function withEnv(env: Record<string, string> = {}) {
   return { ...out, ...env };
 }
 
+function registryEnv(parent: string) {
+  const windows = process.platform === 'win32';
+  const npm = join(parent, windows ? 'npm.cmd' : 'npm');
+  const script = windows
+    ? '@echo off\nif "%2"=="@bake-native/screens@latest" (echo 0.2.3) else (echo 0.4.5)\n'
+    : '#!/bin/sh\nif [ "$2" = "@bake-native/screens@latest" ]; then echo 0.2.3; else echo 0.4.5; fi\n';
+  writeFileSync(npm, script, { mode: 0o755 });
+  return withEnv({ NODE_PATH: '', PATH: parent + (windows ? ';' : ':') + process.env.PATH });
+}
+
 function tempDir(prefix: string) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
@@ -167,10 +178,22 @@ test('the standalone create-bake-app bundle scaffolds native hosts before core i
     cpSync(join(pkgRoot, path), join(tool, path), { recursive: true });
   const result = spawnSync(
     process.execPath,
-    ['--no-global-search-paths', join(tool, 'dist/bin.js'), 'sample', '-y', '--registry', join(repo, 'registry/r')],
-    { cwd: parent, encoding: 'utf8' },
+    [
+      '--no-global-search-paths',
+      join(tool, 'dist/bin.js'),
+      'sample',
+      '--template',
+      'router',
+      '-y',
+      '--registry',
+      join(repo, 'registry/r'),
+    ],
+    { cwd: parent, encoding: 'utf8', env: registryEnv(parent) },
   );
   assert.equal(result.status, 0, result.stderr);
+  const { dependencies } = JSON.parse(readFileSync(join(parent, 'sample/package.json'), 'utf8'));
+  assert.equal(dependencies['@bake-native/screens'], '0.2.3');
+  assert.equal(dependencies['@bake-native/react-router'], '0.4.5');
   assert.match(readFileSync(join(parent, 'sample/ios/App/App.swift'), 'utf8'), /registerBakeViews/);
   assertCleanDependencies(join(parent, 'sample'));
 });
@@ -215,7 +238,7 @@ test('Android can resolve the pinned Maven runtime independently of the checkout
   const result = spawnSync(
     process.execPath,
     [join(isolated, 'dist/bin.js'), 'from-maven', '--targets', 'android', '--registry', join(repo, 'registry/r')],
-    { cwd: parent, encoding: 'utf8', env: withEnv({ NODE_PATH: '' }) },
+    { cwd: parent, encoding: 'utf8', env: registryEnv(parent) },
   );
   assert.equal(result.status, 0, result.stderr);
   const android = join(parent, 'from-maven/android');
