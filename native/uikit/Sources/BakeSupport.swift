@@ -168,7 +168,9 @@ final class BakePointerRecognizer: UIGestureRecognizer, UIGestureRecognizerDeleg
   private var activeTouches: [ObjectIdentifier: Int] = [:]
   private var activeTouchObjs: [ObjectIdentifier: UITouch] = [:]
   private var watchedPans: [ObjectIdentifier: WeakPan] = [:]
-  private var nextPointerId: Int = 2 // 1 is the mouse
+  /// Shared by every view's recognizer: JS keys pointer capture by `pointerId`, so two fingers on
+  /// two views (a joystick and a fire button) must not share one. 1 is the mouse.
+  private static var nextPointerId = 2
   private lazy var panTarget = BakeNativeTargetAction { [weak self] sender in
     if let pan = sender as? UIPanGestureRecognizer {
       self?.panChanged(pan)
@@ -326,8 +328,8 @@ final class BakePointerRecognizer: UIGestureRecognizer, UIGestureRecognizerDeleg
         pid = existing
       } else {
         // The one mouse is pointer 1, as on the web; each touch contact gets its own id.
-        pid = t.type == .indirectPointer ? 1 : nextPointerId
-        if t.type != .indirectPointer { nextPointerId += 1 }
+        pid = t.type == .indirectPointer ? 1 : Self.nextPointerId
+        if t.type != .indirectPointer { Self.nextPointerId += 1 }
         activeTouches[key] = pid
         activeTouchObjs[key] = t
         watchScrollViews(above: t.view)

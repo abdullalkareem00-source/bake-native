@@ -911,6 +911,41 @@ final class BakeUIKitTests: XCTestCase {
     XCTAssertTrue(BakePointerRecognizer.pointerView(over: label, root: root) === root, "calibration")
   }
 
+  /// Two fingers held at once on two views with pointer handlers (a joystick and a fire button)
+  /// are two pointers, as on the web: JS keys pointer capture by `pointerId`, so a shared id
+  /// sends one finger's moves to the element the other finger captured.
+  @MainActor
+  func testConcurrentTouchesOnDifferentViewsGetDistinctPointerIds() {
+    final class FakeTouch: UITouch {
+      let hit: UIView
+      init(_ hit: UIView) { self.hit = hit }
+      override var view: UIView? { hit }
+      override var type: UITouch.TouchType { .direct }
+      override func location(in view: UIView?) -> CGPoint { .zero }
+    }
+    final class FakeEvent: UIEvent {
+      override var timestamp: TimeInterval { 1 }
+    }
+    let root = UIView()
+    let stick = UIView()
+    let fire = UIView()
+    root.addSubview(stick)
+    root.addSubview(fire)
+    var downs: [(String, Int)] = []
+    stick.bakeSetPointerHandler { type, p in if type == "pointerdown" { downs.append(("stick", p["pointerId"] as! Int)) } }
+    fire.bakeSetPointerHandler { type, p in if type == "pointerdown" { downs.append(("fire", p["pointerId"] as! Int)) } }
+    let recognizers = [stick, fire].map { $0.gestureRecognizers!.first { $0 is BakePointerRecognizer }! }
+    let held = FakeTouch(stick)
+    recognizers[0].touchesBegan([held], with: FakeEvent())
+    recognizers[1].touchesBegan([FakeTouch(fire)], with: FakeEvent())
+    XCTAssertEqual(downs.map(\.0), ["stick", "fire"])
+    XCTAssertNotEqual(downs[0].1, downs[1].1, "each finger is its own pointer")
+    XCTAssertFalse(downs.contains { $0.1 == 1 }, "1 is the mouse")
+    // Calibration: a second finger on the same view is a third pointer.
+    recognizers[0].touchesBegan([FakeTouch(stick)], with: FakeEvent())
+    XCTAssertEqual(Set(downs.map(\.1)).count, 3)
+  }
+
   /// A virtualized List's slot is where its row is in the core's page coordinates (client rects,
   /// accessibility frames): the row the UICollectionView bound it to, less the list's scroll.
   @MainActor
