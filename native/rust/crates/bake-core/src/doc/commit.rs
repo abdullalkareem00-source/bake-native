@@ -131,14 +131,11 @@ impl Doc {
                 0.0
             };
             let shift_delta = new_rtl_shift - self.root_rtl_shift;
+            let mut sync_root_rtl_scroll = false;
             if shift_delta.abs() > 1e-4 {
                 self.root_rtl_shift = new_rtl_shift;
                 (*root).scroll_x = ((*root).scroll_x + shift_delta).max(0.0);
-                if !(*root).view.is_null() {
-                    if let Some(f) = self.host.set_scroll_to {
-                        f(self.host.ctx, (*root).view, (*root).scroll_x, (*root).scroll_y, 0);
-                    }
-                }
+                sync_root_rtl_scroll = true;
             }
 
             // 4. Walk tree to apply frames, visuals, transforms, text, custom views, controls,
@@ -152,6 +149,14 @@ impl Doc {
                 Frame { x: 0.0, y: 0.0, w, h },
                 &mut stats,
             );
+            // Sync root RTL scroll offset *after* `apply_tree` so native scroll hosts (Android
+            // `BakeScroll`, iOS `UIScrollView`) already have the updated `content_size` and do not
+            // clamp `scroll_x` down to 0.
+            if sync_root_rtl_scroll && !(*root).view.is_null() {
+                if let Some(f) = self.host.set_scroll_to {
+                    f(self.host.ctx, (*root).view, (*root).scroll_x, (*root).scroll_y, 0);
+                }
+            }
         } else if (*root).dirty != 0 {
             self.apply_tree(
                 root,
@@ -252,15 +257,23 @@ impl Doc {
                 resolved
             } else {
                 // Full `bake-css` cascade (+ inline `style="..."` attr) + inline numeric override
-                let css_arc = match (*node).generated {
-                    Some(crate::node::GeneratedKind::Before | crate::node::GeneratedKind::After) => {
-                        (*node).css_computed.clone()
-                    }
-                    Some(crate::node::GeneratedKind::AnonymousText) => None,
-                    None => {
-                        let resolved = self.css.resolve_node_ex(node, parent_css, use_modal_css);
-                        (*node).css_computed = resolved.clone();
-                        resolved
+                // CSS selectors never match `#text` runs (`is_text_run`: `AnonymousText` or
+                // `data-bake-text`); they always inherit directly from `parent_inherited` without
+                // matching element rules like `bake-text`.
+                let css_arc = if is_text_run(&*node) {
+                    (*node).css_computed = None;
+                    None
+                } else {
+                    match (*node).generated {
+                        Some(crate::node::GeneratedKind::Before | crate::node::GeneratedKind::After) => {
+                            (*node).css_computed.clone()
+                        }
+                        Some(crate::node::GeneratedKind::AnonymousText) => None,
+                        None => {
+                            let resolved = self.css.resolve_node_ex(node, parent_css, use_modal_css);
+                            (*node).css_computed = resolved.clone();
+                            resolved
+                        }
                     }
                 };
                 if let Some(css_ref) = css_arc.as_deref() {

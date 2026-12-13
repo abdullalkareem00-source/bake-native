@@ -134,7 +134,9 @@ pub(super) unsafe fn measurer(
             n.computed.inherited.white_space,
             n.computed.inherited.tab_size,
         );
-        let text = flex_trimmed_text(n, tabbed.as_ref());
+        let trimmed = flex_trimmed_text(n, tabbed.as_ref());
+        let broken = apply_word_break_opportunities(trimmed, n.computed.inherited.word_break);
+        let text = broken.as_ref();
         if text.is_empty() {
             return (0.0, 0.0);
         }

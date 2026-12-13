@@ -526,6 +526,10 @@ impl Doc {
                                 (*node).computed.inherited.tab_size,
                             );
                             let s = flex_trimmed_text(&*node, s.as_ref());
+                            let s = apply_word_break_opportunities(
+                                s,
+                                (*node).computed.inherited.word_break,
+                            );
                             f(self.host.ctx, view, s.as_ptr(), s.len(), &meta);
                         }
                         stats.host_calls += 1;

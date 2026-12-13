@@ -2970,3 +2970,30 @@ fn rtl_root_shifts_left_overflow_and_starts_scrolled_to_right_edge() {
         assert!(dump.contains("\"document\":[1000,"), "dump={dump}");
     }
 }
+
+#[test]
+fn text_child_inherits_parent_inline_font_size_under_css() {
+    unsafe {
+        let mut rec = RecordingHost::default();
+        let mut doc = Doc::new(make_callbacks(&mut rec), 1 as *mut c_void);
+        doc.load_stylesheet("article { font-size: 16px; }");
+        let article = doc.create_node(Tag::Article);
+        let p = doc.create_node(Tag::P);
+        doc.set_style(p, StyleKey::FontSize, 14.0, UNIT_POINT);
+        let txt = doc.create_node(Tag::Text);
+        doc.set_attr(txt, "data-bake-text", Some("1"));
+        doc.set_text(txt, "Type ");
+        let code = doc.create_node(Tag::Code);
+        doc.set_style(code, StyleKey::FontSize, 13.0, UNIT_POINT);
+        doc.set_text(code, "/all");
+        doc.insert_node(p, txt, std::ptr::null_mut());
+        doc.insert_node(p, code, std::ptr::null_mut());
+        doc.insert_node(article, p, std::ptr::null_mut());
+        doc.insert_node(doc.root, article, std::ptr::null_mut());
+        doc.commit(400.0, 400.0);
+
+        assert_eq!((*p).computed.inherited.font_size, 14.0);
+        assert_eq!((*txt).computed.inherited.font_size, 14.0);
+        assert_eq!((*code).computed.inherited.font_size, 13.0);
+    }
+}

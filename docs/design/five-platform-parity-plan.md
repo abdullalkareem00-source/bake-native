@@ -412,6 +412,20 @@ pnpm --filter @bake-native/e2e-tests exec e2e run --config e2e.react-shadcn.conf
 > - **Next Recommended Task**: `<Task ID>` — 다음 세션이 바로 집을 작업
 > ```
 
+### Iteration 41 — 2026-12-13 — `tabs` 6/6 + `norrow-*-scrolled` 4/4 `✓ same` (누적 326/385 = 84.7%), `codex-relay-preview` 구조 0-diff 및 Android RTL 스크롤·`break-all` 코어 수정
+
+- **전 플랫폼 코어 수정 (`bake-core`)**:
+  - `doc/commit.rs`: `root_rtl_shift` 발생 시 `set_scroll_to` 호출을 `self.apply_tree(...)` 이후로 이동해 Android/iOS 스크롤 호스트가 갱신된 `content_size` 기준으로 초기 RTL 스크롤(`scrollX = 976`)을 클램프 없이 동기화하도록 수정.
+  - `doc/commit.rs`: `#text` 런(`is_text_run`)이 `resolve_node_ex`를 타지 않고 `parent_inherited`를 직접 상속하도록 정리(부모 인라인 `fontSize`/`lineHeight` 보존 → `codex-relay-preview` 6셀 구조 차이 **0건** 달성, `core_tests::text_child_inherits_parent_inline_font_size_under_css` 추가·통과).
+  - `doc/text.rs` · `doc/text_measure.rs` · `doc/host_apply.rs`: `word-break: break-all`(`word_break == 1`) 시 호스트 텍스트 측정/적용 경로에 `\u{200B}` 소프트 줄바꿈 기회를 삽입하는 `apply_word_break_opportunities` 추가(Android `StaticLayout`/iOS CoreText의 `css-c1` `p.c1-all` 줄바꿈 정렬 + 단위 테스트 추가).
+  - `docs/public/studio/bake-core.wasm` 재빌드 및 `tests/e2e/bake-studio/web.ts` 전체 통과.
+- **macOS GPUI 외부 크롬·툴바·스크롤 클램프 (`bake-host-gpui`)**:
+  - `host.rs` · `scene.rs` · `bin/bakenative_parity5.rs`: `set_external_chrome(true, true)` + `chrome_tab_bars()` 추가, macOS에서 `<Header>`/`<TabBar>`를 페이지 내부 페인트에서 제외하고 실 `NSToolbar` + 중앙 `NSSegmentedControl` (`BakeNativeTabToolbar`) 구성 및 `coreTabBar`/`tabToolbar` 덤프 연동; `scene.rs` 텍스트 노드가 부모 `css_computed`의 `font_smoothing`/`text_align`을 상속하도록 보강; `clamp_root_scroll()`에 `content_h.round()` 적용(CSSOM `scrollHeight` 정렬).
+- **macOS `parity5` 타겟 검증 (26셀)**:
+  - **26 / 26 `✓ same`** (`tabs` **6/6**, `norrow-shop-scrolled` **3/3**, `norrow-browse-scrolled` **3/3**, `css-c1` **6/6**, `css-c1-paint` **6/6**, `app-starter+mutated` **2/2 `✓ caught`**) → **+10셀** 통과 전환(누적 **326 / 385 = 84.7%**).
+- **다음 단계 (Wave 42)**:
+  - Windows Galaxy A18에서 Wave 41(`app-rtl-root`, `css-c1`, `app-starter+mutated`) 실기기 재검증 위임 + 병렬로 GPUI `@font-face` (`font-face` 6셀) 및 멀티런 인라인 단어 분할(`codex-relay-preview` 6셀 · `inbox` 9셀 · `app-inline` 6셀) 진행.
+
 ### Iteration 40 — 2026-12-13 — `css-c1-paint` 6/6 `✓ same` (누적 316/385 = 82.1%) 및 Galaxy A18 `77a672951` 검증
 
 - **Android 실기기 Galaxy A18 (`77a672951`, 8/8 실행, 오류 0 · 플리커 0 px · 주입 차이 2/2 검출)**:

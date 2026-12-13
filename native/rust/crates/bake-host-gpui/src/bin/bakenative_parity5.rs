@@ -200,6 +200,10 @@ mod platform_capture {
     use std::ffi::c_void;
     use std::path::Path;
 
+    pub fn sync_tab_toolbar(_tab_bar: &bake_host_gpui::TabBarPaint) -> Option<serde_json::Value> {
+        None
+    }
+
     pub fn make_window_borderless(_width: f64, _height: f64) {}
 
     #[repr(C)]
@@ -529,6 +533,84 @@ mod platform_capture {
         }
     }
 
+    /// Attach a real AppKit `NSToolbar` with a centered `NSSegmentedControl` tab group
+    /// (`BakeNativeTabToolbar`) for the active `<TabBar>` and return its inspected state.
+    pub fn sync_tab_toolbar(tab_bar: &bake_host_gpui::TabBarPaint) -> Option<serde_json::Value> {
+        use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+        use std::ffi::CString;
+        if tab_bar.items.is_empty() {
+            return None;
+        }
+        unsafe {
+            let make_nsstr = |s: &str| -> *mut Object {
+                let c = CString::new(s).unwrap_or_else(|_| CString::new("").unwrap());
+                msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()]
+            };
+            let toolbar_id = make_nsstr("BakeNativeTabToolbar");
+            let item_id = make_nsstr("BakeNativeTabGroup");
+            let toolbar: *mut Object = msg_send![class!(NSToolbar), alloc];
+            let toolbar: *mut Object = msg_send![toolbar, initWithIdentifier: toolbar_id];
+            if toolbar.is_null() {
+                return None;
+            }
+            let _: () = msg_send![toolbar, setAllowsUserCustomization: false];
+            let _: () = msg_send![toolbar, setDisplayMode: 1usize];
+
+            let seg: *mut Object = msg_send![class!(NSSegmentedControl), alloc];
+            let seg: *mut Object = msg_send![seg, init];
+            if seg.is_null() {
+                return None;
+            }
+            let count = tab_bar.items.len() as isize;
+            let _: () = msg_send![seg, setSegmentCount: count];
+            let mut selected_idx: isize = 0;
+            for (i, item) in tab_bar.items.iter().enumerate() {
+                let label = make_nsstr(&item.title);
+                let _: () = msg_send![seg, setLabel: label forSegment: i as isize];
+                if item.selected {
+                    selected_idx = i as isize;
+                }
+            }
+            let _: () = msg_send![seg, setSelectedSegment: selected_idx];
+
+            let tb_item: *mut Object = msg_send![class!(NSToolbarItem), alloc];
+            let tb_item: *mut Object = msg_send![tb_item, initWithItemIdentifier: item_id];
+            if !tb_item.is_null() {
+                let _: () = msg_send![tb_item, setView: seg];
+            }
+            let centered_set: *mut Object = msg_send![class!(NSSet), setWithObject: item_id];
+            let _: () = msg_send![toolbar, setCenteredItemIdentifiers: centered_set];
+
+            let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+            if !app.is_null() {
+                let windows: *mut Object = msg_send![app, windows];
+                if !windows.is_null() {
+                    let wcount: usize = msg_send![windows, count];
+                    if wcount > 0 {
+                        let win: *mut Object = msg_send![windows, objectAtIndex: 0usize];
+                        if !win.is_null() {
+                            let _: () = msg_send![win, setToolbar: toolbar];
+                        }
+                    }
+                }
+            }
+
+            let actual_segments: isize = msg_send![seg, segmentCount];
+            let actual_selected: isize = msg_send![seg, selectedSegment];
+            let read_centered: *mut Object = msg_send![toolbar, centeredItemIdentifiers];
+            let is_centered: bool = if read_centered.is_null() {
+                false
+            } else {
+                msg_send![read_centered, containsObject: item_id]
+            };
+            Some(serde_json::json!({
+                "segments": actual_segments,
+                "centered": is_centered,
+                "selected": actual_selected,
+            }))
+        }
+    }
+
     pub fn capture_own_window(path: &Path) -> Result<(), String> {
         let pid = std::process::id() as i64;
         let wid = find_own_window_id(pid)
@@ -561,6 +643,9 @@ mod platform_capture {
 mod platform_capture {
     use std::path::Path;
     pub fn make_window_borderless(_width: f64, _height: f64) {}
+    pub fn sync_tab_toolbar(_tab_bar: &bake_host_gpui::TabBarPaint) -> Option<serde_json::Value> {
+        None
+    }
     pub fn capture_own_window(_path: &Path) -> Result<(), String> {
         Err("window capture not implemented on this platform".into())
     }
@@ -737,6 +822,22 @@ impl Parity5View {
                 });
                 if !inner_scrolled.is_empty() {
                     obj["innerScrolled"] = Value::Object(inner_scrolled.clone());
+                }
+                if let Some(tb) = h.chrome_tab_bars().first() {
+                    let ids: Vec<String> = tb.items.iter().map(|it| it.id.clone()).collect();
+                    let sel = tb
+                        .items
+                        .iter()
+                        .find(|it| it.selected)
+                        .map(|it| it.id.clone())
+                        .unwrap_or_default();
+                    obj["coreTabBar"] = json!({
+                        "items": ids,
+                        "selected": sel,
+                    });
+                    if let Some(toolbar_state) = platform_capture::sync_tab_toolbar(tb) {
+                        obj["tabToolbar"] = toolbar_state;
+                    }
                 }
                 obj
             });
@@ -927,6 +1028,8 @@ fn main() {
         host.set_default_font_family(Some(app_args.font.clone()), true);
         host.set_ellipsis_cmap_glyph(ellipsis_cmap_glyph);
         host.set_environment(app_args.scheme == "dark", 1.0, false, "en-US");
+        #[cfg(target_os = "macos")]
+        host.set_external_chrome(true, true);
         host.try_load_sibling_css(&app_args.bundle);
 
         let bounds = Bounds {

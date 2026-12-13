@@ -1174,7 +1174,11 @@ unsafe fn visit_node(
     let root_sy = if doc.root.is_null() { 0.0 } else { (*doc.root).scroll_y };
 
     // Viewport-pinned native chrome (<Header> / <TabBar>) paints on top of scrolled page content
+    // unless the desktop shell hosts it externally (e.g. macOS window toolbar).
     if vk == VIEW_KIND_HEADER {
+        if doc.external_header {
+            return;
+        }
         let payload = n
             .custom
             .as_ref()
@@ -1232,6 +1236,9 @@ unsafe fn visit_node(
     }
 
     if vk == VIEW_KIND_TABBAR {
+        if doc.external_tabbar {
+            return;
+        }
         let payload = n
             .custom
             .as_ref()
@@ -1423,17 +1430,24 @@ unsafe fn visit_node(
                 raw_insets[2] * scale_y,
                 raw_insets[3] * scale_x,
             ];
+            let text_css = n.css_computed.as_ref().or_else(|| {
+                if !n.parent.is_null() {
+                    (*n.parent).css_computed.as_ref()
+                } else {
+                    None
+                }
+            });
             PaintContent::Text {
                 text: transformed,
                 color_argb: meta.map_or(n.computed.inherited.color, |m| m.argb),
                 font_size,
-                smoothing: n.css_computed.as_ref().map_or(bake_css::CssFontSmoothing::Auto, |s| s.font_smoothing),
+                smoothing: text_css.map_or(bake_css::CssFontSmoothing::Auto, |s| s.font_smoothing),
                 font_weight: meta.map_or(n.computed.inherited.font_weight, |m| m.weight),
                 italic: meta.map_or(n.computed.inherited.font_style != 0, |m| m.italic != 0),
                 line_height,
                 text_align: resolve_physical_text_align(
                     meta.map_or(n.computed.inherited.text_align, |m| m.text_align),
-                    n.css_computed.as_ref().map(|s| s.text_align),
+                    text_css.map(|s| s.text_align),
                     n.computed.inherited.direction == 1,
                 ),
                 max_lines,

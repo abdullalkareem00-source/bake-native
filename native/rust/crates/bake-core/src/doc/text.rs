@@ -104,6 +104,43 @@ pub(super) fn expand_tabs<'a>(text: &'a str, white_space: u8, tab_size: u8) -> C
     Cow::Owned(out)
 }
 
+/// CSS Text 3 `word-break: break-all` (`word_break == 1`): insert zero-width space (`\u{200B}`)
+/// soft wrap opportunities before any letter/digit after a letter/digit/non-opening punctuation
+/// and before `-` after a letter/digit, matching Chromium and `bake-text` across hosts whose
+/// native line breakers (`StaticLayout`, CoreText) do not expose a CSS `break-all` mode.
+pub(super) fn apply_word_break_opportunities<'a>(text: &'a str, word_break: u8) -> Cow<'a, str> {
+    if word_break != 1 || text.len() <= 1 {
+        return Cow::Borrowed(text);
+    }
+    let is_opening = |c: char| {
+        matches!(
+            c,
+            '(' | '[' | '{' | '«' | '‘' | '“' | '‹' | '〈' | '《' | '「' | '『' | '【' | '〔'
+                | '〖' | '〘' | '〚' | '（' | '［' | '｛'
+        )
+    };
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut prev: Option<char> = None;
+    let mut inserted = false;
+    for c in text.chars() {
+        if let Some(p) = prev {
+            let allow = (c.is_alphanumeric() && !p.is_whitespace() && !is_opening(p))
+                || (c == '-' && p.is_alphanumeric());
+            if allow {
+                out.push('\u{200B}');
+                inserted = true;
+            }
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    if inserted {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// CSS Text 4 `text-wrap: balance` (mode 2) and `text-wrap: pretty` (mode 3), matching Blink's
 /// `ParagraphLineBreaker::Bisect` (<= 6 lines) and `ScoreLineBreaker` (tail <= 4 lines).
 pub(super) fn balance_text_lines<F>(text: &str, available_w: f32, mode: u8, mut measure: F) -> Option<String>
@@ -277,6 +314,19 @@ mod tests {
         assert_eq!(
             balance_text_lines("hello", 2.0, 2, |_| panic!("measured a single word")),
             None
+        );
+    }
+
+    #[test]
+    fn word_break_break_all_inserts_zwsp_between_breakable_chars() {
+        assert!(matches!(apply_word_break_opportunities("abc", 0), Cow::Borrowed(_)));
+        assert_eq!(
+            apply_word_break_opportunities("ab/c (d)", 1),
+            "a\u{200B}b/\u{200B}c (d)"
+        );
+        assert_eq!(
+            apply_word_break_opportunities("a-b", 1),
+            "a\u{200B}-\u{200B}b"
         );
     }
 }

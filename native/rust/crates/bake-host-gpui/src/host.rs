@@ -2921,7 +2921,7 @@ impl BakeDesktopHost {
         }
         unsafe {
             let content_h = self.doc.content_height();
-            let max_y = (content_h - self.doc.viewport_h).max(0.0);
+            let max_y = (content_h.round() - self.doc.viewport_h).max(0.0);
             let cur_y = (*root).scroll_y;
             if cur_y > max_y + 0.01 || cur_y < 0.0 {
                 let clamped_y = cur_y.clamp(0.0, max_y);
@@ -3000,6 +3000,16 @@ impl BakeDesktopHost {
 
     pub fn has_visible_native_header(&self) -> bool {
         !unsafe { collect_chrome_from_doc(&self.doc) }.0.is_empty()
+    }
+
+    pub fn set_external_chrome(&mut self, external_header: bool, external_tabbar: bool) {
+        unsafe {
+            self.doc.set_external_chrome(external_header, external_tabbar);
+        }
+    }
+
+    pub fn chrome_tab_bars(&self) -> Vec<crate::scene::TabBarPaint> {
+        unsafe { collect_chrome_from_doc(&self.doc) }.1
     }
 
     fn keyboard_press() -> JsiValue {
