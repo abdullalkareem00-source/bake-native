@@ -1,0 +1,443 @@
+// Unit tests of the shared e2e pieces: targets, the PC Android provider, the adb fixture and
+// expectParity's verdict. No device, no network, no Chromium (fakes only).
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'vitest';
+import { adbFixture, checkAndroidSerial, createAdb } from './adb.ts';
+import { ParityError, expectParity, verdictOf } from './parity.ts';
+import {
+  AGENT_DEVICE_RPC_PROTOCOL,
+  agentDeviceCloud,
+  checkDaemonUrl,
+  findAgentDeviceCloudSession,
+  isTailnetHost,
+  pcAndroid,
+} from './providers.ts';
+import { BUNDLES, SERVE, androidTarget, cloudMobileTarget, iosTarget, pcAndroidTarget, webTarget } from './targets.ts';
+
+const fakeEngine = (options) => ({ options });
+
+test('targets: iOS takes the run device and one session per simulator', () => {
+  const t = iosTarget(fakeEngine, { env: { E2E_IOS_DEVICE: 'AAAA' } });
+  assert.equal(t.name, 'ios');
+  assert.deepEqual(t.engine.options, { platform: 'ios', device: 'AAAA', session: 'e2e-ios-AAAA' });
+  assert.deepEqual(t.app, { bundleId: BUNDLES.iosBrownfield });
+  // No device: the target still builds (the config loads), with a device name agent-device rejects.
+  assert.equal(iosTarget(fakeEngine, { env: {} }).engine.options.device, 'E2E_IOS_DEVICE-is-not-set');
+  assert.equal(
+    iosTarget(fakeEngine, { name: 'ios-duo', env: { E2E_IOS_DEVICE: 'B', E2E_IOS_SESSION: 's' } }).engine.options
+      .session,
+    's',
+  );
+});
+
+test('targets: Android refuses reserved emulators', () => {
+  assert.throws(() => androidTarget(fakeEngine, { env: { E2E_ANDROID_SERIAL: 'emulator-5554' } }), /reserved/);
+  assert.equal(
+    androidTarget(fakeEngine, { env: { E2E_ANDROID_SERIAL: 'emulator-5580' } }).engine.options.device,
+    'emulator-5580',
+  );
+  const pc = pcAndroidTarget(fakeEngine);
+  assert.equal(pc.name, 'android-pc');
+  assert.equal(pc.engine.options.device.name, 'pc-android');
+});
+
+test('targets: web serves a dist with the shared server', () => {
+  const t = webTarget(fakeEngine, { root: '.out/web' });
+  assert.equal(t.app.url, 'http://127.0.0.1:0');
+  assert.deepEqual(t.app.command.args, [SERVE, '.out/web', '{port}']);
+  assert.match(SERVE, /tests[\\/]parity[\\/]lib[\\/]serve\.ts$/); // either separator (Windows)
+  assert.throws(() => webTarget(fakeEngine, {}), /root/);
+});
+
+const request = (over = {}) => ({
+  platform: 'android',
+  targetName: 'android-pc',
+  slot: 0,
+  slots: 1,
+  agentDeviceVersion: '0.21.39',
+  runId: 'r',
+  env: { BAKE_PC_ANDROID_SERIAL: 'emulator-5580', BAKE_PC_AGENT_DEVICE_TOKEN: 'tok' },
+  signal: new AbortController().signal,
+  log: () => {},
+  ...over,
+});
+const health =
+  (body, status = 200) =>
+  async () => ({ ok: status === 200, status, json: async () => body });
+
+test('pcAndroid: a lease names the tunnelled daemon and the serial', async () => {
+  const seen = [];
+  const p = pcAndroid({
+    fetch: async (url, o) => {
+      seen.push(url);
+      return health({ ok: true, version: '0.21.39', rpcProtocolVersion: AGENT_DEVICE_RPC_PROTOCOL })();
+    },
+  });
+  const lease = await p.acquire(request());
+  assert.deepEqual(lease, {
+    id: 'pc-android:emulator-5580',
+    daemon: { baseUrl: 'http://127.0.0.1:4310/agent-device', authToken: 'tok' },
+    deviceId: 'emulator-5580',
+  });
+  assert.deepEqual(seen, ['http://127.0.0.1:4310/agent-device/health']);
+  await p.release(lease, { log: () => {} });
+});
+
+test('pcAndroid: fails closed', async () => {
+  const ok = health({ ok: true, version: '0.21.39', rpcProtocolVersion: 2 });
+  assert.throws(() => pcAndroid({ baseUrl: 'http://192.0.2.10:4310' }), /neither loopback nor on the tailnet/);
+  assert.throws(() => pcAndroid({ baseUrl: 'http://100.128.0.1:4310' }), /tailnet/);
+  assert.throws(() => pcAndroid({ baseUrl: 'http://ts.net.example.com:4310' }), /tailnet/);
+  await assert.rejects(
+    pcAndroid({ fetch: ok }).acquire(request({ env: { BAKE_PC_ANDROID_SERIAL: 'emulator-5580' } })),
+    /BAKE_PC_AGENT_DEVICE_TOKEN/,
+  );
+  await assert.rejects(
+    pcAndroid({ fetch: ok }).acquire(request({ env: { BAKE_PC_AGENT_DEVICE_TOKEN: 't' } })),
+    /BAKE_PC_ANDROID_SERIAL/,
+  );
+  await assert.rejects(pcAndroid({ fetch: ok, serial: 'emulator-5556' }).acquire(request()), /reserved/);
+  await assert.rejects(pcAndroid({ fetch: ok }).acquire(request({ slots: 2 })), /one emulator/);
+  await assert.rejects(
+    pcAndroid({ fetch: health({ ok: true, version: '0.20.0', rpcProtocolVersion: 2 }) }).acquire(request()),
+    /0\.20\.0/,
+  );
+  await assert.rejects(
+    pcAndroid({ fetch: health({ ok: true, version: '0.21.39', rpcProtocolVersion: 3 }) }).acquire(request()),
+    /protocol 3/,
+  );
+  await assert.rejects(pcAndroid({ fetch: health({}, 401) }).acquire(request()), /401/);
+  await assert.rejects(
+    pcAndroid({
+      fetch: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+    }).acquire(request()),
+    /tunnel/,
+  );
+  assert.equal(checkDaemonUrl('http://[::1]:4310/').hostname, '[::1]');
+});
+
+test('pcAndroid: a tailnet daemon URL is accepted', async () => {
+  for (const h of [
+    '100.64.0.1',
+    '100.64.0.2',
+    '100.127.255.254',
+    'pc.tailnet.ts.net',
+    'PC.TAILNET.TS.NET.',
+    '[fd7a:115c:a1e0::1]',
+  ]) {
+    assert.ok(isTailnetHost(h), h);
+  }
+  for (const h of ['100.63.255.255', '100.128.0.1', '10.0.0.5', '192.168.0.10', 'ts.net.example.com', '[fd00::1]']) {
+    assert.ok(!isTailnetHost(h), h);
+  }
+  const seen = [];
+  const p = pcAndroid({
+    baseUrl: 'http://pc.tailnet.ts.net:4310/agent-device/',
+    fetch: async (url) => {
+      seen.push(url);
+      return health({ ok: true, version: '0.21.39', rpcProtocolVersion: 2 })();
+    },
+  });
+  const lease = await p.acquire(request());
+  assert.equal(lease.daemon.baseUrl, 'http://pc.tailnet.ts.net:4310/agent-device');
+  assert.deepEqual(seen, ['http://pc.tailnet.ts.net:4310/agent-device/health']);
+});
+
+test('adb: calls go to the serial (and the remote server), overrides are undone', async () => {
+  const calls = [];
+  const exec = async (file, args, o) => {
+    calls.push({ file, args, server: o.env.ADB_SERVER_SOCKET });
+    return { stdout: Buffer.from('ok\n'), stderr: Buffer.alloc(0) };
+  };
+  const adb = createAdb({ serial: 'emulator-5580', server: 'tcp:127.0.0.1:15037', exec, env: {} });
+  assert.equal(await adb.shell('getprop ro.build.version.sdk'), 'ok');
+  await adb.display({ size: [1640, 2600], density: 320 });
+  await adb.fontScale(1.3);
+  await adb.runAs('com.bakenative.demo', "cp -r /data/local/tmp/x files/'y'");
+  await adb.broadcast('com.bakenative.parity5.NEXT', { phase: 'hydrate' });
+  assert.deepEqual(await adb.reset(), []);
+  assert.deepEqual(await adb.reset(), []); // nothing left to undo
+  const shells = calls.map((c) => c.args.slice(2).join(' '));
+  assert.ok(
+    calls.every(
+      (c) =>
+        c.file === 'adb' && c.args[0] === '-s' && c.args[1] === 'emulator-5580' && c.server === 'tcp:127.0.0.1:15037',
+    ),
+  );
+  assert.deepEqual(shells, [
+    'shell getprop ro.build.version.sdk',
+    'shell wm size 1640x2600',
+    'shell wm density 320',
+    'shell settings get system font_scale',
+    'shell settings put system font_scale 1.3',
+    `shell run-as com.bakenative.demo sh -c 'cp -r /data/local/tmp/x files/'\\''y'\\'''`,
+    "shell am broadcast -a 'com.bakenative.parity5.NEXT' --es 'phase' 'hydrate'",
+    'shell wm size reset',
+    'shell wm density reset',
+    'shell settings put system font_scale 1',
+  ]);
+  assert.throws(() => createAdb({ serial: 'emulator-5558' }), /reserved/);
+  assert.throws(() => checkAndroidSerial(undefined), /required/);
+});
+
+test('adb fixture: resets after the test, also when it fails', async () => {
+  const calls = [];
+  const exec = async (file, args) => {
+    calls.push(args.slice(2).join(' '));
+    return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  };
+  const fixture = adbFixture({ serial: 'emulator-5580', exec });
+  await assert.rejects(
+    fixture({}, async (adb) => {
+      await adb.display({ density: 320 });
+      throw new Error('test failed');
+    }),
+    /test failed/,
+  );
+  assert.deepEqual(calls, ['shell wm density 320', 'shell wm density reset']);
+});
+
+const fakeReport = (over) => ({ platform: 'mac', variant: 'app-starter', failures: [], notes: [], ...over });
+
+test('expectParity: the harnesses verdict', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'expect-parity-'));
+  const judge = (r) => async (input) => ({ ...fakeReport(r), dir: input.dir });
+  // Passes: the report is written and returned.
+  const ok = await expectParity({ dir, platform: 'mac', variant: 'app-starter', hydrated: {} }, { judge: judge({}) });
+  assert.deepEqual(ok.failures, []);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'report.json'), 'utf8')).failures, []);
+  // The caller's failures and the after-checks count.
+  await assert.rejects(
+    expectParity(
+      { dir, platform: 'mac', variant: 'v', hydrated: {}, failures: ['adoption check: 1 difference(s)'] },
+      { judge: judge({}) },
+    ),
+    (e) =>
+      e instanceof ParityError &&
+      /1 difference\(s\) from Chromium/.test(e.message) &&
+      e.report.failures[0].startsWith('adoption'),
+  );
+  await assert.rejects(
+    expectParity(
+      { dir, platform: 'mac', variant: 'v', hydrated: {}, after: () => ['platform UI: bar moved'] },
+      { judge: judge({}) },
+    ),
+    /platform UI/,
+  );
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'report.json'), 'utf8')).failures, ['platform UI: bar moved']);
+  // A self-test cell passes on its catches, not on its (expected) differences.
+  const caught = { failures: ['structure: .brand x'], caught: [{ what: '.brand padding', caught: true }] };
+  const r = await expectParity(
+    { dir, platform: 'mac', variant: 'app-starter+mutated', hydrated: {} },
+    { judge: judge(caught) },
+  );
+  assert.equal(r.selftest, 'all injected differences caught');
+  const missed = { failures: [], caught: [{ what: '.lede width', caught: false }] };
+  await assert.rejects(
+    expectParity({ dir, platform: 'mac', variant: 'app-starter+mutated', hydrated: {} }, { judge: judge(missed) }),
+    /NOT CAUGHT: \.lede width/,
+  );
+  assert.deepEqual(verdictOf(fakeReport({ failures: ['x'] })), {
+    ok: false,
+    mutation: false,
+    failures: ['x'],
+    selftest: null,
+  });
+});
+
+test('targets: multi-device pools and cloudMobileTarget', () => {
+  const iosPool = iosTarget(fakeEngine, { env: { E2E_IOS_DEVICE: 'UDID-1, UDID-2' } });
+  assert.deepEqual(iosPool.engine.options.device, ['UDID-1', 'UDID-2']);
+  assert.equal(iosPool.engine.options.session, 'e2e-ios-pool');
+
+  const androidPool = androidTarget(fakeEngine, { env: { E2E_ANDROID_SERIAL: 'emulator-5580,emulator-5582' } });
+  assert.deepEqual(androidPool.engine.options.device, ['emulator-5580', 'emulator-5582']);
+  assert.throws(
+    () => androidTarget(fakeEngine, { env: { E2E_ANDROID_SERIAL: 'emulator-5580,emulator-5554' } }),
+    /reserved/,
+  );
+
+  const cloudIos = cloudMobileTarget(fakeEngine, { platform: 'ios', provider: { sessions: ['demo'] } });
+  assert.equal(cloudIos.name, 'ios-cloud');
+  assert.equal(cloudIos.app.bundleId, BUNDLES.iosBrownfield);
+  assert.equal(cloudIos.engine.options.device.name, 'agent-device-cloud');
+
+  const cloudAndroid = cloudMobileTarget(fakeEngine, { platform: 'android' });
+  assert.equal(cloudAndroid.name, 'android-cloud');
+  assert.equal(cloudAndroid.app.bundleId, BUNDLES.androidBrownfield);
+});
+
+test('agentDeviceCloud: a hosted proxy session is usable only after commit and before its deadline', () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'agent-device-hosted-'));
+  try {
+    const dir = join(stateDir, 'cloud-connections', 'phone');
+    mkdirSync(dir, { recursive: true });
+    const record = {
+      session: 'galaxy',
+      hostedLeaseId: 'lease-1',
+      phase: 'committed',
+      deadlineAt: new Date(Date.now() + 60000).toISOString(),
+    };
+    const save = (fields) => writeFileSync(join(dir, 'record.json'), JSON.stringify({ ...record, ...fields }));
+    writeFileSync(
+      join(dir, 'attachment.json'),
+      JSON.stringify({ kind: 'agent-device-daemon', leasing: 'proxy-front' }),
+    );
+    save({ phase: 'pending' });
+    assert.equal(findAgentDeviceCloudSession('galaxy', stateDir), null);
+    save({ deadlineAt: new Date(0).toISOString() });
+    assert.equal(findAgentDeviceCloudSession('galaxy', stateDir), null);
+    save({});
+    assert.equal(findAgentDeviceCloudSession('galaxy', stateDir)?.lease.leaseId, 'lease-1');
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('agentDeviceCloud refuses to capture a different device from the attached session', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'agent-device-local-'));
+  try {
+    const dir = join(stateDir, 'remote-connections');
+    mkdirSync(dir);
+    for (const platform of ['ios', 'android'] as const) {
+      const record = {
+        session: 'phone',
+        leaseId: 'lease-1',
+        tenant: 'home',
+        runId: 'run-1',
+        leaseBackend: platform + '-instance',
+        deviceKey: platform + ':mobile:other',
+      };
+      writeFileSync(join(dir, 'phone.json'), JSON.stringify(record));
+      const provider = agentDeviceCloud({ sessions: ['phone'], stateDir });
+      const env = {
+        E2E_IOS_DEVICE: 'sim-1',
+        E2E_IOS_DEVICE_SET: '/simulators',
+        E2E_ANDROID_SERIAL: 'emulator-5610',
+        E2E_ADB_SERVER_SOCKET: 'tcp:127.0.0.1:5038',
+      };
+      await assert.rejects(
+        async () => {
+          const lease = await provider.acquire({
+            platform,
+            targetName: platform + '-cloud',
+            slot: 0,
+            slots: 1,
+            runId: 'run-1',
+            env,
+            signal: new AbortController().signal,
+            log: () => {},
+          });
+          await provider.release(lease, { env, log: () => {} });
+        },
+        /does not match the capture device/,
+      );
+    }
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('agentDeviceCloud: locates active sessions, rejects expired ones, and bridges HTTP RPC', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'agent-device-cloud-test-'));
+  try {
+    const remoteDir = join(stateDir, 'remote-connections');
+    mkdirSync(remoteDir, { recursive: true });
+    const future = new Date(Date.now() + 600_000).toISOString();
+    const past = new Date(Date.now() - 60_000).toISOString();
+    writeFileSync(
+      join(remoteDir, 'demo.json'),
+      JSON.stringify({
+        session: 'demo',
+        tenant: 'cloud',
+        runId: 'cloud-run-1',
+        leaseId: 'lease-1',
+        leaseBackend: 'ios-instance',
+        leaseProvider: 'limrun',
+        cloudSession: { deadlineAt: future },
+      }),
+    );
+    writeFileSync(
+      join(remoteDir, 'expired.json'),
+      JSON.stringify({
+        session: 'expired',
+        tenant: 'cloud',
+        runId: 'cloud-run-2',
+        leaseId: 'lease-2',
+        leaseBackend: 'ios-instance',
+        cloudSession: { deadlineAt: past },
+      }),
+    );
+
+    const active = findAgentDeviceCloudSession('demo', stateDir);
+    assert.equal(active?.lease.leaseId, 'lease-1');
+    assert.equal(active?.lease.leaseProvider, 'limrun');
+    assert.equal(findAgentDeviceCloudSession('expired', stateDir), null);
+    assert.equal(findAgentDeviceCloudSession('missing', stateDir), null);
+
+    const provider = agentDeviceCloud({ sessions: ['demo'], stateDir });
+    await assert.rejects(
+      provider.acquire({
+        platform: 'ios',
+        targetName: 'ios-cloud',
+        slot: 1,
+        slots: 2,
+        runId: 'run-1',
+        env: {},
+        signal: new AbortController().signal,
+        log: () => {},
+      }),
+      /only 1 cloud session/,
+    );
+
+    const logs: string[] = [];
+    const lease = await provider.acquire({
+      platform: 'ios',
+      targetName: 'ios-cloud',
+      slot: 0,
+      slots: 1,
+      runId: 'run-1',
+      env: {},
+      signal: new AbortController().signal,
+      log: (line) => logs.push(line),
+    });
+    try {
+      assert.equal(lease.id, 'attached:demo');
+      const healthRes = await fetch(`${lease.daemon.baseUrl}/health`);
+      assert.equal(healthRes.status, 200);
+      const healthBody: any = await healthRes.json();
+      assert.equal(healthBody.ok, true);
+      assert.equal(healthBody.rpcProtocolVersion, 3);
+
+      const unauth = await fetch(`${lease.daemon.baseUrl}/rpc`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'agent_device.command', params: { command: 'boot' } }),
+      });
+      assert.equal(unauth.status, 401);
+
+      const bootRes = await fetch(`${lease.daemon.baseUrl}/rpc/checked`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${lease.daemon.authToken}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'agent_device.command', params: { command: 'boot' } }),
+      });
+      assert.equal(bootRes.status, 200);
+      const bootBody: any = await bootRes.json();
+      assert.equal(bootBody.result?.ok, true);
+      assert.equal(bootBody.result?.data?.booted, true);
+    } finally {
+      await provider.release(lease, { env: {}, log: (line) => logs.push(line) });
+    }
+    assert.ok(logs.some((l) => l.includes('kept pre-existing session "demo"')));
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});

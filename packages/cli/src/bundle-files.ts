@@ -1,0 +1,310 @@
+// The files of one bundle build ship together: app.hbc, app.baked and app.css are one build's
+// (`bake release check`). A device that gets build B's app.hbc with build A's app.baked refuses the
+// snapshot (bake-runtime core_document.rs `snapshot_pairing`) and mounts from JS: no flicker, but
+// no first screen either. This catches the mixed set before it ships.
+import { createHash } from 'node:crypto';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { extname, join } from 'node:path';
+
+/** Little-endian legacy `.baked` magic number (bake-core v3/v4 `OFRM`). */
+const FRAME_MAGIC = 0x4d52464f;
+/** Little-endian Signal Engine `.baked` magic number (bake-core `baked.rs` `BAKED_MAGIC`, `"BN2B"`). */
+const BN2B_MAGIC = 0x42324e42;
+/** Launch screen identifier regex matching `packages/cli/cli/config.ts` and `bake-core/src/screen.rs`. */
+const SCREEN_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
+/** Hermes `BytecodeFileHeader.magic` (bake-core frame.rs `HBC_MAGIC`). */
+const HBC_MAGIC = 0x1f1903c103bc1fc6n;
+/** `BytecodeFileHeader`: magic (8), version (4), source SHA-1 (20), then `fileLength` (u32). */
+const HBC_FILE_LENGTH_AT = 32;
+/** `BytecodeFileFooter`: the SHA-1 hermesc writes over every byte before it. */
+const HBC_FOOTER_SIZE = 20;
+
+function fnv1a64(bytes: Uint8Array): bigint {
+  let h = 0xcbf29ce484222325n;
+  for (const b of bytes) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  return h;
+}
+
+/** bake-core `hbc_identity`: FNV-1a 64 of the bytecode footer's SHA-1 (56 bytes read); a file
+ *  that is not Hermes bytecode with a footer: FNV-1a 64 of the whole file. */
+export function hbcIdentity(path: string): bigint {
+  const fd = openSync(path, 'r');
+  try {
+    const len = fstatSync(fd).size;
+    const header = Buffer.alloc(HBC_FILE_LENGTH_AT + 4);
+    const footer = Buffer.alloc(HBC_FOOTER_SIZE);
+    if (len >= header.length + HBC_FOOTER_SIZE) {
+      readSync(fd, header, 0, header.length, 0);
+      readSync(fd, footer, 0, HBC_FOOTER_SIZE, len - HBC_FOOTER_SIZE);
+      if (header.readBigUInt64LE(0) === HBC_MAGIC && header.readUInt32LE(HBC_FILE_LENGTH_AT) === len)
+        return fnv1a64(footer);
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return fnv1a64(readFileSync(path));
+}
+
+/** Signal Engine `compute_hbc_identity`: FNV-1a 64 of the last 20 bytes (matching baked-format.js & baked.rs). */
+function bn2bHbcIdentity(bytes: Uint8Array): bigint {
+  if (bytes.length < HBC_FOOTER_SIZE) return 0n;
+  return fnv1a64(bytes.subarray(bytes.length - HBC_FOOTER_SIZE));
+}
+
+/** The `hbcHash` a BN2B (v2) or legacy frame (v3/v4) header carries; null when invalid. */
+export function bakedHbcHash(bytes: Buffer): bigint | null {
+  if (bytes.length < 6) return null;
+  const magic = bytes.readUInt32LE(0);
+  const version = bytes.readUInt16LE(4);
+  if (magic === BN2B_MAGIC) {
+    if (version === 2 && bytes.length >= 80) return bytes.readBigUInt64LE(16);
+    return null;
+  }
+  if (magic !== FRAME_MAGIC) return null;
+  if (version === 3 && bytes.length >= 56) return bytes.readBigUInt64LE(48);
+  if (version === 4 && bytes.length >= 80) return bytes.readBigUInt64LE(16);
+  return null;
+}
+
+/**
+ * Whether the bundle directory holds one build's files: each file manifest.json `files` names is
+ * there with the build's SHA-256 (app.hbc, app.baked, app.css, app.js), and app.baked was baked from
+ * this app.hbc. Returns the reasons it is not (empty: one build).
+ */
+export function bundleFilesCheck(dir: string, manifest: any): string[] {
+  const reasons: string[] = [];
+  const files = manifest?.files ?? {};
+  for (const [name, sha] of Object.entries(files)) {
+    const path = join(dir, name);
+    // app.js and chunks/*.js are the sources .hbc was compiled from: OTA bundles ship .hbc alone.
+    if (name === 'app.js' && !existsSync(path)) continue;
+    if (name.endsWith('.js') && Object.hasOwn(files, `${name.slice(0, -3)}.hbc`) && !existsSync(path)) continue;
+    if (!existsSync(path)) {
+      reasons.push(
+        `${name}: listed in manifest.json but missing (ship app.hbc, app.baked and app.css of one build together)`,
+      );
+      continue;
+    }
+    const got = createHash('sha256').update(readFileSync(path)).digest('hex');
+    if (got !== sha)
+      reasons.push(
+        `${name}: not the file this manifest.json was built with (sha256 ${got.slice(0, 12)}…, manifest ${String(sha).slice(0, 12)}…)`,
+      );
+  }
+  if (manifest?.chunks !== undefined) {
+    if (!Array.isArray(manifest.chunks)) {
+      reasons.push('manifest.json chunks: expected an array of relative .hbc chunk paths');
+    } else {
+      for (const chunkId of manifest.chunks) {
+        if (
+          typeof chunkId !== 'string' ||
+          !/^chunks\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.hbc$/.test(chunkId) ||
+          chunkId.split('/').some((seg) => seg === '.' || seg === '..')
+        ) {
+          reasons.push(`manifest.json chunks: invalid chunk path ${JSON.stringify(chunkId)}`);
+          continue;
+        }
+        if (!Object.hasOwn(files, chunkId)) {
+          reasons.push(`${chunkId}: declared in manifest.json chunks but missing from manifest.json files`);
+        }
+      }
+    }
+  }
+  const hbc = join(dir, 'app.hbc');
+  const defaultScreenUnbaked = Boolean(
+    manifest?.screens &&
+      typeof manifest.screens === 'object' &&
+      !Array.isArray(manifest.screens) &&
+      typeof manifest.defaultScreen === 'string' &&
+      manifest.screens[manifest.defaultScreen]?.baked === false,
+  );
+  const defaultFile = manifest?.frame ? manifest.frame.file : 'app.baked';
+  const frames = new Set<string>();
+  if (defaultScreenUnbaked) {
+    if (manifest.frame !== null && manifest.frame !== undefined) {
+      reasons.push('manifest.json frame: bundles whose default screen sets bake: false must set frame to null');
+    }
+    if (existsSync(join(dir, 'frame.baked'))) {
+      reasons.push('frame.baked: bundles whose default screen sets bake: false must not ship a root frame.baked');
+    }
+  } else {
+    if (
+      typeof defaultFile !== 'string' ||
+      !/^(?:app|frame)\.[a-z0-9]+$/.test(defaultFile) ||
+      (manifest?.hostProtocol >= 4 && defaultFile !== 'app.baked' && defaultFile !== 'frame.baked')
+    ) {
+      return [
+        ...reasons,
+        `manifest.json frame.file: expected app.baked or frame.baked, got ${JSON.stringify(defaultFile)}`,
+      ];
+    }
+    frames.add(defaultFile);
+  }
+  const locales = Array.isArray(manifest?.locales) ? manifest.locales : [];
+  for (const [locale, entry] of Object.entries<any>(manifest?.frames ?? {})) {
+    const expected = locale === locales[0] ? defaultFile : `app.${locale}${extname(defaultFile)}`;
+    if (!/^[a-zA-Z0-9-]+$/.test(locale) || !locales.includes(locale) || entry?.file !== expected) {
+      reasons.push(`manifest.json frames[${JSON.stringify(locale)}]: expected the declared locale's frame ${expected}`);
+    } else {
+      frames.add(expected);
+    }
+  }
+  const isValidRouteKey = (key: string): boolean => {
+    if (SCREEN_ID_RE.test(key)) return true;
+    if (key === '/') return true;
+    if (!key.startsWith('/') || key.endsWith('/')) return false;
+    return key
+      .slice(1)
+      .split('/')
+      .every((seg) => SCREEN_ID_RE.test(seg) || /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(seg));
+  };
+  const routeFrameFile = (routeKey: string): string => {
+    const trimmed = routeKey.replace(/^\/+|\/+$/g, '');
+    if (!trimmed) return 'frames/__index.baked';
+    const segs = trimmed.split('/');
+    if (segs.length === 1 && !segs[0].startsWith('$')) return `frames/${segs[0]}.baked`;
+    return `frames/${segs.map((seg) => (seg.startsWith('$') ? `param_${seg.slice(1)}` : seg)).join('__')}.baked`;
+  };
+  if (manifest?.screens !== undefined) {
+    if (manifest.screens === null || typeof manifest.screens !== 'object' || Array.isArray(manifest.screens)) {
+      reasons.push('manifest.json screens: expected an object mapping screen names to frame metadata');
+    } else {
+      const screenNames = Object.keys(manifest.screens);
+      if (!screenNames.length) {
+        reasons.push('manifest.json screens: expected at least one declared screen');
+      }
+      if (
+        typeof manifest.defaultScreen !== 'string' ||
+        !isValidRouteKey(manifest.defaultScreen) ||
+        !Object.hasOwn(manifest.screens, manifest.defaultScreen)
+      ) {
+        reasons.push(
+          `manifest.json defaultScreen: expected one of the declared screens (${screenNames.join(', ')}), got ${JSON.stringify(manifest.defaultScreen)}`,
+        );
+      }
+      if (manifest.notFound !== undefined && manifest.notFound !== null) {
+        if (typeof manifest.notFound !== 'object' || manifest.notFound.file !== 'frames/__notFound.baked') {
+          reasons.push('manifest.json notFound: expected { file: "frames/__notFound.baked", ... }');
+        } else {
+          frames.add('frames/__notFound.baked');
+        }
+      }
+      for (const [screenName, entry] of Object.entries<any>(manifest.screens)) {
+        if (!isValidRouteKey(screenName)) {
+          reasons.push(`manifest.json screens[${JSON.stringify(screenName)}]: invalid screen id`);
+          continue;
+        }
+        if (entry?.baked === false) {
+          if (entry.file !== undefined && entry.file !== null) {
+            reasons.push(
+              `manifest.json screens[${JSON.stringify(screenName)}]: unbaked screen (baked: false) must not declare a file`,
+            );
+          }
+        } else {
+          const expected = routeFrameFile(screenName);
+          if (entry?.file !== expected) {
+            reasons.push(
+              `manifest.json screens[${JSON.stringify(screenName)}]: expected the declared screen's frame ${expected}`,
+            );
+          } else {
+            frames.add(expected);
+          }
+        }
+        if (entry?.params !== undefined) {
+          if (
+            !Array.isArray(entry.params) ||
+            !entry.params.every((k: any) => typeof k === 'string' && /^[A-Za-z0-9_.-]+$/.test(k))
+          ) {
+            reasons.push(`manifest.json screens[${JSON.stringify(screenName)}].params: expected string[] of valid param keys`);
+          }
+        }
+        if (entry?.search !== undefined) {
+          if (
+            !Array.isArray(entry.search) ||
+            !entry.search.every((k: any) => typeof k === 'string' && /^[A-Za-z0-9_.-]+$/.test(k))
+          ) {
+            reasons.push(`manifest.json screens[${JSON.stringify(screenName)}].search: expected string[] of valid search keys`);
+          }
+        }
+        if (entry?.group !== undefined && entry?.group !== null) {
+          if (
+            typeof entry.group !== 'string' ||
+            !SCREEN_ID_RE.test(entry.group) ||
+            !manifest.groups ||
+            typeof manifest.groups !== 'object' ||
+            !Object.hasOwn(manifest.groups, entry.group)
+          ) {
+            reasons.push(
+              `manifest.json screens[${JSON.stringify(screenName)}].group: unknown or invalid group ${JSON.stringify(entry.group)}`,
+            );
+          }
+        }
+      }
+      if (manifest.groups !== undefined && manifest.groups !== null) {
+        if (typeof manifest.groups !== 'object' || Array.isArray(manifest.groups)) {
+          reasons.push('manifest.json groups: expected an object mapping group names to { default }');
+        } else {
+          const groupNames = Object.keys(manifest.groups);
+          if (!groupNames.length) {
+            reasons.push('manifest.json groups: expected at least one declared group');
+          }
+          if (
+            typeof manifest.defaultGroup !== 'string' ||
+            !SCREEN_ID_RE.test(manifest.defaultGroup) ||
+            !Object.hasOwn(manifest.groups, manifest.defaultGroup)
+          ) {
+            reasons.push(
+              `manifest.json defaultGroup: expected one of the declared groups (${groupNames.join(', ')}), got ${JSON.stringify(manifest.defaultGroup)}`,
+            );
+          }
+          for (const [gName, gMeta] of Object.entries<any>(manifest.groups)) {
+            if (!SCREEN_ID_RE.test(gName)) {
+              reasons.push(`manifest.json groups[${JSON.stringify(gName)}]: invalid group id`);
+              continue;
+            }
+            const gDef = gMeta?.default;
+            if (typeof gDef !== 'string' || !Object.hasOwn(manifest.screens, gDef)) {
+              reasons.push(
+                `manifest.json groups[${JSON.stringify(gName)}].default: expected a declared screen, got ${JSON.stringify(gDef)}`,
+              );
+              continue;
+            }
+            const defGroup = manifest.screens[gDef]?.group;
+            if (defGroup !== undefined && defGroup !== null && defGroup !== gName) {
+              reasons.push(
+                `manifest.json groups[${JSON.stringify(gName)}].default: screen ${JSON.stringify(gDef)} belongs to group ${JSON.stringify(defGroup)}`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+  let identity: bigint | undefined, fullHash: bigint | undefined, bn2bHash: bigint | undefined;
+  for (const name of frames) {
+    const frame = join(dir, name);
+    if (!existsSync(frame)) {
+      if (!Object.hasOwn(files, name) && (name !== defaultFile || manifest?.frame))
+        reasons.push(`${name}: declared in manifest.json but missing`);
+      continue;
+    }
+    if (name === defaultFile && !files[name] && !manifest?.frame) {
+      reasons.push(`${name} is not part of this manifest.json's build`);
+    }
+    const baked = bakedHbcHash(readFileSync(frame));
+    if (baked === null) {
+      reasons.push(`${name} has an invalid baked frame header: rebuild the bundle with \`bake build\``);
+    } else if (
+      baked !== 0n &&
+      existsSync(hbc) &&
+      baked !== (identity ??= hbcIdentity(hbc)) &&
+      baked !== (fullHash ??= fnv1a64(readFileSync(hbc))) &&
+      baked !== (bn2bHash ??= bn2bHbcIdentity(readFileSync(hbc)))
+    ) {
+      reasons.push(
+        `${name} was baked from another app.hbc: the device would not show it (ship the app.hbc and ${name} of one build)`,
+      );
+    }
+  }
+  return reasons;
+}

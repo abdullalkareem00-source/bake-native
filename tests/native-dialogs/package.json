@@ -1,0 +1,16 @@
+{
+  "name": "@bake-native/native-dialogs-fixture",
+  "private": true,
+  "type": "module",
+  "description": "alert(), confirm() and prompt() fixture: the platform's system dialog on native, the browser's on web",
+  "scripts": {
+    "build": "bake build --target web,ios,android,mac,windows"
+  },
+  "dependencies": {
+    "octane": "catalog:octane"
+  },
+  "devDependencies": {
+    "@bake-native/octane": "workspace:*",
+    "vite": "catalog:devtools"
+  }
+}

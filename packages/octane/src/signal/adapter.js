@@ -1,0 +1,248 @@
+// BakeNative direct `__bn.*` signal-to-node adapter for `@bake-native/octane`.
+// Fine-grained Octane signals write directly into Rust `Node` handles (`__bn.style`,
+// `__bn.text`, `__bn.transform`, `__bn.opacity`, `__bn.className`) with zero BakeBuffer
+// and zero shadow-tree diffing, while supporting `viewsCreatedOnAdopt = 0` hydration.
+
+import {
+  createAdoptionSession,
+  HANDLER_INPUT,
+  HANDLER_PRESS,
+  HANDLER_SCROLL,
+  TAG_ID,
+  UNIT_UNSET,
+  encodePropsStyles,
+  resolveTag,
+} from '@bake-native/core/host';
+
+export function createOctaneSignalAdapter(bnOverride) {
+  const getBn = () => {
+    const bn = bnOverride || globalThis.__bn;
+    if (!bn) throw new Error('BakeNative Octane adapter: globalThis.__bn is not installed');
+    return bn;
+  };
+
+  const handlersByKey = new Map();
+  let adoption = null;
+  let parent = null;
+
+  function applyStyleDiff(handle, prevMap, styleProp) {
+    const bn = getBn();
+    const nextMap = encodePropsStyles({ style: styleProp });
+    for (const [keyId, entry] of nextMap.entries()) {
+      const prev = prevMap ? prevMap.get(keyId) : undefined;
+      if (!prev || prev.value !== entry.value || prev.unit !== entry.unit) {
+        bn.style(handle, keyId, entry.value, entry.unit);
+      }
+    }
+    if (prevMap) {
+      for (const keyId of prevMap.keys()) {
+        if (!nextMap.has(keyId)) bn.style(handle, keyId, 0, UNIT_UNSET);
+      }
+    }
+    return nextMap;
+  }
+
+  /**
+   * Create a lightweight reactive signal (compatible with Octane fine-grained signals).
+   * Subscribers run synchronously and commit only the mutated node handle.
+   */
+  function createSignal(initial) {
+    let value = initial;
+    const subs = new Set();
+    const read = () => value;
+    read.set = (next) => {
+      const v = typeof next === 'function' ? next(value) : next;
+      if (Object.is(v, value)) return;
+      value = v;
+      for (const fn of subs) fn(value);
+      getBn().commit();
+    };
+    read.subscribe = (fn) => {
+      subs.add(fn);
+      return () => subs.delete(fn);
+    };
+    return read;
+  }
+
+  function element(tagName, props = {}, buildChildren) {
+    const bn = getBn();
+    const kind = resolveTag(tagName);
+    const claimed = adoption?.tryClaim(parent, kind);
+    const handle = claimed ?? bn.create(kind);
+
+    let prevStyleMap = null;
+    if (props.style !== undefined) {
+      if (typeof props.style === 'function' && typeof props.style.subscribe === 'function') {
+        prevStyleMap = applyStyleDiff(handle, null, props.style());
+        props.style.subscribe((val) => {
+          prevStyleMap = applyStyleDiff(handle, prevStyleMap, val);
+        });
+      } else {
+        prevStyleMap = applyStyleDiff(handle, null, props.style);
+      }
+    }
+
+    if (props.className !== undefined || props.class !== undefined) {
+      const cls = props.className ?? props.class;
+      if (typeof cls === 'function' && typeof cls.subscribe === 'function') {
+        bn.className(handle, String(cls() ?? ''));
+        cls.subscribe((v) => bn.className(handle, String(v ?? '')));
+      } else {
+        bn.className(handle, String(cls ?? ''));
+      }
+    }
+
+    if (props.text !== undefined) {
+      if (typeof props.text === 'function' && typeof props.text.subscribe === 'function') {
+        bn.text(handle, String(props.text() ?? ''));
+        props.text.subscribe((v) => bn.text(handle, String(v ?? '')));
+      } else {
+        bn.text(handle, String(props.text ?? ''));
+      }
+    }
+
+    if (props.transform !== undefined && typeof props.transform.subscribe === 'function') {
+      const applyT = (t) => bn.transform(handle, t.a ?? 1, t.b ?? 0, t.c ?? 0, t.d ?? 1, t.tx ?? 0, t.ty ?? 0);
+      applyT(props.transform());
+      props.transform.subscribe(applyT);
+    }
+
+    if (props.opacity !== undefined && typeof props.opacity.subscribe === 'function') {
+      bn.opacity(handle, Number(props.opacity()));
+      props.opacity.subscribe((v) => bn.opacity(handle, Number(v)));
+    }
+
+    let mask = 0;
+    if (typeof props.onPress === 'function' || typeof props.onClick === 'function') mask |= HANDLER_PRESS;
+    if (
+      typeof props.onScroll === 'function' ||
+      typeof props.onBind === 'function' ||
+      typeof props.onUnbind === 'function'
+    ) {
+      mask |= HANDLER_SCROLL;
+    }
+    if (typeof props.onInput === 'function') mask |= HANDLER_INPUT;
+    if (mask !== 0) {
+      bn.handlers(handle, mask);
+      const key = bn.key(handle);
+      handlersByKey.set(key, {
+        onPress: props.onPress || props.onClick || null,
+        onScroll: props.onScroll || null,
+        onBind: props.onBind || null,
+        onUnbind: props.onUnbind || null,
+        onInput: props.onInput || null,
+      });
+    }
+
+    if (typeof buildChildren === 'function') {
+      const previous = parent;
+      parent = handle;
+      const kids = buildChildren() || [];
+      parent = previous;
+      // Child factories have already claimed their handles. Work backwards
+      // so a new child can be inserted before the next retained sibling.
+      let before = null;
+      for (let i = kids.length - 1; i >= 0; i--) {
+        const child = kids[i];
+        if (!child) continue;
+        if (!child.adopted) bn.insert(handle, child.handle, before);
+        before = child.handle;
+      }
+    }
+
+    return { handle, adopted: Boolean(claimed) };
+  }
+
+  function list({ data = [], itemHeight = 64, poolSize = 20, renderSlot, style }) {
+    const count = data.length;
+    const actualPool = Math.min(count, poolSize);
+    const slotSignals = [];
+    for (let i = 0; i < actualPool; i++) {
+      slotSignals.push(createSignal(i));
+    }
+    const onBind = (slotIndex, rowPos) => {
+      if (slotIndex >= 0 && slotIndex < slotSignals.length) {
+        slotSignals[slotIndex].set(rowPos);
+      }
+    };
+    const onUnbind = () => {};
+
+    return element(
+      'List',
+      {
+        style: [{ flex: 1 }, style, { listItemCount: count, listItemHeight: itemHeight }],
+        onBind,
+        onUnbind,
+      },
+      () => {
+        const slots = [];
+        for (let i = 0; i < actualPool; i++) {
+          slots.push(
+            element('View', { style: { position: 'absolute', left: 0, right: 0, top: 0, height: itemHeight } }, () => [
+              renderSlot(slotSignals[i], data, i),
+            ]),
+          );
+        }
+        return slots;
+      },
+    );
+  }
+
+  function hydrateRoot(buildTree) {
+    const bn = getBn();
+    const tree = bn.takeHydrationTree();
+    const hydrated = Boolean(tree);
+    const rootHandle = tree ? tree.root : bn.root();
+    parent = rootHandle;
+    adoption = tree && createAdoptionSession(bn, rootHandle, tree.children);
+    try {
+      const top = buildTree();
+      if (top && !top.adopted) bn.insert(rootHandle, top.handle, null);
+      adoption?.finish();
+    } finally {
+      parent = null;
+      adoption = null;
+    }
+    bn.commit();
+
+    globalThis.__bnDispatch = (key, type, payload, extra) => dispatch(key, type, payload, extra);
+    return { hydrated, root: rootHandle };
+  }
+
+  function dispatch(key, type, payload, extra) {
+    const entry = handlersByKey.get(key);
+    if (!entry) return false;
+    if (type === 'press' && entry.onPress) {
+      entry.onPress(payload);
+      return true;
+    }
+    if (type === 'scroll' && entry.onScroll) {
+      entry.onScroll(payload);
+      return true;
+    }
+    if (type === 'bind' && entry.onBind) {
+      const slotIdx = Math.floor(payload / 16777216);
+      const rowPos = payload - slotIdx * 16777216;
+      entry.onBind(slotIdx, rowPos);
+      return true;
+    }
+    if (type === 'unbind' && entry.onUnbind) {
+      entry.onUnbind(payload);
+      return true;
+    }
+    if (type === 'input' && entry.onInput) {
+      entry.onInput(extra ?? payload);
+      return true;
+    }
+    return false;
+  }
+
+  return {
+    createSignal,
+    element,
+    list,
+    hydrateRoot,
+    dispatch,
+    TAG_ID,
+  };
+}

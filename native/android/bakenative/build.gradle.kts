@@ -1,0 +1,75 @@
+plugins {
+    alias(libs.plugins.android.library)
+    `maven-publish`
+}
+
+// The runtime AAR: one libbakenative.so per ABI (Hermes and the C++ runtime linked in) instead of the
+// development libraries (libbakenative.so, libhermesvm.so, libc++_shared.so).
+val runtimeAar = providers.gradleProperty("bakenative.runtimeAar").map { it.toBoolean() }.getOrElse(false)
+
+android {
+    namespace = "com.bakenative"
+    compileSdk = 37
+    buildFeatures { buildConfig = true }
+
+    defaultConfig {
+        minSdk = 29
+        buildConfigField("boolean", "BAKENATIVE_RUNTIME_AAR", runtimeAar.toString())
+        consumerProguardFiles("consumer-rules.pro")
+        if (runtimeAar) consumerProguardFiles("runtime-consumer-rules.pro")
+        ndk {
+            abiFilters += providers.gradleProperty("bakenative.abis").orElse("arm64-v8a").get()
+                .split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        }
+    }
+    testOptions { unitTests.isReturnDefaultValues = true }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.jniLibs?.addStaticSourceDirectory(if (runtimeAar) "build/runtimeJniLibs" else "build/rustJniLibs")
+        if (runtimeAar) variant.sources.assets?.addStaticSourceDirectory("build/runtimeNotices")
+    }
+}
+
+dependencies {
+    api("androidx.fragment:fragment:1.8.9")
+    api("androidx.transition:transition:1.6.0")
+    implementation(libs.androidx.recyclerview)
+    implementation(libs.androidx.profileinstaller)
+    implementation(libs.zxing.core)
+    implementation("com.squareup.okhttp3:okhttp:5.3.2")
+    compileOnly(libs.androidx.annotation)
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.json)
+}
+
+android { publishing { singleVariant("release") } }
+publishing {
+    publications {
+        register<MavenPublication>("release") {
+            groupId = "com.bakenative"
+            artifactId = "bakenative"
+            version = providers.gradleProperty("bakenative.version").getOrElse("0.0.0-dev")
+            afterEvaluate { from(components["release"]) }
+        }
+    }
+    repositories {
+        maven {
+            name = "bakenative"
+            url = uri(providers.gradleProperty("bakenative.maven").getOrElse(rootDir.resolve("../../build/maven").path))
+        }
+    }
+}
+
+if (runtimeAar) {
+    android { defaultConfig { aarMetadata { minCompileSdk = 35 } } }
+    kotlin {
+        coreLibrariesVersion = "2.0.21"
+        compilerOptions {
+            languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_0)
+            apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_0)
+        }
+    }
+}

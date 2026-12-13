@@ -1,0 +1,96 @@
+{
+  "name": "@bake-native/react",
+  "version": "0.0.1",
+  "description": "React renderer and React Native components for BakeNative.",
+  "type": "module",
+  "sideEffects": [
+    "./src/refresh-runtime.js",
+    "./src/devtools.js",
+    "./src/ui/**",
+    "./src/*.css"
+  ],
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./screens": {
+      "types": "./src/screen-stack.d.ts",
+      "default": "./src/screen-stack.js"
+    },
+    "./renderer": "./src/renderer.js",
+    "./signal": "./src/signal/index.js",
+    "./compiler": "./dist/compiler.js",
+    "./ui": {
+      "types": "./src/ui/index.d.ts",
+      "default": "./src/ui/index.js"
+    },
+    "./ui/swift-ui": {
+      "types": "./src/ui/swift-ui/index.d.ts",
+      "default": "./src/ui/swift-ui/index.js"
+    },
+    "./devtools": {
+      "types": "./src/devtools.d.ts",
+      "default": "./src/devtools.js"
+    },
+    "./native-globals": {
+      "types": "./src/native-globals.d.ts"
+    },
+    "./tsconfig.native.json": "./tsconfig.native.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.*",
+    "dist",
+    "tsconfig.native.json",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gronxb/bake-native.git",
+    "directory": "packages/react"
+  },
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "dependencies": {
+    "@floating-ui/core": "1.8.0",
+    "@bake-native/core": "workspace:*",
+    "magic-string": "0.30.21",
+    "react-reconciler": "0.34.0"
+  },
+  "peerDependencies": {
+    "bake-native": "workspace:^",
+    "@bake-native/screens": "workspace:^",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "peerDependenciesMeta": {
+    "bake-native": {
+      "optional": true
+    },
+    "@bake-native/screens": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "bake-native": "workspace:*",
+    "@types/react": "catalog:react",
+    "react": "catalog:react",
+    "react-dom": "catalog:react",
+    "tsdown": "catalog:devtools"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "prepare": "pnpm run build"
+  }
+}

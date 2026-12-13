@@ -1,0 +1,205 @@
+{
+  "schemaVersion": 1,
+  "displayTimeUnit": "ms",
+  "metadata": {
+    "schemaVersion": 1,
+    "format": "bakenative-trace-v1",
+    "section": "E",
+    "workload": "large20",
+    "armId": "react-native",
+    "armName": "React Native (`0.88.1`, Fabric)",
+    "shortName": "RN (Fabric)",
+    "platform": "android",
+    "deviceKey": "galaxyA18",
+    "deviceName": "Samsung Galaxy A18",
+    "model": "SM-A185N",
+    "os": "Android 17, arm64-v8a Release",
+    "refreshHz": 90,
+    "recordedAt": "2026-12-12T04:49:05.271Z",
+    "commitSha": "d141affaf7710d2598cea6745d5a23639f80efff",
+    "traceSource": "native",
+    "trialIndex": 2,
+    "tapDelayMs": 0,
+    "rawLines": [
+      "BENCH_COLD label=bench-E-react-native-034d90e6-8a41-4f09-b77a-96765095aa86 mode=large20 processToFirstContentMs=491.75 matchedViews=32 totalViews=32 loadedImages=0 memMb=103.77",
+      "BENCH_INTERACTION label=bench-E-react-native-034d90e6-8a41-4f09-b77a-96765095aa86 mode=large20 tapDelayMs=0 firstContentMs=491.75 firstInputMs=492.09 firstInteractionMs=516.18 firstTapLatencyMs=24.08 earlyTapCaptured=true eventQueuedBeforeJs=false secondInputMs=898.03 secondInteractionMs=913.35 secondTapLatencyMs=15.32 memMb=104.08",
+      "BENCH_TRACE label=bench-E-react-native-034d90e6-8a41-4f09-b77a-96765095aa86 {\"events\":[{\"name\":\"process_start\",\"cat\":\"lifecycle\",\"ph\":\"i\",\"tsUs\":0,\"tid\":1},{\"name\":\"native_init\",\"cat\":\"lifecycle\",\"ph\":\"X\",\"tsUs\":0,\"durUs\":128651,\"tid\":1},{\"name\":\"first_user_input\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":492095,\"tid\":1,\"args\":{\"tapDelayMs\":0,\"target\":\"Increment\"}},{\"name\":\"handler_exec\",\"cat\":\"interaction\",\"ph\":\"X\",\"tsUs\":492095,\"durUs\":24082,\"tid\":2},{\"name\":\"first_interaction_presented\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":516177,\"tid\":1,\"args\":{\"tapDelayMs\":0,\"firstContentMs\":491.745975,\"firstInputMs\":492.094936,\"firstTapLatencyMs\":24.08246200000002,\"earlyTapCaptured\":true,\"eventQueuedBeforeJs\":false,\"memMb\":104.0849609375}},{\"name\":\"first_content\",\"cat\":\"render\",\"ph\":\"i\",\"tsUs\":491746,\"tid\":1,\"args\":{\"matchedViews\":32,\"totalViews\":32,\"loadedImages\":0,\"memAtFirstMb\":103.771484375}},{\"name\":\"second_user_input\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":898032,\"tid\":1,\"args\":{\"target\":\"Increment\"}},{\"name\":\"second_handler_exec\",\"cat\":\"interaction\",\"ph\":\"X\",\"tsUs\":898032,\"durUs\":15321,\"tid\":2},{\"name\":\"second_interaction_presented\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":913354,\"tid\":1,\"args\":{\"secondTapLatencyMs\":15.321153000000095}}]}"
+    ]
+  },
+  "traceEvents": [
+    {
+      "name": "process_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 0,
+      "args": {
+        "name": "RN (Fabric)"
+      }
+    },
+    {
+      "name": "thread_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 1,
+      "args": {
+        "name": "Main / UI"
+      }
+    },
+    {
+      "name": "thread_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 2,
+      "args": {
+        "name": "JS / Hermes"
+      }
+    },
+    {
+      "name": "thread_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 3,
+      "args": {
+        "name": "Steady-State Window"
+      }
+    },
+    {
+      "name": "thread_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 4,
+      "args": {
+        "name": "Counters"
+      }
+    },
+    {
+      "name": "process_start",
+      "cat": "lifecycle",
+      "ph": "i",
+      "ts": 0,
+      "pid": 1,
+      "tid": 1,
+      "s": "p"
+    },
+    {
+      "name": "native_init",
+      "cat": "lifecycle",
+      "ph": "X",
+      "ts": 0,
+      "dur": 128651,
+      "pid": 1,
+      "tid": 1
+    },
+    {
+      "name": "first_content",
+      "cat": "render",
+      "ph": "i",
+      "ts": 491746,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "matchedViews": 32,
+        "totalViews": 32,
+        "loadedImages": 0,
+        "amStartMs": 271,
+        "memAtFirstMb": 103.771484375
+      }
+    },
+    {
+      "name": "memory_mb",
+      "cat": "metric",
+      "ph": "C",
+      "ts": 491750,
+      "pid": 1,
+      "tid": 4,
+      "args": {
+        "memAtFirstMb": 103.77
+      }
+    },
+    {
+      "name": "first_user_input",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 492095,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "tapDelayMs": 0,
+        "target": "Increment"
+      }
+    },
+    {
+      "name": "handler_exec",
+      "cat": "interaction",
+      "ph": "X",
+      "ts": 492095,
+      "dur": 24082,
+      "pid": 1,
+      "tid": 2
+    },
+    {
+      "name": "first_interaction_presented",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 516177,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "tapDelayMs": 0,
+        "firstContentMs": 491.745975,
+        "firstInputMs": 492.094936,
+        "firstTapLatencyMs": 24.08246200000002,
+        "earlyTapCaptured": true,
+        "eventQueuedBeforeJs": false,
+        "secondTapLatencyMs": 15.32,
+        "memMb": 104.0849609375
+      }
+    },
+    {
+      "name": "second_user_input",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 898032,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "target": "Increment"
+      }
+    },
+    {
+      "name": "second_handler_exec",
+      "cat": "interaction",
+      "ph": "X",
+      "ts": 898032,
+      "dur": 15321,
+      "pid": 1,
+      "tid": 2
+    },
+    {
+      "name": "second_interaction_presented",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 913354,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "secondTapLatencyMs": 15.321153000000095
+      }
+    }
+  ]
+}

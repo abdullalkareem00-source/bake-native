@@ -1,0 +1,2 @@
+/* expect: css-font-style-oblique */
+.a { font-style: oblique 12deg; }

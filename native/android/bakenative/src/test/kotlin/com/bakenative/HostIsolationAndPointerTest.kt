@@ -1,0 +1,646 @@
+package com.bakenative
+
+import android.app.Activity
+import android.graphics.Color
+import android.graphics.Insets
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.view.DisplayCutout
+import android.view.MotionEvent
+import android.view.WindowInsets
+import android.widget.EditText
+import android.widget.FrameLayout
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.math.abs
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class HostIsolationAndPointerTest {
+    private fun createHost(
+        activity: Activity,
+        onEvent: (Long, String, Double, Any?) -> Unit = { _, _, _, _ -> },
+    ): BakeViewHost = BakeViewHost(
+        context = activity,
+        onDispatchEvent = onEvent,
+        onFireTimer = {},
+        onFireRaf = { _, _ -> },
+        onResolveFetch = { _, _, _, _, _ -> },
+    )
+
+    @Test
+    fun closingFocusedModalSurvivesBlurRestoringItToThePage() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val host = createHost(activity)
+        val page = FrameLayout(activity)
+        val window = FrameLayout(activity)
+        val modal = FrameLayout(activity)
+        val field = EditText(activity)
+        activity.setContentView(window)
+        window.addView(modal)
+        modal.addView(field)
+        assertTrue(field.requestFocus())
+        // The blur event synchronously reconciles overlays and restores the hoisted
+        // modal to its logical parent while the host is removing the subtree.
+        var blurs = 0
+        field.setOnFocusChangeListener { _, focused ->
+            if (!focused && modal.parent === window) {
+                blurs++
+                window.removeView(modal)
+                page.addView(modal)
+            }
+        }
+        host.removeChild(page, modal)
+        assertEquals(1, blurs)
+        assertEquals(0, window.childCount)
+        assertEquals(0, page.childCount)
+        assertEquals(null, modal.parent)
+    }
+
+    @Test
+    fun queuedPressSurvivesSiblingInsertionButNotNodeAddressReuse() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+        val presses = mutableListOf<Long>()
+        val host = createHost(activity) { ptr, type, _, _ -> if (type == "press") presses.add(ptr) }
+        val parent = BakeView(activity)
+        val button = BakeView(activity)
+        val id = host.registerView(button)
+        host.insertChild(parent, button, 0)
+        host.setHandlers(button, 101L, 1)
+        assertTrue(button.performClick())
+        val target = requireNotNull(host.handlerBinding(presses.single()))
+
+        val sibling = BakeView(activity)
+        host.registerView(sibling)
+        host.insertChild(parent, sibling, 0)
+        host.setHandlers(sibling, 102L, 1)
+        host.setHandlers(button, 101L, 1 or (1 shl 7))
+        assertTrue(host.handlerBinding(101L) === target)
+
+        host.removeChild(parent, button)
+        host.unregisterView(id)
+        assertEquals(null, host.handlerBinding(101L))
+        val replacement = BakeView(activity)
+        host.registerView(replacement)
+        host.setHandlers(replacement, 101L, 1)
+        assertFalse(host.handlerBinding(101L) === target)
+        host.setHandlers(replacement, 103L, 1)
+        assertEquals(null, host.handlerBinding(101L))
+        host.setHandlers(replacement, 103L, 0)
+        assertEquals(null, host.handlerBinding(103L))
+    }
+
+    @Test
+    fun mapViewTouchToRootPxEliminatesRotationDrift() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume().get()
+        val scroll = BakeScroll(activity)
+        val content = BakeView(activity)
+        val card = BakeView(activity)
+        content.addView(card)
+        scroll.addView(content)
+        activity.setContentView(scroll)
+
+        scroll.applyFrame(0, 0, 800, 1200)
+        content.applyFrame(0, 0, 800, 2000)
+        card.applyFrame(50, 100, 330, 460)
+
+        val density = activity.resources.displayMetrics.density
+        scroll.scrollToDp(0f, 40f / density, animated = false)
+
+        card.pivotX = 140f
+        card.pivotY = 180f
+        card.translationX = 100f
+        card.translationY = -12f
+
+        for (angle in floatArrayOf(-20f, 0f, 15f, 30f)) {
+            card.rotation = angle
+
+            // Sanity check: confirm card.matrix actually reflects the rotation/translation in Robolectric.
+            val inv = Matrix()
+            assertTrue("card.matrix must be invertible", card.matrix.invert(inv))
+
+            // Simulate a finger at unrotated root-space (rootX, rootY) far from pivotY
+            // (where the old loc + localXY formula suffered +fingerY * sin(theta) drift).
+            val targetRootX = 290f
+            val targetRootY = 380f
+            val localPts = floatArrayOf(
+                targetRootX + scroll.scrollX - card.left,
+                targetRootY + scroll.scrollY - card.top,
+            )
+            inv.mapPoints(localPts)
+
+            val (mappedX, mappedY) = mapViewTouchToRootPx(card, scroll, localPts[0], localPts[1])
+            assertTrue(
+                "angle=$angle expected x=$targetRootX got $mappedX (diff=${abs(mappedX - targetRootX)})",
+                abs(mappedX - targetRootX) < 0.1f,
+            )
+            assertTrue(
+                "angle=$angle expected y=$targetRootY got $mappedY (diff=${abs(mappedY - targetRootY)})",
+                abs(mappedY - targetRootY) < 0.1f,
+            )
+        }
+    }
+
+    @Test
+    fun pointerMoveAndCancelEmitAllActivePointersRelativeToInsetViewport() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume().get()
+        val events = ArrayList<Triple<String, Double, Map<*, *>>>()
+        val host = createHost(activity) { _, type, payload, extra ->
+            if (extra is Map<*, *>) events.add(Triple(type, payload, extra))
+        }
+        val density = activity.resources.displayMetrics.density
+
+        val rootContainer = FrameLayout(activity)
+        val pageScroll = BakeScroll(activity)
+        val docRoot = BakeView(activity)
+        val card = BakeView(activity)
+        docRoot.addView(card)
+        pageScroll.addView(docRoot)
+        rootContainer.addView(pageScroll)
+        activity.setContentView(rootContainer)
+
+        // Simulate safe-area inset on pageScroll (left=48, top=80)
+        rootContainer.layout(0, 0, 1080, 2400)
+        pageScroll.applyFrame(48, 80, 1032, 2340)
+        docRoot.applyFrame(0, 0, 984, 2260)
+        card.applyFrame(20, 40, 300, 400)
+        card.pivotX = 140f
+        card.pivotY = 180f
+        card.translationX = 100f
+        card.rotation = 15f
+
+        host.rootViewProvider = { pageScroll }
+        host.rootScrollProvider = { pageScroll.scrollX to pageScroll.scrollY }
+        host.setHandlers(card, 901L, 1 shl 7) // HANDLER_POINTER
+
+        val inv = Matrix()
+        assertTrue(card.matrix.invert(inv))
+        val p0Root = floatArrayOf(180f, 220f)
+        val p1Root = floatArrayOf(260f, 340f)
+        val p0Local = floatArrayOf(p0Root[0] - card.left, p0Root[1] - card.top).also { inv.mapPoints(it) }
+        val p1Local = floatArrayOf(p1Root[0] - card.left, p1Root[1] - card.top).also { inv.mapPoints(it) }
+
+        val props = arrayOf(
+            MotionEvent.PointerProperties().apply { id = 10; toolType = MotionEvent.TOOL_TYPE_FINGER },
+            MotionEvent.PointerProperties().apply { id = 20; toolType = MotionEvent.TOOL_TYPE_FINGER },
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply { x = p0Local[0]; y = p0Local[1]; pressure = 1f; size = 1f },
+            MotionEvent.PointerCoords().apply { x = p1Local[0]; y = p1Local[1]; pressure = 1f; size = 1f },
+        )
+        val move = MotionEvent.obtain(0L, 16L, MotionEvent.ACTION_MOVE, 2, props, coords, 0, 0, 1f, 1f, 0, 0, 0, 0)
+        try {
+            card.dispatchTouchEvent(move)
+        } finally {
+            move.recycle()
+        }
+
+        assertEquals(2, events.size)
+        assertEquals("pointermove", events[0].first)
+        assertEquals(10, (events[0].third["pointerId"] as Number).toInt())
+        assertEquals(p0Root[0] / density, (events[0].third["clientX"] as Number).toFloat(), 0.15f)
+        assertEquals(p0Root[1] / density, (events[0].third["clientY"] as Number).toFloat(), 0.15f)
+
+        assertEquals("pointermove", events[1].first)
+        assertEquals(20, (events[1].third["pointerId"] as Number).toInt())
+        assertEquals(p1Root[0] / density, (events[1].third["clientX"] as Number).toFloat(), 0.15f)
+        assertEquals(p1Root[1] / density, (events[1].third["clientY"] as Number).toFloat(), 0.15f)
+    }
+
+    @Test
+    fun rootViewSafeAreaProtectionDefaultVsOptInEdgeToEdge() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume().get()
+        val density = activity.resources.displayMetrics.density
+        BakeNativeRootView.skipNativeInitForTest = true
+        val root = try {
+            BakeNativeRootView(activity)
+        } finally {
+            BakeNativeRootView.skipNativeInitForTest = false
+        }
+        try {
+            activity.setContentView(root)
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY),
+            )
+            root.layout(0, 0, 1080, 2400)
+
+            assertFalse("ignoresSafeArea must default to false", root.ignoresSafeArea)
+
+            val cutout = DisplayCutout(
+                Insets.of(48, 80, 96, 0),
+                Rect(0, 0, 48, 2400),
+                Rect(0, 0, 1080, 80),
+                Rect(1080 - 96, 0, 1080, 2400),
+                null,
+            )
+            val insets = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.systemBars(), Insets.of(0, 80, 0, 60))
+                .setInsets(WindowInsets.Type.displayCutout(), Insets.of(48, 80, 96, 0))
+                .setDisplayCutout(cutout)
+                .setVisible(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(), true)
+                .build()
+            root.dispatchApplyWindowInsets(insets)
+
+            // Protected default: pageScrollView inset on all 4 edges, CSS env insets reported as 0dp.
+            assertEquals(48, root.pageScrollView.left)
+            assertEquals(80, root.pageScrollView.top)
+            assertEquals(1080 - 96, root.pageScrollView.right)
+            assertEquals(2400 - 60, root.pageScrollView.bottom)
+
+            val protectedInsetsDp = root.effectiveInsetDpForTest
+            assertEquals(0f, protectedInsetsDp[0], 0.01f)
+            assertEquals(0f, protectedInsetsDp[1], 0.01f)
+            assertEquals(0f, protectedInsetsDp[2], 0.01f)
+            assertEquals(0f, protectedInsetsDp[3], 0.01f)
+
+            val (vpWProtected, vpHProtected) = root.viewportDpForTest
+            assertEquals((1080 - 48 - 96) / density, vpWProtected, 0.1f)
+            assertEquals((2400 - 80 - 60) / density, vpHProtected, 0.1f)
+
+            // Opt-in edge-to-edge: full-bleed viewport + CSS env(safe-area-inset-*) synced from WindowInsets.
+            root.ignoresSafeArea = true
+            assertEquals(0, root.pageScrollView.left)
+            assertEquals(0, root.pageScrollView.top)
+            assertEquals(1080, root.pageScrollView.right)
+            assertEquals(2400, root.pageScrollView.bottom)
+
+            val edgeInsetsDp = root.effectiveInsetDpForTest
+            assertEquals(80f / density, edgeInsetsDp[0], 0.01f)
+            assertEquals(96f / density, edgeInsetsDp[1], 0.01f)
+            assertEquals(60f / density, edgeInsetsDp[2], 0.01f)
+            assertEquals(48f / density, edgeInsetsDp[3], 0.01f)
+
+            val (vpWEdge, vpHEdge) = root.viewportDpForTest
+            assertEquals(1080f / density, vpWEdge, 0.1f)
+            assertEquals(2400f / density, vpHEdge, 0.1f)
+
+            // Consumed insets (host already padded container): zero double-insetting when protected.
+            root.ignoresSafeArea = false
+            root.dispatchApplyWindowInsets(WindowInsets.CONSUMED)
+            assertEquals(0, root.pageScrollView.left)
+            assertEquals(0, root.pageScrollView.top)
+            assertEquals(1080, root.pageScrollView.right)
+            assertEquals(2400, root.pageScrollView.bottom)
+        } finally {
+            root.destroy()
+        }
+    }
+
+    @Test
+    fun darkThemeScreenIsolationDoesNotMutateHostWindowByDefaultAndRestoresOnDetach() {
+        val controller = Robolectric.buildActivity(Activity::class.java).create().start().resume().visible()
+        val activity = controller.get()
+        activity.actionBar?.hide()
+        val win = activity.window
+        val originalDecorBg = ColorDrawable(Color.WHITE)
+        win.decorView.background = originalDecorBg
+        @Suppress("DEPRECATION")
+        win.statusBarColor = Color.LTGRAY
+        @Suppress("DEPRECATION")
+        win.navigationBarColor = Color.LTGRAY
+
+        BakeNativeRootView.skipNativeInitForTest = true
+        val root = try {
+            BakeNativeRootView(activity)
+        } finally {
+            BakeNativeRootView.skipNativeInitForTest = false
+        }
+        val container = FrameLayout(activity)
+        container.addView(root)
+        activity.setContentView(container)
+
+        assertFalse("syncsHostWindowChrome must default to false", root.syncsHostWindowChrome)
+
+        val darkBg = Color.parseColor("#0B1120")
+        root.syncSystemBarsToPageBackground(darkBg)
+
+        // Root view & scroll view paint dark, while host Activity window remains completely untouched.
+        assertEquals(darkBg, (root.background as ColorDrawable).color)
+        assertEquals(darkBg, (root.pageScrollView.background as ColorDrawable).color)
+        assertEquals(Color.WHITE, (win.decorView.background as ColorDrawable).color)
+        @Suppress("DEPRECATION")
+        assertEquals(Color.LTGRAY, win.statusBarColor)
+        @Suppress("DEPRECATION")
+        assertEquals(Color.LTGRAY, win.navigationBarColor)
+
+        // Opt-in window chrome syncing mutates host window while attached...
+        root.syncsHostWindowChrome = true
+        assertEquals(darkBg, (win.decorView.background as ColorDrawable).color)
+        @Suppress("DEPRECATION")
+        assertEquals(darkBg, win.statusBarColor)
+        @Suppress("DEPRECATION")
+        assertEquals(darkBg, win.navigationBarColor)
+
+        // ...and unconditionally restores prior host window state on detach / destroy!
+        container.removeView(root)
+        assertEquals(Color.WHITE, (win.decorView.background as ColorDrawable).color)
+        @Suppress("DEPRECATION")
+        assertEquals(Color.LTGRAY, win.statusBarColor)
+        @Suppress("DEPRECATION")
+        assertEquals(Color.LTGRAY, win.navigationBarColor)
+    }
+
+    // The document's pointerdown (the page root's node has pointer handlers): a press the page's
+    // elements did not send reaches the root's node, after the elements had it, wherever it lands
+    // on the page: on a ScrollView that consumed it, on a button, on text. A press under a view
+    // with pointer handlers is that view's; the root takes no OnTouchListener (it would stop the
+    // page from scrolling).
+    @Test
+    fun pagePointerDownReachesTheRootNodeWhenNoElementSendsIt() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume().get()
+        val events = ArrayList<Pair<Long, String>>()
+        val host = createHost(activity) { node, type, _, _ -> events.add(node to type) }
+
+        val rootContainer = FrameLayout(activity)
+        val pageScroll = BakeScroll(activity)
+        val docRoot = BakeView(activity)
+        val inner = BakeScroll(activity)
+        val innerContent = BakeView(activity)
+        val card = BakeView(activity)
+        val button = BakeView(activity)
+        innerContent.addView(button)
+        inner.addView(innerContent)
+        docRoot.addView(inner)
+        docRoot.addView(card)
+        pageScroll.addView(docRoot)
+        rootContainer.addView(pageScroll)
+        activity.setContentView(rootContainer)
+        rootContainer.layout(0, 0, 1080, 2400)
+        pageScroll.applyFrame(0, 0, 1080, 2400)
+        docRoot.applyFrame(0, 0, 1080, 4000)
+        inner.applyFrame(0, 0, 1080, 600)
+        innerContent.applyFrame(0, 0, 1080, 1200)
+        button.applyFrame(100, 100, 300, 200)
+        card.applyFrame(0, 800, 500, 1100)
+
+        host.rootViewProvider = { pageScroll }
+        host.rootScrollProvider = { pageScroll.scrollX to pageScroll.scrollY }
+        host.setHandlers(card, 901L, 1 shl 7) // HANDLER_POINTER
+        host.setHandlers(button, 902L, 1 shl 0) // HANDLER_PRESS (a click consumer)
+        var rootScrolls = 0
+        pageScroll.setScrollDetailHandler { _, _, _ -> rootScrolls++ }
+        host.setHandlers(pageScroll, 900L, 1 shl 7) // the root: the document listens
+
+        val loc = IntArray(2)
+        rootContainer.getLocationOnScreen(loc)
+        var time = 100L
+        fun press(x: Float, y: Float) {
+            events.clear()
+            time += 100
+            // Raw coordinates on the screen, local ones in the root container (as a window sends it).
+            val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, x + loc[0], y + loc[1], 0)
+            down.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+            try {
+                // As BakeNativeRootView: the children first, then the page root's node.
+                rootContainer.dispatchTouchEvent(down)
+                host.routePagePointerDown(down)
+            } finally {
+                down.recycle()
+            }
+            val up = MotionEvent.obtain(time, time + 10, MotionEvent.ACTION_UP, x + loc[0], y + loc[1], 0)
+            up.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+            try {
+                rootContainer.dispatchTouchEvent(up)
+                host.routePagePointerDown(up)
+            } finally {
+                up.recycle()
+            }
+        }
+
+        press(700f, 300f) // on the inner ScrollView, which consumed it
+        assertEquals(listOf(900L to "pointerdown"), events)
+        press(200f, 150f) // on a button (a click consumer)
+        assertEquals(listOf(900L to "pointerdown"), events.filter { it.second == "pointerdown" })
+        press(700f, 2000f) // on the page's empty space
+        assertEquals(listOf(900L to "pointerdown"), events)
+        // Under a view with pointer handlers: that view's press, not sent again to the root.
+        press(200f, 900f)
+        assertEquals(listOf(901L to "pointerdown", 901L to "pointerup"), events)
+        // The page root keeps the root view's scroll handler (setHandlers does not replace it).
+        pageScroll.scrollToDp(0f, 50f, animated = false)
+        assertTrue("the root view still hears the page scroll", rootScrolls > 0)
+        // Calibration: without document listeners nothing reaches the root.
+        host.setHandlers(pageScroll, 900L, 0)
+        press(700f, 2000f)
+        assertEquals(emptyList<Pair<Long, String>>(), events)
+    }
+
+    /**
+     * A hovering mouse is reported over the nearest node with pointer handlers under it
+     * (`pointerover`, 0: none) only when that changes, each time followed by a `pointermove` to it;
+     * moving within one node reports nothing new, and an exit inside the root (a button press) is
+     * not a leave. A mouse press reports as pointer 1, a "mouse".
+     */
+    @Test
+    fun hoverReportsThePointerNodeUnderTheMouseOnlyWhenItChanges() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume().get()
+        val events = ArrayList<String>()
+        val payloads = ArrayList<Map<*, *>>()
+        val host = createHost(activity) { node, type, _, extra ->
+            events.add("$type@$node")
+            if (extra is Map<*, *>) payloads.add(extra)
+        }
+        val rootContainer = FrameLayout(activity)
+        val pageScroll = BakeScroll(activity)
+        val docRoot = BakeView(activity)
+        val outer = BakeView(activity)
+        val inner = BakeView(activity)
+        outer.addView(inner)
+        docRoot.addView(outer)
+        pageScroll.addView(docRoot)
+        rootContainer.addView(pageScroll)
+        activity.setContentView(rootContainer)
+        rootContainer.layout(0, 0, 1000, 2000)
+        pageScroll.applyFrame(0, 0, 1000, 2000)
+        docRoot.applyFrame(0, 0, 1000, 2000)
+        outer.applyFrame(100, 100, 500, 500)
+        inner.applyFrame(50, 50, 250, 250)
+        host.rootViewProvider = { pageScroll }
+        host.rootScrollProvider = { 0 to 0 }
+        host.setHandlers(outer, 11L, 1 shl 7)
+        host.setHandlers(inner, 22L, 1 shl 7)
+
+        fun hover(action: Int, x: Float, y: Float) {
+            val ev = MotionEvent.obtain(0L, 0L, action, x, y, 0)
+            try {
+                host.routeHover(ev, 1000, 2000)
+            } finally {
+                ev.recycle()
+            }
+        }
+        fun take(): List<String> = events.toList().also { events.clear() }
+
+        hover(MotionEvent.ACTION_HOVER_ENTER, 120f, 120f)
+        assertEquals(listOf("pointerover@11", "pointermove@11"), take())
+        hover(MotionEvent.ACTION_HOVER_MOVE, 200f, 200f)
+        assertEquals(listOf("pointerover@22", "pointermove@22"), take())
+        hover(MotionEvent.ACTION_HOVER_MOVE, 210f, 220f)
+        hover(MotionEvent.ACTION_HOVER_MOVE, 230f, 240f)
+        assertEquals(listOf("pointermove@22", "pointermove@22"), take())
+        // An exit inside the root view is a press, not a leave.
+        hover(MotionEvent.ACTION_HOVER_EXIT, 230f, 240f)
+        assertEquals(emptyList<String>(), take())
+        hover(MotionEvent.ACTION_HOVER_MOVE, 900f, 1900f)
+        assertEquals(listOf("pointerover@0"), take())
+        hover(MotionEvent.ACTION_HOVER_MOVE, 200f, 200f)
+        assertEquals(listOf("pointerover@22", "pointermove@22"), take())
+        hover(MotionEvent.ACTION_HOVER_EXIT, -1f, 200f)
+        assertEquals(listOf("pointerover@0"), take())
+        val last = payloads.last()
+        assertEquals(1, (last["pointerId"] as Number).toInt())
+        assertEquals("mouse", last["pointerType"])
+        assertEquals(0, (last["buttons"] as Number).toInt())
+    }
+
+    /**
+     * A mouse wheel sends a cancelable `wheel` to the nearest view with `wheel` listeners under it
+     * (CSS pixels, DOM signs: a wheel turned down is a positive deltaY), and whether a listener
+     * prevented it decides whether the scroll happens. A wheel over no listening view sends none.
+     */
+    @Test
+    fun wheelReachesTheNearestListenerAndItsPreventDefaultCancelsTheScroll() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume().get()
+        val density = activity.resources.displayMetrics.density
+        val sent = ArrayList<Pair<Long, Map<*, *>>>()
+        var flags = 3
+        val host = createHost(activity)
+        host.onDispatchEventFlags = { node, type, _, extra ->
+            if (type == "wheel" && extra is Map<*, *>) sent.add(node to extra)
+            flags
+        }
+        val rootContainer = FrameLayout(activity)
+        val pageScroll = BakeScroll(activity)
+        val docRoot = BakeView(activity)
+        val bar = BakeView(activity)
+        val other = BakeView(activity)
+        docRoot.addView(bar)
+        docRoot.addView(other)
+        pageScroll.addView(docRoot)
+        rootContainer.addView(pageScroll)
+        activity.setContentView(rootContainer)
+        rootContainer.layout(0, 0, 1000, 2000)
+        pageScroll.applyFrame(0, 0, 1000, 2000)
+        docRoot.applyFrame(0, 0, 1000, 2000)
+        bar.applyFrame(0, 0, 200, 200)
+        other.applyFrame(0, 300, 200, 500)
+        host.rootViewProvider = { pageScroll }
+        host.rootScrollProvider = { 0 to 0 }
+        host.setHandlers(bar, 33L, 1 shl 17)
+        host.setHandlers(other, 44L, 1 shl 7)
+
+        fun wheel(x: Float, y: Float, v: Float): Boolean {
+            val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; setAxisValue(MotionEvent.AXIS_VSCROLL, v) })
+            val ev = MotionEvent.obtain(0L, 5L, MotionEvent.ACTION_SCROLL, 1, props, coords, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0)
+            try {
+                return host.routeWheel(ev, 64f, 64f)
+            } finally {
+                ev.recycle()
+            }
+        }
+        assertTrue("prevented: the scroll does not happen", wheel(100f, 100f, -1f))
+        assertEquals(1, sent.size)
+        assertEquals(33L, sent[0].first)
+        assertEquals(64.0 / density, (sent[0].second["deltaY"] as Number).toDouble(), 0.01)
+        assertEquals(0.0, (sent[0].second["deltaX"] as Number).toDouble(), 0.01)
+        assertEquals(true, sent[0].second["cancelable"])
+        flags = 1
+        assertFalse("not prevented: the views scroll", wheel(100f, 100f, 1f))
+        assertEquals(-64.0 / density, (sent[1].second["deltaY"] as Number).toDouble(), 0.01)
+        assertFalse(wheel(100f, 400f, 1f))
+        assertEquals("no listener under the wheel", 2, sent.size)
+    }
+
+    /**
+     * `layoutDumpJson` reports the transformed axis-aligned bounding box (matching Chromium's
+     * `getBoundingClientRect()` for `rotate-90`, e.g. ResizableHandle grip) and preserves
+     * bake-core's `lines == 0` for clipped zero-line boxes (`.sr-only`).
+     */
+    @Test
+    fun layoutDumpRectAppliesRotationAabbAndPreservesClippedZeroLineCount() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume().get()
+        val rootContainer = FrameLayout(activity)
+        val pageScroll = BakeScroll(activity)
+        val docRoot = BakeView(activity)
+        val handle = BakeView(activity)
+        docRoot.addView(handle)
+        pageScroll.addView(docRoot)
+        rootContainer.addView(pageScroll)
+        activity.setContentView(rootContainer)
+        rootContainer.layout(0, 0, 1000, 10000)
+        pageScroll.applyFrame(0, 0, 1000, 2000)
+        docRoot.applyFrame(0, 0, 1000, 10000)
+        // Untransformed 4x24 dp grip at (278.5, 4356) dp with density=2 -> px (557, 8712, 8, 48).
+        handle.applyFrame(557, 8712, 557 + 8, 8712 + 48)
+        handle.pivotX = 4f
+        handle.pivotY = 24f
+        handle.rotation = 90f
+
+        val pageLoc = IntArray(2)
+        pageScroll.getLocationOnScreen(pageLoc)
+        val rect = computeViewDocumentRectDp(handle, pageScroll, pageLoc, pageScroll.scrollX, pageScroll.scrollY, 2f)
+        // Rotating 4x24 around its center (280.5, 4368) produces [268.5, 4366, 24, 4] matching Chromium.
+        assertEquals(268.5, rect[0], 0.01)
+        assertEquals(4366.0, rect[1], 0.01)
+        assertEquals(24.0, rect[2], 0.01)
+        assertEquals(4.0, rect[3], 0.01)
+
+        // Clipped `.sr-only` text (`coreLines == 0`) stays 0; normal text uses view's line count.
+        assertEquals(0, resolveDumpLineCount(0, 1))
+        assertEquals(2, resolveDumpLineCount(2, 2))
+        assertEquals(3, resolveDumpLineCount(-1, 3))
+    }
+
+    /**
+     * `apply_tree` calls `set_transform` before `set_sticky` for `position: fixed` boxes with
+     * `-translate-x-1/2 -translate-y-1/2` (e.g. centered shadcn Dialog). `BakeStickyHelper` must
+     * preserve the base translation when `setSticky` subsequently attaches a fixed constraint.
+     */
+    @Test
+    fun fixedViewPreservesBaseTransformWhenSetStickyFollowsSetBaseTransform() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume().get()
+        val rootContainer = FrameLayout(activity)
+        val pageScroll = BakeScroll(activity)
+        val docRoot = BakeView(activity)
+        val dialog = BakeView(activity)
+        docRoot.addView(dialog)
+        pageScroll.addView(docRoot)
+        rootContainer.addView(pageScroll)
+        activity.setContentView(rootContainer)
+        rootContainer.layout(0, 0, 780, 1688)
+        pageScroll.applyFrame(0, 0, 780, 1688)
+        docRoot.applyFrame(0, 0, 780, 1688)
+        dialog.applyFrame(390, 844, 390 + 716, 844 + 362)
+
+        BakeStickyHelper.applyBaseTransform(dialog, -358f, -181f, 1f, 1f, 0f, 50f, 50f)
+        BakeStickyHelper.setSticky(
+            dialog,
+            BakeStickyConstraint(
+                edgeMask = 16,
+                insetTop = 0f,
+                insetRight = 0f,
+                insetBottom = 0f,
+                insetLeft = 0f,
+                flowX = 195f,
+                flowY = 422f,
+                flowW = 358f,
+                flowH = 181f,
+                limitX = 0f,
+                limitY = 0f,
+                limitW = 390f,
+                limitH = 844f,
+            ),
+        )
+        assertEquals(-358f, dialog.translationX, 0.01f)
+        assertEquals(-181f, dialog.translationY, 0.01f)
+    }
+}

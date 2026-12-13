@@ -1,0 +1,114 @@
+---
+title: Migrate a React Native screen
+description: Port one React Native component and reuse it on iOS, Android, macOS, Windows and the web.
+---
+
+Start with a [React starter](/docs/quick-start). Choose a screen with local state so you can test it before connecting navigation or native services.
+
+<Availability scope="renderer" />
+
+## Change the imports [#port-a-screen]
+
+```tsx title="src/App.tsx"
+import { useState } from 'react';
+import { Pressable, SafeAreaView, StyleSheet, Text, TextInput } from '@bake-native/react';
+
+export default function App() {
+  const [name, setName] = useState('');
+  return (
+    <SafeAreaView style={styles.screen}>
+      <TextInput value={name} onChangeText={setName} placeholder="Name" />
+      <Text>Hello, {name || 'friend'}</Text>
+      <Pressable accessibilityRole="button" onPress={() => setName('')}>
+        <Text>Clear</Text>
+      </Pressable>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, padding: 20, gap: 12 },
+});
+```
+
+Import supported components directly from `@bake-native/react`.
+BakeNative does not alias `react-native` or automatically install third-party native libraries.
+
+[Launch the screen](/docs/quick-start#run-the-counter) on two targets. Type your name and press **Clear**.
+The same `onPress` handler should restore **Hello, friend** on each.
+
+## Map the rest of your screen
+
+| What your screen uses | What to try |
+| --- | --- |
+| Layout and text | Keep `View`, `SafeAreaView`, `Text` and `StyleSheet.create`. You can also use [CSS](/docs/guides/styling-and-controls). |
+| Touch feedback | Use `Pressable` with a pressed style, `TouchableOpacity` or `TouchableHighlight`. |
+| Images | Pass a local asset or a URI to [Image](/docs/guides/media). |
+| Long lists | Use [List](#lists) with `data`, a fixed `itemHeight` and `renderItem`. |
+| Forms | Use `TextInput` and `Switch` or [platform controls](/docs/guides/ui). |
+| Loading and overlays | Try `ActivityIndicator` and `Modal`. |
+| Screen size | Use `useWindowDimensions`, `Dimensions` or `PixelRatio`. |
+| Platform selection | Use `Platform.select` or a [platform check](/docs/guides/web-apis#platform-branches). |
+| Back button | Handle [close requests](/docs/guides/styling-and-controls#back-and-close-requests) while a panel is open. |
+| Third-party SDK | Look for a [registry module](/docs/modules/registry) or [connect your SDK](/docs/guides/native-modules#native-dependencies). |
+
+### Lists [#lists]
+
+Use [List](/docs/guides/lists) for fixed-height rows on native and web. Pass the array as `data` and read `item` and `index` from the callback argument.
+
+```tsx
+import { List, Text } from '@bake-native/react';
+
+export function Results() {
+  return (
+    <List
+      data={['Paris', 'Seoul']}
+      itemHeight={48}
+      renderItem={({ item }) => <Text style={{ height: 48 }}>{item}</Text>}
+    />
+  );
+}
+```
+
+Keep the header and footer outside the list. Render a placeholder when the array is empty.
+Store [row state by item ID](/docs/guides/lists#keep-state-with-the-item).
+
+For a short row of cards, use [a horizontal ScrollView](/docs/guides/lists#horizontal).
+
+### Text fields [#textinput]
+
+Keep the current text in state and pass the setter to `onChangeText`, as in the greeting example.
+Use `onSubmitEditing` for a search action. Check keyboard behavior on the phone you plan to support.
+
+### Animations [#from-a-tap-to-a-native-update]
+
+For a fade or movement, try a CSS transition first.
+To update a view each frame, use a [view ref](/docs/concepts/one-engine#move-a-view-without-a-render).
+Test the result before replacing a gesture or animation library.
+
+## Separate platform-specific code
+
+Keep the import extensionless, for example `import Settings from './Settings'`.
+Use the first matching suffix for your target.
+
+| Target | Suffixes in order before `.tsx` |
+| --- | --- |
+| iOS | `.ios`, `.native`, then no suffix |
+| Android | `.android`, `.native`, then no suffix |
+| macOS | `.macos`, `.mac`, `.native`, then no suffix |
+| Windows | `.windows`, `.native`, then no suffix |
+| Web | `.web`, then no suffix |
+
+## Verify the port [#where-the-checks-run]
+
+```npm
+npx bake check
+```
+
+Fix unsupported props or styles, then [try the screen on a device](/docs/guides/run-mobile).
+Test runtime values, including empty text and a long name.
+Move live data reads into effects or handlers to keep the [first screen](/docs/guides/hydration) predictable.
+
+<Callout title="Keeping an existing iOS or Android app?">
+  To add a screen without porting the rest of the app, see [Embed a screen](/docs/guides/brownfield).
+</Callout>

@@ -1,0 +1,382 @@
+use super::*;
+
+impl Doc {
+    pub unsafe fn set_custom_type(&mut self, node: *mut Node, type_id: CustomViewTypeId) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        let data = (*node).custom.get_or_insert_with(CustomViewData::default);
+        if data.type_id != type_id {
+            data.type_id = type_id;
+            mark_dirty(node, DIRTY_CUSTOM);
+        }
+    }
+
+    pub unsafe fn set_style(&mut self, node: *mut Node, key: StyleKey, value: f64, unit: u8) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        let changed = (*node).style.set(key, value, unit);
+        if !changed {
+            return;
+        }
+        // Direct color-only fast path for live `<Text>` nodes: update computed color without
+        // forcing DIRTY_STYLE so an immediately following `set_text` can push both color and text
+        // in one direct host call with zero tree commit (and if no `set_text` follows, DIRTY_TEXT
+        // still flushes on commit).
+        if unit != crate::style_keys::UNIT_UNSET
+            && key == StyleKey::Color
+            && !(*node).is_root
+            && !(*node).view.is_null()
+            && (*node).children.is_empty()
+            && (*node).effective_view_kind() == VIEW_KIND_TEXT
+            && ((*node).dirty & (DIRTY_STYLE | DIRTY_LAYOUT)) == 0
+            && (*node).applied.text_applied
+        {
+            (*node).computed.inherited.color = value as u32;
+            mark_dirty(node, DIRTY_TEXT);
+            return;
+        }
+        // Direct lineColor fast path for live `<Chart>` nodes: update computed line_color without
+        // DIRTY_STYLE so `set_custom_floats` can flush points + new color directly in one host call.
+        if unit != crate::style_keys::UNIT_UNSET
+            && key == StyleKey::LineColor
+            && !(*node).is_root
+            && !(*node).view.is_null()
+            && ((*node).dirty & (DIRTY_STYLE | DIRTY_LAYOUT)) == 0
+        {
+            (*node).computed.line_color = value as u32;
+            mark_dirty(node, DIRTY_CUSTOM);
+            return;
+        }
+        // Direct background-color fast path for live views (e.g. avatar/badge recycling in lists):
+        // update computed.background_color + push AppliedVisual directly with zero DIRTY_STYLE or tree commit.
+        if unit != crate::style_keys::UNIT_UNSET
+            && key == StyleKey::BackgroundColor
+            && !(*node).is_root
+            && !(*node).view.is_null()
+            && ((*node).dirty & (DIRTY_STYLE | DIRTY_LAYOUT)) == 0
+            && (*node).applied.visual.is_some()
+        {
+            (*node).computed.background_color = value as u32;
+            let next_bg = painted_background(&*node);
+            if let Some(mut vis) = (*node).applied.visual {
+                if vis.bg_argb != next_bg {
+                    vis.bg_argb = next_bg;
+                    if let Some(f) = self.host.set_visual {
+                        f(self.host.ctx, (*node).view, &vis);
+                    }
+                    (*node).applied.visual = Some(vis);
+                }
+            }
+            return;
+        }
+        let mut bits = DIRTY_STYLE;
+        if key.is_layout_relevant() {
+            bits |= DIRTY_LAYOUT;
+            self.layout_state.invalidate();
+        }
+        if key.is_visual() {
+            bits |= DIRTY_VISUAL;
+        }
+        if key.is_transform() {
+            (*node).direct_transform = None;
+            bits |= DIRTY_TRANSFORM;
+        }
+        if key == StyleKey::Opacity {
+            (*node).direct_opacity = None;
+        }
+        if key.is_text_prop() {
+            bits |= DIRTY_TEXT;
+        }
+        if key == StyleKey::LineColor {
+            bits |= DIRTY_CUSTOM;
+        }
+        mark_dirty(node, bits);
+    }
+
+    /// Move an existing inline translation without changing who owns the transform.
+    /// A refusal leaves both the specified style and the displayed value untouched.
+    pub unsafe fn try_style_translate(&mut self, node: *mut Node, x: f64, y: f64) -> bool {
+        if node.is_null() || (*node).removed || !(*node).view_attached
+            || (*node).view.is_null() || self.layout_dirty() || (*self.root).dirty != 0
+            || (*node).dirty != 0 || (*node).direct_transform.is_some()
+            || !(*node).computed.has_transform
+            || !self.motion.active.is_empty() || !self.motion.active_transforms.is_empty()
+            || !self.motion.animations.is_empty()
+            || (*node).css_computed.as_ref().is_some_and(|css| {
+                !css.transform.is_empty() || !css.motion.transitions.is_empty() || !css.motion.animations.is_empty()
+            })
+        {
+            return false;
+        }
+        let style = &mut (*node).style;
+        if style.get(StyleKey::TranslateX).is_none() || style.get(StyleKey::TranslateY).is_none() {
+            return false;
+        }
+        style.set(StyleKey::TranslateX, x, UNIT_POINT);
+        style.set(StyleKey::TranslateY, y, UNIT_POINT);
+        let t = Transform2D { tx: x as f32, ty: y as f32, ..(*node).computed.transform };
+        (*node).computed.transform = t;
+        self.apply_view_transform(node, t);
+        true
+    }
+
+    unsafe fn apply_view_transform(&self, node: *mut Node, t: Transform2D) {
+        if (*node).applied.transform != Some(t)
+            && ((*node).applied.transform.is_some() || !t.is_identity())
+        {
+            if let Some(f) = self.host.set_transform {
+                let fr = (*node).applied.frame.unwrap_or_default();
+                let (ox, oy) = (*node).computed.transform_origin_pct(fr.w, fr.h);
+                f(self.host.ctx, (*node).view, &t, ox, oy);
+            }
+            (*node).applied.transform = Some(t);
+        }
+    }
+
+    /// Zero-layout direct transform write (for 60/120fps animations & Octane signal bindings).
+    /// Returns `true` when applied directly to the host view (skipping `mark_dirty` and tree commit),
+    /// or `false` when deferred to the next `commit`.
+    pub unsafe fn set_transform_direct(&mut self, node: *mut Node, t: Transform2D) -> bool {
+        if node.is_null() || (*node).removed {
+            return false;
+        }
+        // A finite JS number may overflow when the bridge narrows it to a host float.
+        if ![t.a, t.b, t.c, t.d, t.tx, t.ty].into_iter().all(f32::is_finite) {
+            return false;
+        }
+        if (*node).direct_transform == Some(t)
+            && (*node).computed.transform == t
+            && (*node).applied.transform == Some(t)
+            && ((*node).dirty & DIRTY_TRANSFORM) == 0
+        {
+            return true;
+        }
+        (*node).direct_transform = Some(t);
+        (*node).computed.transform = t;
+        if !(*node).is_root
+            && !(*node).view.is_null()
+            && ((*node).dirty & (DIRTY_STYLE | DIRTY_LAYOUT)) == 0
+        {
+            self.apply_view_transform(node, t);
+            (*node).dirty &= !DIRTY_TRANSFORM;
+            return true;
+        }
+        mark_dirty(node, DIRTY_TRANSFORM);
+        false
+    }
+
+    /// Zero-layout direct opacity write (for 60/120fps animations & Octane signal bindings).
+    pub unsafe fn set_opacity_direct(&mut self, node: *mut Node, opacity: f32) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        let clamped = opacity.clamp(0.0, 1.0);
+        if (*node).direct_opacity == Some(clamped) && ((*node).computed.opacity - clamped).abs() <= f32::EPSILON {
+            return;
+        }
+        (*node).direct_opacity = Some(clamped);
+        (*node).computed.opacity = clamped;
+        mark_dirty(node, DIRTY_VISUAL);
+    }
+
+    pub unsafe fn set_text(&mut self, node: *mut Node, text: &str) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        if let Some(existing) = &(*node).text {
+            if existing.as_ref() == text {
+                return;
+            }
+        }
+        (*node).text = Some(text.into());
+        // Fixed-box `<Text>` layout skip: when width is explicit point/percent and height is explicit
+        // logical point with no pending layout change, changing text cannot alter geometry — skip Taffy & measureText!
+        let fixed_box = matches!((*node).computed.width, Dim::Point(_) | Dim::Percent(_))
+            && matches!((*node).computed.height, Dim::Point(_))
+            && ((*node).dirty & DIRTY_LAYOUT) == 0;
+        // Mark interactive/heading/label ancestors so aggregated a11y labels refresh
+        let mut marked_a11y_anc = false;
+        let mut anc = (*node).parent;
+        while !anc.is_null() && !(*anc).is_root {
+            if crate::a11y::names_another(&*anc) {
+                mark_dirty(anc, DIRTY_A11Y);
+                marked_a11y_anc = true;
+                self.labels_dirty = true;
+            }
+            if ((*anc).handlers & HANDLER_PRESS) != 0
+                || matches!(
+                    (*anc).kind,
+                    Tag::Button
+                        | Tag::Pressable
+                        | Tag::A
+                        | Tag::H1
+                        | Tag::H2
+                        | Tag::H3
+                        | Tag::H4
+                        | Tag::H5
+                        | Tag::H6
+                )
+            {
+                mark_dirty(anc, DIRTY_A11Y);
+                marked_a11y_anc = true;
+                break;
+            }
+            anc = (*anc).parent;
+        }
+        // Direct zero-commit fast path for fixed-box `<Text>` ticks: push straight to the live host view
+        // when no style/layout/a11y ancestor work is pending.
+        if fixed_box
+            && !marked_a11y_anc
+            && !(*node).is_root
+            && !(*node).view.is_null()
+            && (*node).effective_view_kind() == VIEW_KIND_TEXT
+            && ((*node).dirty & (DIRTY_STYLE | DIRTY_LAYOUT)) == 0
+            && (*node).applied.text_applied
+        {
+            if let Some(mut meta) = (*node).applied.text_meta {
+                meta.argb = (*node).computed.inherited.color;
+                (*node).applied.text_meta = Some(meta);
+                if let Some(f) = self.host.set_text {
+                    let s = apply_text_transform(text, meta.text_transform);
+                    f(self.host.ctx, (*node).view, s.as_ptr(), s.len(), &meta);
+                }
+                (*node).dirty &= !DIRTY_TEXT;
+                return;
+            }
+        }
+        if fixed_box {
+            mark_dirty(node, DIRTY_TEXT | DIRTY_A11Y);
+        } else {
+            self.layout.mark_dirty((*node).layout_id);
+            self.layout_state.invalidate();
+            mark_dirty(node, DIRTY_TEXT | DIRTY_LAYOUT | DIRTY_A11Y);
+        }
+    }
+
+    pub unsafe fn set_custom_floats(&mut self, node: *mut Node, data: &[f32]) -> bool {
+        if node.is_null() || (*node).removed {
+            return false;
+        }
+        let c = (*node).custom.get_or_insert_with(|| CustomViewData {
+            type_id: CUSTOM_TYPE_CHART,
+            ..Default::default()
+        });
+        if let Some(existing) = &c.floats {
+            if existing.as_ref() == data {
+                return true;
+            }
+        }
+        c.floats = Some(data.into());
+        if !(*node).is_root
+            && !(*node).view.is_null()
+            && ((*node).dirty & (DIRTY_STYLE | DIRTY_LAYOUT)) == 0
+        {
+            let color = (*node).computed.line_color;
+            if let Some(f) = self.host.set_custom_floats {
+                f(
+                    self.host.ctx,
+                    (*node).view,
+                    c.type_id,
+                    data.as_ptr(),
+                    data.len(),
+                    color,
+                );
+            }
+            (*node).applied.chart_color = Some(color);
+            (*node).applied.custom_floats_applied = true;
+            (*node).dirty &= !DIRTY_CUSTOM;
+            return true;
+        }
+        mark_dirty(node, DIRTY_CUSTOM);
+        false
+    }
+
+    pub unsafe fn set_custom_payload(&mut self, node: *mut Node, payload: &str) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        let default_tid = match (*node).kind {
+            Tag::Svg => CUSTOM_TYPE_SVG,
+            Tag::Video => CUSTOM_TYPE_VIDEO,
+            Tag::SwiftUi => CUSTOM_TYPE_SWIFTUI,
+            Tag::Chart => CUSTOM_TYPE_CHART,
+            _ => CUSTOM_TYPE_CONTROL,
+        };
+        let c = (*node).custom.get_or_insert_with(|| CustomViewData {
+            type_id: default_tid,
+            ..Default::default()
+        });
+        if let Some(existing) = &c.payload {
+            if existing.as_ref() == payload {
+                return;
+            }
+        }
+        c.payload = Some(payload.into());
+        if (*node).kind == Tag::Svg && c.intrinsic_size.is_none() {
+            if let Some(vb_idx) = payload.find("viewBox=\"") {
+                let rest = &payload[vb_idx + 9..];
+                if let Some(end) = rest.find('"') {
+                    let nums: Vec<f32> = rest[..end]
+                        .split(|ch: char| ch.is_whitespace() || ch == ',')
+                        .filter(|s| !s.is_empty())
+                        .filter_map(|s| s.parse::<f32>().ok())
+                        .collect();
+                    if nums.len() >= 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+                        c.intrinsic_size = Some((nums[2], nums[3]));
+                        self.layout.mark_dirty((*node).layout_id);
+                        self.layout_state.invalidate();
+                        mark_dirty(node, DIRTY_LAYOUT);
+                    }
+                }
+            }
+        }
+        if matches!((*node).kind, Tag::NativeHeader | Tag::NativeTabBar | Tag::Select) {
+            self.layout.mark_dirty((*node).layout_id);
+            self.layout_state.invalidate();
+            mark_dirty(node, DIRTY_CUSTOM | DIRTY_STYLE | DIRTY_LAYOUT);
+        } else {
+            mark_dirty(node, DIRTY_CUSTOM);
+        }
+    }
+
+    pub unsafe fn set_intrinsic_size(&mut self, node: *mut Node, w: f32, h: f32) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        if (*node).kind == Tag::Image || (*node).kind == Tag::Img {
+            if (*node).image_natural_size == Some((w, h)) {
+                return;
+            }
+            (*node).image_natural_size = Some((w, h));
+        } else if let Some(ctrl) = &mut (*node).control {
+            if ctrl.measured_size == Some((w, h)) {
+                return;
+            }
+            ctrl.measured_size = Some((w, h));
+        } else {
+            let c = (*node).custom.get_or_insert_with(CustomViewData::default);
+            if c.intrinsic_size == Some((w, h)) {
+                return;
+            }
+            c.intrinsic_size = Some((w, h));
+        }
+        self.layout.mark_dirty((*node).layout_id);
+        self.layout_state.invalidate();
+        mark_dirty(node, DIRTY_LAYOUT);
+    }
+
+    pub unsafe fn set_image_source(&mut self, node: *mut Node, src: &str) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        if let Some(existing) = &(*node).image_src {
+            if existing.as_ref() == src {
+                return;
+            }
+        }
+        (*node).image_src = Some(src.into());
+        mark_dirty(node, DIRTY_IMAGE);
+    }
+}

@@ -1,0 +1,123 @@
+//! Glyph outlines of a shaped paragraph (`TextBackend::outline`, SVG `<text>`):
+//! `IDWriteFontFace::GetGlyphRunOutline` into a geometry sink that records path verbs.
+
+use std::cell::RefCell;
+
+use bake_text::OutlineVerb;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::core::{Result, implement};
+use windows_numerics::Vector2;
+
+use crate::backend::DwParagraph;
+
+#[implement(ID2D1SimplifiedGeometrySink)]
+struct Sink {
+    verbs: RefCell<Vec<OutlineVerb>>,
+    origin: (f64, f64),
+}
+
+impl ID2D1SimplifiedGeometrySink_Impl for Sink_Impl {
+    fn SetFillMode(&self, _: D2D1_FILL_MODE) {}
+    fn SetSegmentFlags(&self, _: D2D1_PATH_SEGMENT) {}
+    fn BeginFigure(&self, p: &Vector2, _: D2D1_FIGURE_BEGIN) {
+        let (x, y) = self.origin;
+        self.verbs.borrow_mut().push(OutlineVerb::MoveTo(x + p.X as f64, y + p.Y as f64));
+    }
+    fn AddLines(&self, points: *const Vector2, count: u32) {
+        let (x, y) = self.origin;
+        let points = unsafe { std::slice::from_raw_parts(points, count as usize) };
+        self.verbs.borrow_mut().extend(points.iter().map(|p| OutlineVerb::LineTo(x + p.X as f64, y + p.Y as f64)));
+    }
+    fn AddBeziers(&self, beziers: *const D2D1_BEZIER_SEGMENT, count: u32) {
+        let (x, y) = self.origin;
+        let beziers = unsafe { std::slice::from_raw_parts(beziers, count as usize) };
+        self.verbs.borrow_mut().extend(beziers.iter().map(|b| {
+            OutlineVerb::CubicTo(
+                x + b.point1.X as f64,
+                y + b.point1.Y as f64,
+                x + b.point2.X as f64,
+                y + b.point2.Y as f64,
+                x + b.point3.X as f64,
+                y + b.point3.Y as f64,
+            )
+        }));
+    }
+    fn EndFigure(&self, _: D2D1_FIGURE_END) {
+        self.verbs.borrow_mut().push(OutlineVerb::Close);
+    }
+    fn Close(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn outline(p: &DwParagraph) -> Option<Vec<OutlineVerb>> {
+    let mut pieces: Vec<(&crate::backend::Item, ())> = p.items.iter().map(|i| (i, ())).collect();
+    crate::draw::reorder(&mut pieces);
+    let mut out = Vec::new();
+    let mut x = 0.0f64;
+    for (item, ()) in pieces {
+        let width: f64 = item.advances.iter().map(|&a| a as f64).sum();
+        if item.glyphs.is_empty() {
+            continue;
+        }
+        let rtl = item.level & 1 == 1;
+        let start = if rtl { x + width } else { x };
+        let sink = windows_core::ComObject::new(Sink { verbs: RefCell::new(Vec::new()), origin: (start, 0.0) });
+        let face = item.font.draw_face(item.style.font_synthesis_weight, item.style.font_synthesis_style);
+        unsafe {
+            face.GetGlyphRunOutline(
+                item.size,
+                item.glyphs.as_ptr(),
+                Some(item.advances.as_ptr()),
+                Some(item.offsets.as_ptr()),
+                item.glyphs.len() as u32,
+                false,
+                rtl,
+                &sink.to_interface::<ID2D1SimplifiedGeometrySink>(),
+            )
+            .ok()?;
+        }
+        out.extend(sink.verbs.take());
+        x += width;
+    }
+    Some(out)
+}
+
+/// [`crate::mask::coverage`] for each run of the paragraph laid on one line from `origin`
+/// (device px), runs in visual order as [`outline`] places them.
+pub(crate) fn masks(
+    factory: &windows::Win32::Graphics::DirectWrite::IDWriteFactory4,
+    p: &DwParagraph,
+    origin: (f64, f64),
+    scale: f64,
+    color: [f64; 4],
+) -> Option<Vec<bake_text::GlyphMask>> {
+    use windows::Win32::Graphics::DirectWrite::DWRITE_GLYPH_RUN;
+    let mut pieces: Vec<(&crate::backend::Item, ())> = p.items.iter().map(|i| (i, ())).collect();
+    crate::draw::reorder(&mut pieces);
+    let c = D2D1_COLOR_F { r: color[0] as f32, g: color[1] as f32, b: color[2] as f32, a: color[3] as f32 };
+    let mut out = Vec::new();
+    let mut x = 0.0f64;
+    for (item, ()) in pieces {
+        let width: f64 = item.advances.iter().map(|&a| a as f64).sum();
+        if !item.glyphs.is_empty() {
+            let rtl = item.level & 1 == 1;
+            let start = if rtl { x + width } else { x };
+            let run = DWRITE_GLYPH_RUN {
+                // Borrowed without AddRef: the run does not outlive `item.font`.
+                fontFace: unsafe { std::mem::transmute_copy(item.font.draw_face(item.style.font_synthesis_weight, item.style.font_synthesis_style)) },
+                fontEmSize: item.size,
+                glyphCount: item.glyphs.len() as u32,
+                glyphIndices: item.glyphs.as_ptr(),
+                glyphAdvances: item.advances.as_ptr(),
+                glyphOffsets: item.offsets.as_ptr(),
+                isSideways: false.into(),
+                bidiLevel: item.level as u32,
+            };
+            let at = ((origin.0 + start * scale) as f32, origin.1 as f32);
+            out.push(crate::mask::coverage(factory, &run, at, scale as f32, c)?);
+        }
+        x += width;
+    }
+    Some(out)
+}

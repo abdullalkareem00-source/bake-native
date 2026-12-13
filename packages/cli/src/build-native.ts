@@ -1,0 +1,517 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import { NOTICES, NOTICES_JSON } from './notices.ts';
+import { BATCH_DIGEST } from '@bake-native/core/host';
+import { intlBootstrap } from './formatjs.ts';
+import { intlSdk } from './formatjs-assets.ts';
+import {
+  buildMultiScreenResumableQrlBundle,
+  buildResumableQrlBootShell,
+  extractOctaneResumablePlan,
+  extractRouteChunkMap,
+} from './resumable.ts';
+import { FIRST_PARTY_MODULES, RUNTIME_MODULES, bundleRequires, cssProperties } from './bundle-compat.ts';
+import { FAMILY } from './native-link.ts';
+import { NativeDepsError, nativeDepComponents, packageDepIssues, unpinnedPackages } from './native-deps.ts';
+import { appModuleSpecs, calledSpecs } from './native-specs.ts';
+import { viewRequires } from './native-views.ts';
+import { hostEmitIssues } from './fail-closed.ts';
+import { NATIVE_RENDERER } from './toolchain.js';
+import { packageConfig } from './package.js';
+import { COMPAT, toolchainFor } from './compat.js';
+import { missingPermissions } from './permissions.ts';
+import { rangeAccepts } from './third-party.js';
+import { LAZY_CHUNK_RUNTIME, sha256 } from './native-chunks.ts';
+import { throwErrors, webOnlyReport } from './build-checks.ts';
+import { type BuildTools, bakeExcluded } from './build-bundle.ts';
+import { buildNativeSources, type NativeSources } from './build-sources.ts';
+import { previewScreens, type NativePreviews } from './build-preview.ts';
+import { framePlan, emitFrames, verifyFrames } from './build-frames.ts';
+import { writeBundleNotices } from './build-notices.ts';
+import { type NativeDevState, devAppModule, devPatch } from './build-hmr.ts';
+import { hermescCompile, compileNative } from './build-hermes.ts';
+import {
+  PACKAGED_TARGETS,
+  bakeNativeCheckout,
+  withDepsFindings,
+  linkModules,
+  appSources,
+  packageNative,
+  appNative,
+} from './build-modules.ts';
+
+function prepareBootShell(
+  { js, split, resumable, resumableIdleMs }: NativeSources,
+  { declaredScreens, preview, screenPreviews }: NativePreviews,
+  { react, parseAst }: BuildTools,
+) {
+  let qrlChunkCount = 0;
+  if (resumable && !react && split?.rewrittenEntryCode && split.chunkMap) {
+    if (!declaredScreens && preview?.mockBn?._root) {
+      const qrlPlan = extractOctaneResumablePlan(split.rewrittenEntryCode, parseAst, preview.mockBn._root);
+      if (qrlPlan) {
+        const qc = qrlPlan.chunk;
+        split.chunkMap[qc.logicalId] = qc.hbcRel;
+        split.extraChunks.push({ logicalId: qc.logicalId, jsRel: qc.jsRel, hbcRel: qc.hbcRel, code: qc.code });
+        split.lazyChunkCode?.set(qc.hbcRel, qc.code);
+        split.extraChunks.sort((a, b) => (a.hbcRel < b.hbcRel ? -1 : a.hbcRel > b.hbcRel ? 1 : 0));
+        js = buildResumableQrlBootShell(LAZY_CHUNK_RUNTIME, qrlPlan, split.chunkMap, 'app-main', resumableIdleMs);
+        qrlChunkCount = qrlPlan.handlers.length;
+      }
+    } else if (declaredScreens && screenPreviews.size > 0) {
+      const routeChunkMap = extractRouteChunkMap(split.rewrittenEntryCode, parseAst);
+      const chunkByLogical = new Map(split.extraChunks.map((c) => [c.logicalId, c]));
+      const screenPlans = new Map<string, ReturnType<typeof extractOctaneResumablePlan> & object>();
+      for (const s of declaredScreens.entries) {
+        if (s.bake === false) continue;
+        const logicalId = routeChunkMap.get(s.name);
+        const screenChunk = logicalId ? chunkByLogical.get(logicalId) : undefined;
+        const sp = screenPreviews.get(s.name);
+        if (!screenChunk || !sp?.mockBn?._root) continue;
+        const slug = s.name.replace(/^\/+|\/+$/g, '').replace(/[^a-zA-Z0-9_-]/g, '_') || 'index';
+        const plan = extractOctaneResumablePlan(screenChunk.code, parseAst, sp.mockBn._root, { chunkPrefix: slug });
+        if (plan) screenPlans.set(s.name, plan);
+      }
+      if (screenPlans.size > 0) {
+        const multi = buildMultiScreenResumableQrlBundle(
+          LAZY_CHUNK_RUNTIME,
+          screenPlans,
+          declaredScreens.defaultScreen,
+          split.chunkMap,
+          'app-main',
+          resumableIdleMs,
+        );
+        for (const c of multi.extraChunks) {
+          split.extraChunks.push(c);
+          split.lazyChunkCode?.set(c.hbcRel, c.code);
+        }
+        split.extraChunks.sort((a, b) => (a.hbcRel < b.hbcRel ? -1 : a.hbcRel > b.hbcRel ? 1 : 0));
+        js = multi.bootJs;
+        qrlChunkCount = multi.handlerCount;
+      }
+    }
+  }
+  return { js, qrlChunkCount, extraChunks: split?.extraChunks ?? [] };
+}
+
+export async function buildNative(opts: Record<string, any>, gen: string, target: string, tools: BuildTools) {
+  const { version, react } = tools;
+  const outDir = join(opts.out, target);
+  // `bake dev`: the bundle is one factory per module behind hmr-runtime.js (buildNativeDev), built
+  // for development, so a saved change reaches the running app as a patch. `hmr.prev` is what
+  // that app runs now.
+  const hmr: { prev?: NativeDevState } | undefined = opts.hmr;
+  // A bundle directory is the OTA unit: never leave files from an earlier build next to new ones
+  // (e.g. last release's frame.baked beside a new app.hbc). bake check writes nothing.
+  if (!opts.checkOnly) {
+    rmSync(outDir, { recursive: true, force: true });
+    mkdirSync(outDir, { recursive: true });
+  }
+  if (!opts.hermesc && !opts.checkOnly) {
+    const pkg = toolchainFor()?.package;
+    throw new Error(
+      `hermesc not found: a ${target} bundle needs app.hbc. ` +
+        (pkg
+          ? `Install bake-native with its optional dependencies (${pkg} brings hermesc; --no-optional skips it), or set`
+          : `No toolchain package exists for ${process.platform}-${process.arch}; set`) +
+        ` BAKE_HERMESC or --hermesc to a hermesc built from Hermes ${COMPAT.hermes.commit.slice(0, 12)}.`,
+    );
+  }
+  const inputs = await buildNativeSources(opts, gen, target, tools);
+  const {
+    bundle,
+    chunks,
+    dev,
+    resumable,
+    resumableIdleMs,
+    css,
+    fonts,
+    inline,
+    lowering,
+    events,
+    support,
+    calls,
+    linkedViews,
+    views,
+    nativeDeps,
+    moduleCheck,
+    sourceWarnings,
+  } = inputs;
+  const {
+    images,
+    viewList,
+    intl,
+    webFetch,
+    elementApi,
+    media,
+    viewRef,
+    webCrypto,
+    webSocket,
+    dialogs,
+    visibility,
+    visualViewport,
+    customProperties,
+  } = bundle;
+  const ownModules = support.available;
+  // A Swift package declared `from` a version: the generated package's Package.resolved pins it.
+  // In a BakeNative checkout the build writes that package (below), even when this fails, so
+  // `swift package resolve` has one to resolve; elsewhere `bake native link` writes and checks it.
+  const registrationDir = `.bake/native/${target}`;
+  const unpinned =
+    (FAMILY as Record<string, string>)[target] === 'apple' && bakeNativeCheckout()
+      ? unpinnedPackages(join(opts.root, registrationDir), (nativeDeps.all as any).apple, registrationDir)
+      : [];
+  const failUnpinned = () =>
+    withDepsFindings(target, () => {
+      if (unpinned.length) throw new NativeDepsError(unpinned);
+    });
+  const excluded = bakeExcluded(opts);
+  const previews = previewScreens(
+    {
+      root: opts.root,
+      baked: Boolean(opts.bake && !excluded),
+      screens: opts.screens,
+      viewport: opts.viewport,
+      verifyAdoption: opts.verifyAdoption,
+      strictPreview: opts.strictPreview,
+    },
+    target,
+    tools,
+    inputs,
+  );
+  const { declaredScreens } = previews;
+  // bake check: the last fail-closed check is a packaged app's own native calls against its
+  // modules (as below); then no bundle, bytecode or registration.
+  const pkg = PACKAGED_TARGETS.includes(target) ? packageConfig(opts.root, support.absent) : null;
+  // A packaged app's native dependencies come from the host: each one is a shared thirdParty entry.
+  if (pkg)
+    withDepsFindings(target, () => {
+      const issues = packageDepIssues(nativeDeps.libraries, pkg.thirdParty, rangeAccepts);
+      if (issues.length) throw new NativeDepsError(issues);
+    });
+  const specs = appModuleSpecs(opts.root);
+  const ownModuleNames = new Set(ownModules.map((m: any) => m.module));
+  const runtimeModules = support.linked.filter((m) => FIRST_PARTY_MODULES.includes(m) && !ownModuleNames.has(m));
+  const activeCalls = calls.filter((u: any) => !u.probe && !support.absent.has(u.module));
+  const provided = new Set((pkg?.schema?.modules ?? []).map((m: any) => m.name));
+  const appNames = support.linked.filter((m) => !provided.has(m) && (!RUNTIME_MODULES.includes(m) || specs.has(m)));
+  // A host can supply a module directly. Keep its calls visible to the manifest and OTA
+  // fingerprint, but never generate a contract or claim to validate a signature for it.
+  const runtimeCalls = Object.fromEntries(
+    appNames
+      .filter((name) => !specs.has(name))
+      .map((name) => [
+        name,
+        [...new Set(activeCalls.filter((u) => u.module === name).map((u) => u.member ?? '*'))].sort(),
+      ]),
+  );
+  const moduleRequirements = {
+    nativeModules: appNames.filter((m) => support.required.has(m)),
+    optionalNativeModules: appNames.filter((m) => !support.required.has(m)),
+    ...(Object.keys(runtimeCalls).length ? { runtimeCalls } : {}),
+  };
+  const appCalls = {
+    required: moduleRequirements.nativeModules.filter((name) => specs.has(name)),
+    optional: moduleRequirements.optionalNativeModules.filter((name) => specs.has(name)),
+  };
+  // Collect permissions required by rendered native views (@permission) and called module specs (@permission).
+  const requiredPerms = new Set<string>();
+  for (const v of linkedViews) {
+    for (const p of (v as any).unit?.spec?.permissions ?? []) requiredPerms.add(p);
+  }
+  for (const call of activeCalls) {
+    const spec = specs.get(call.module);
+    if (!spec) continue;
+    for (const p of spec.permissions ?? []) requiredPerms.add(p);
+    if (call.member) {
+      const m = spec.members.find((x) => x.name === call.member);
+      for (const p of m?.permissions ?? []) requiredPerms.add(p);
+    } else {
+      for (const m of spec.members) for (const p of m.permissions ?? []) requiredPerms.add(p);
+    }
+  }
+  const requiredPermissions = [...requiredPerms].sort();
+  if ((target === 'ios' || target === 'android') && requiredPermissions.length) {
+    const missing = missingPermissions(requiredPermissions, opts.permissions?.declared ?? []);
+    if (missing.length) {
+      throwErrors(
+        missing.map((perm) => ({
+          id: 'permission-missing',
+          file: 'bake.config.ts',
+          line: 1,
+          column: 1,
+          subject: perm,
+          message:
+            `permission "${perm}" is required by the ${target} bundle, but bake.config.ts does not declare it. ` +
+            `Add \`permissions: { ${perm}: 'Explain why the app needs ${perm}.' }\` to bake.config.ts (or inside targets for ${target}).`,
+        })),
+        target,
+      );
+    }
+  }
+  const nativeSigs = () => (pkg ? packageNative(pkg, activeCalls, target) : appNative(specs, activeCalls, target));
+  const sources = appSources(chunks, opts.root);
+  if (opts.checkOnly) {
+    failUnpinned();
+    const native = nativeSigs();
+    calledSpecs(specs, appCalls);
+    const warnings = [...moduleCheck.warnings, ...new Set(sourceWarnings)];
+    return {
+      checked: true,
+      jsBytes: Buffer.byteLength(inputs.js),
+      cssBytes: Buffer.byteLength(css),
+      // What the bundle would require of the native shell (manifest.json requires): the OTA
+      // fingerprint (src/fingerprint.ts) hashes this surface without writing a bundle.
+      surface: {
+        ...(intl ? { intl } : {}),
+        modules: runtimeModules,
+        ...moduleRequirements,
+        ...(native ? { native } : {}),
+        views: viewRequires(views, viewList),
+        ...(requiredPermissions.length ? { permissions: requiredPermissions } : {}),
+      },
+      ...(warnings.length ? { warnings } : {}),
+      ...(lowering.dropped?.length && { webOnly: webOnlyReport(lowering.dropped) }),
+    };
+  }
+  // The fonts native registers, in <bundle>/fonts (hashed), listed in the manifest.
+  const hermes = { hermesc: opts.hermesc, hermescFlags: opts.hermescFlags };
+  const { css: appCss, fonts: fontFaces, files: fontFiles, sources: fontSources } = fonts.finish(css, outDir);
+  // bake dev: what the running app lacks, when that is less than a bundle.
+  let devState: NativeDevState | undefined;
+  if (dev) {
+    devState = {
+      target,
+      modules: new Map(dev.modules.map((m) => [m.id, m.hash])),
+      css: appCss,
+      base: sha256(
+        JSON.stringify({
+          entry: dev.entry,
+          intl,
+          modules: dev.modules.filter((m) => !devAppModule(m.id)).map((m) => [m.id, m.hash]),
+          assets: [...images.assets.values()].map((e: any) => [e.file, e.sha256]).sort(),
+          fonts: fontFiles,
+          native: nativeSigs() ?? null,
+          modulesUsed: [runtimeModules, moduleRequirements],
+          views: viewRequires(views, viewList),
+          permissions: requiredPermissions,
+        }),
+      ),
+      dir: outDir,
+    };
+    const prev = hmr!.prev;
+    if (prev && prev.target === target && prev.base === devState.base) {
+      const changed = dev.modules.filter((m) => devAppModule(m.id) && prev.modules.get(m.id) !== m.hash);
+      const removed = [...prev.modules.keys()].filter((id) => !devState!.modules.has(id));
+      const state = { ...devState, dir: prev.dir };
+      const warnings = [...moduleCheck.warnings, ...new Set(sourceWarnings)];
+      if (!changed.length && !removed.length) {
+        rmSync(outDir, { recursive: true, force: true });
+        return { kind: 'css', css: appCss, state, warnings };
+      }
+      const source = join(outDir, 'patch.js');
+      writeFileSync(source, devPatch(changed, removed, dev.entry));
+      // Without hermesc the bundle is app.js, and a patch its source: the runtime evaluates both.
+      const compiled = opts.hermesc
+        ? hermescCompile(hermes, target, source, join(outDir, 'patch.hbc'))
+        : { ms: 0, warnings: [] as string[] };
+      return {
+        kind: 'patch',
+        hbc: readFileSync(join(outDir, opts.hermesc ? 'patch.hbc' : 'patch.js')),
+        modules: changed.map((m) => m.id),
+        ...(prev.css !== appCss ? { css: appCss } : {}),
+        state,
+        hermescMs: compiled.ms,
+        warnings: [...warnings, ...compiled.warnings],
+      };
+    }
+  }
+  const intlLink = intl && (await intlSdk(opts.root, target, intl));
+  const { js: shell, qrlChunkCount, extraChunks } = prepareBootShell(inputs, previews, tools);
+  const js = intlLink ? intlBootstrap(intlLink) + shell : shell;
+  writeFileSync(join(outDir, 'app.css'), appCss);
+  const emitted = images.emit(outDir);
+  const {
+    files,
+    chunks: emittedChunks,
+    frameIdentity,
+    ...compiled
+  } = compileNative(hermes, target, outDir, js, extraChunks);
+  const res: Record<string, any> = {
+    dir: outDir,
+    ...compiled,
+    cssBytes: Buffer.byteLength(appCss),
+    hermescWarnings: compiled.warnings.length,
+    assets: Object.keys(emitted.manifest).length,
+    ...(emittedChunks.length ? { chunks: emittedChunks } : {}),
+    webFetch,
+    elementApi,
+    media,
+    viewRef,
+    webCrypto,
+    fonts: Object.keys(fontFiles),
+  };
+  // bake.config.ts css.webOnly: what this target's stylesheet leaves out, by entry.
+  if (lowering.dropped?.length) res.webOnly = webOnlyReport(lowering.dropped);
+  // What the bundle uses, for the runtime and its package to provide (compat.ts): the batch ops
+  // its writer sends, the events it listens to, the CSS properties it declares and, in a packaged
+  // app, each native.<Module>.<member> it calls (checked here against the package's modules).
+  const style = new Set([...cssProperties(css), ...inline.flatMap((s) => [...cssProperties(s.css)])]);
+  const sourceTexts = sources.map((abs) => ({ abs, text: readFileSync(abs, 'utf8') }));
+  // `host.emit` is gone: JS -> native goes through a module the screen registers.
+  throwErrors(
+    sourceTexts.flatMap(({ abs, text }) =>
+      hostEmitIssues(text).map((i: any) => ({ ...i, file: relative(opts.root, abs) })),
+    ),
+    target,
+  );
+  const native = nativeSigs();
+  const requires = bundleRequires({
+    events: [...events],
+    style: [...style],
+    // The runtime globals behind what the bundle installs (compat.ts requires.globals).
+    globals: [
+      ...(bundle.binaryFetch ? ['binary-fetch'] : []),
+      ...(webCrypto ? ['crypto'] : []),
+      ...(webSocket ? ['websocket'] : []),
+      ...(dialogs ? ['dialogs'] : []),
+      ...(visibility ? ['visibility'] : []),
+      ...(visualViewport ? ['visual-viewport'] : []),
+      ...(customProperties ? ['custom-properties'] : []),
+      ...(emittedChunks.length ? ['lazy-chunks'] : []),
+      ...(qrlChunkCount > 0 ? ['resumable-qrl'] : []),
+    ],
+    modules: runtimeModules,
+    ...moduleRequirements,
+    views: viewRequires(views, viewList),
+    ...(requiredPermissions.length ? { permissions: requiredPermissions } : {}),
+    ...(native ? { native } : {}),
+    ...(pkg
+      ? {
+          packageId: pkg.id,
+          nativeBuild: pkg.nativeBuild,
+          runtime: pkg.runtimeDeclared ? pkg.runtime : undefined,
+        }
+      : {}),
+  });
+  const plan = framePlan(previews, opts.locales ?? []);
+  const frameInput = {
+    target,
+    outDir,
+    appCss,
+    hbcFnv: compiled.hbcFnv,
+    hbcIdentity: frameIdentity,
+    bake: opts.bake,
+    excluded,
+  };
+  const {
+    metadata: { frame, ...screenMetadata },
+    report,
+    files: frameFiles,
+  } = emitFrames(frameInput, previews, plan);
+  res.frame = report;
+  const hashes = { ...files, 'app.css': sha256(appCss), ...fontFiles, ...emitted.files, ...frameFiles };
+  res.requires = requires;
+  writeFileSync(
+    join(outDir, 'manifest.json'),
+    JSON.stringify(
+      {
+        target,
+        renderer: NATIVE_RENDERER,
+        // Host command protocol the native core must understand (OTA gates on it). 3 = template
+        // programs (mount-template*) in the BakeBuffer batch stream, 1 = per-host commands only.
+        hostProtocol: COMPAT.hostProtocol,
+        // The renderer batch stream app.hbc writes (native/rust/schema/batch.oschema), in every
+        // batch header; `requires.batch` says which ops (by name and shape) it may contain.
+        batchDigest: BATCH_DIGEST,
+        // Hermes bytecode version of app.hbc: the native runtime refuses other versions.
+        hermesBytecode: compiled.hermesBytecode,
+        ...(react ? { react: version } : { octane: version }),
+        files: Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+        ...(resumable ? { resumable: true } : {}),
+        ...(resumableIdleMs !== null ? { resumableIdleMs } : {}),
+        ...(qrlChunkCount > 0 ? { resumableQrl: qrlChunkCount } : {}),
+        ...(emittedChunks.length ? { chunks: emittedChunks.map((c) => c.id).sort() } : {}),
+        assets: emitted.manifest,
+        // The @font-face faces hosts register (app-scoped) before the first frame, in source
+        // order: descriptors, sources (url: a file in this directory) and `css`, the canonical rule
+        // body every host parses (bake_css::parse_font_face). See native/rust/schema/README.md.
+        fonts: fontFaces,
+        // The first configured locale is the default.
+        ...(opts.locales?.length ? { locales: opts.locales } : {}),
+        ...(intl ? { intl } : {}),
+        // Declared default launch screen (createRouter / registerScreen / bake.config.ts).
+        ...(declaredScreens ? { defaultScreen: declaredScreens.defaultScreen } : {}),
+        frame,
+        requires,
+        ...screenMetadata,
+      },
+      null,
+      2,
+    ),
+  );
+  if (moduleCheck.warnings.length) res.warnings = [...(res.warnings ?? []), ...moduleCheck.warnings];
+  if (sourceWarnings.length) res.warnings = [...(res.warnings ?? []), ...new Set(sourceWarnings)];
+  if (opts.verifyAdoption) verifyFrames(frameInput, plan);
+  res.registration = linkModules(
+    opts.root,
+    target,
+    requires.modules!,
+    linkedViews,
+    opts.androidMinSdk,
+    ownModules,
+    appCalls,
+    unpinned.length ? undefined : opts.pendingRegistration,
+    opts.iosMinimumOSVersion,
+    opts.permissions,
+    intlLink,
+  );
+  failUnpinned();
+  // The third-party notices of what the bundle contains (the packages of its modules, the fonts
+  // it carries, bake.config.ts notices), next to app.hbc: the host ships them with the bundle.
+  const notices = writeBundleNotices(
+    opts,
+    outDir,
+    `${target} bundle`,
+    opts.hermesc ? 'app.hbc' : 'app.js',
+    [...chunks.flatMap((c: any) => c.moduleIds ?? []), ...fontSources],
+    [
+      ...nativeDepComponents(nativeDeps.libraries, `the ${target} host (app native modules)`),
+      ...(intlLink
+        ? [
+            {
+              name: 'FormatJS Hermes Intl',
+              version: intlLink.version,
+              license: 'MIT',
+              url: 'https://github.com/formatjs/formatjs',
+              where: [`the ${target} host`],
+              texts: [{ title: 'license', text: readFileSync(join(intlLink.sdk, 'LICENSE.md'), 'utf8') }],
+            },
+          ]
+        : []),
+    ],
+  );
+  if (notices.warnings.length) res.warnings = [...(res.warnings ?? []), ...notices.warnings];
+  // What a host ships (--json: tools copy these; the bundle directory is the OTA unit).
+  res.artifacts = Object.fromEntries(
+    [
+      'app.hbc',
+      ...(emittedChunks.length ? ['chunks'] : []),
+      ...plan.frameFiles,
+      ...(declaredScreens ? ['frames'] : []),
+      'app.css',
+      'manifest.json',
+      'assets',
+      ...Object.keys(fontFiles),
+      NOTICES,
+      NOTICES_JSON,
+    ]
+      .filter((f) => existsSync(join(outDir, f)))
+      .map((f) => [f, resolve(outDir, f)]),
+  );
+  // Android: the APK asset directory the host's BakeNativeBundle.Asset(path) reads (examples/android).
+  if (target === 'android') res.assetPath = 'bakenative/app';
+  opts.writeNativeApp?.(join(outDir, 'native-app'), target);
+  if (devState) Object.assign(res, { kind: 'full', state: devState });
+  return res;
+}

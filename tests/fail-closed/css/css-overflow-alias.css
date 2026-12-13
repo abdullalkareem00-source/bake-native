@@ -1,0 +1,2 @@
+/* expect: css-overflow-alias */
+.a { overflow: overlay; }

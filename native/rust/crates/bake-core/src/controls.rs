@@ -1,0 +1,308 @@
+//! Native controls, inputs, and form state models for BakeNative.
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ControlKind {
+    #[default]
+    None = 0,
+    Toggle = 1,
+    Checkbox = 2,
+    Slider = 3,
+    Select = 4,
+    Progress = 5,
+    Spinner = 6,
+    Meter = 7,
+    Date = 8,
+    Time = 9,
+    DateTime = 10,
+    Color = 11,
+    Radio = 12,
+    TextInput = 13,
+    TextArea = 14,
+}
+
+impl ControlKind {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Toggle,
+            2 => Self::Checkbox,
+            3 => Self::Slider,
+            4 => Self::Select,
+            5 => Self::Progress,
+            6 => Self::Spinner,
+            7 => Self::Meter,
+            8 => Self::Date,
+            9 => Self::Time,
+            10 => Self::DateTime,
+            11 => Self::Color,
+            12 => Self::Radio,
+            13 => Self::TextInput,
+            14 => Self::TextArea,
+            _ => Self::None,
+        }
+    }
+
+    pub fn from_input_type(ty: &str) -> Self {
+        match ty {
+            "checkbox" => Self::Checkbox,
+            "switch" | "toggle" => Self::Toggle,
+            "range" => Self::Slider,
+            "radio" => Self::Radio,
+            "date" => Self::Date,
+            "time" => Self::Time,
+            "datetime-local" => Self::DateTime,
+            "color" => Self::Color,
+            _ => Self::TextInput,
+        }
+    }
+
+    /// Fallback intrinsic size (logical px) when the host has not yet reported control metrics.
+    pub fn default_intrinsic_size(self, font_size: f32) -> Option<(f32, f32)> {
+        match self {
+            Self::Toggle => Some((51.0, 31.0)),
+            Self::Checkbox | Self::Radio => Some((13.0, 13.0)),
+            Self::Slider => Some((129.0, 16.0)),
+            Self::Select => Some((140.0, 34.0)),
+            Self::Progress => Some((10.0 * font_size, font_size)),
+            Self::Meter => Some((5.0 * font_size, font_size)),
+            Self::Spinner => Some((24.0, 24.0)),
+            Self::Date | Self::Time | Self::DateTime => Some((140.0, 34.0)),
+            // The 50x27 color well includes a 1px border and 1px 2px padding.
+            Self::Color => Some((44.0, 23.0)),
+            Self::TextInput => Some((180.0, 36.0)),
+            Self::TextArea => Some((220.0, 88.0)),
+            Self::None => None,
+        }
+    }
+}
+
+/// HTML reads a leading non-negative integer. A textarea with no positive row count has two rows.
+pub(crate) fn textarea_rows(value: Option<&str>) -> u32 {
+    let value = value.unwrap_or_default().trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+    digits[..end].parse().ok().filter(|n| *n > 0).unwrap_or(2)
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ControlState {
+    pub kind: ControlKind,
+    pub value: String,
+    pub placeholder: String,
+    pub checked: bool,
+    pub disabled: bool,
+    pub read_only: bool,
+    pub secure: bool,
+    pub multiline: bool,
+    pub max_length: Option<u32>,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub numeric_value: f64,
+    pub keyboard_type: String,
+    pub return_key_type: String,
+    pub auto_complete: String,
+    pub selection_start: u32,
+    pub selection_end: u32,
+    /// Host-measured intrinsic size for this control, overriding defaults.
+    pub measured_size: Option<(f32, f32)>,
+}
+
+impl ControlState {
+    pub fn intrinsic_size(&self, font_size: f32) -> Option<(f32, f32)> {
+        self.measured_size.or_else(|| self.kind.default_intrinsic_size(font_size))
+    }
+}
+
+/// The options a `<select>` shows, from the JSON payload the JS driver hands it:
+/// `{"options":[{"value":…,"label":…},…],"value":…}`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SelectOptions {
+    /// `(value, label)` per option, in document order.
+    pub options: Vec<(String, String)>,
+    /// The select's value, when the payload names one.
+    pub value: Option<String>,
+}
+
+impl SelectOptions {
+    /// Read a select payload; `None` when it is not one.
+    pub fn parse(payload: &str) -> Option<Self> {
+        let mut p = Json {
+            s: payload.as_bytes(),
+            i: 0,
+        };
+        let mut out = SelectOptions::default();
+        let mut seen_options = false;
+        p.object(|p, key| {
+            match key.as_str() {
+                "options" => {
+                    seen_options = true;
+                    p.array(|p| {
+                        let (mut value, mut label) = (None, None);
+                        p.object(|p, k| {
+                            match k.as_str() {
+                                "value" => value = Some(p.scalar()?),
+                                "label" => label = Some(p.scalar()?),
+                                _ => p.skip()?,
+                            }
+                            Some(())
+                        })?;
+                        let label = label.unwrap_or_default();
+                        out.options
+                            .push((value.unwrap_or_else(|| label.clone()), label));
+                        Some(())
+                    })?;
+                }
+                "value" => out.value = Some(p.scalar()?),
+                _ => p.skip()?,
+            }
+            Some(())
+        })?;
+        p.ws();
+        (seen_options && p.i == p.s.len()).then_some(out)
+    }
+
+    /// The label a closed select shows: its selected option's, the first option's when no option
+    /// has its value (a select always has one selected).
+    pub fn selected_label(&self, value: &str) -> &str {
+        let value = if value.is_empty() {
+            self.value.as_deref().unwrap_or("")
+        } else {
+            value
+        };
+        self.options
+            .iter()
+            .find(|(v, _)| v == value)
+            .or_else(|| self.options.first())
+            .map_or("", |(_, l)| l.as_str())
+    }
+}
+
+/// Just enough JSON for a select payload: strings, numbers, literals, objects and arrays.
+struct Json<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl Json<'_> {
+    fn ws(&mut self) {
+        while self.s.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, c: u8) -> Option<()> {
+        self.ws();
+        (self.s.get(self.i) == Some(&c)).then(|| self.i += 1)
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.ws();
+        self.s.get(self.i).copied()
+    }
+
+    fn object(&mut self, mut member: impl FnMut(&mut Self, String) -> Option<()>) -> Option<()> {
+        self.eat(b'{')?;
+        if self.eat(b'}').is_some() {
+            return Some(());
+        }
+        loop {
+            let key = self.string()?;
+            self.eat(b':')?;
+            member(self, key)?;
+            if self.eat(b'}').is_some() {
+                return Some(());
+            }
+            self.eat(b',')?;
+        }
+    }
+
+    fn array(&mut self, mut item: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
+        self.eat(b'[')?;
+        if self.eat(b']').is_some() {
+            return Some(());
+        }
+        loop {
+            item(self)?;
+            if self.eat(b']').is_some() {
+                return Some(());
+            }
+            self.eat(b',')?;
+        }
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.eat(b'"')?;
+        let mut out = Vec::new();
+        loop {
+            let c = *self.s.get(self.i)?;
+            self.i += 1;
+            match c {
+                b'"' => return String::from_utf8(out).ok(),
+                b'\\' => {
+                    let e = *self.s.get(self.i)?;
+                    self.i += 1;
+                    let ch = match e {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => {
+                            let mut cp = self.hex4()?;
+                            if (0xD800..0xDC00).contains(&cp) {
+                                if self.s.get(self.i..self.i + 2)? != b"\\u" {
+                                    return None;
+                                }
+                                self.i += 2;
+                                let lo = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return None;
+                                }
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            }
+                            char::from_u32(cp)?
+                        }
+                        _ => return None,
+                    };
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+                _ => out.push(c),
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let h = std::str::from_utf8(self.s.get(self.i..self.i + 4)?).ok()?;
+        self.i += 4;
+        u32::from_str_radix(h, 16).ok()
+    }
+
+    /// A string, or a number or literal as its source text.
+    fn scalar(&mut self) -> Option<String> {
+        if self.peek()? == b'"' {
+            return self.string();
+        }
+        let start = self.i;
+        while self
+            .s
+            .get(self.i)
+            .is_some_and(|c| !matches!(c, b',' | b'}' | b']') && !c.is_ascii_whitespace())
+        {
+            self.i += 1;
+        }
+        (self.i > start).then(|| String::from_utf8_lossy(&self.s[start..self.i]).into_owned())
+    }
+
+    fn skip(&mut self) -> Option<()> {
+        match self.peek()? {
+            b'{' => self.object(|p, _| p.skip()),
+            b'[' => self.array(|p| p.skip()),
+            _ => self.scalar().map(|_| ()),
+        }
+    }
+}

@@ -1,0 +1,105 @@
+---
+title: Troubleshooting
+description: Fix missing build tools, startup problems, unexpected styles and unresponsive screens.
+---
+
+```npm
+npx bake check --json
+```
+
+Run this from your app directory. Fix the first diagnostic, then run the check again.
+If the check passes, choose the symptom below.
+
+## The build fails
+
+### The compiler cannot find hermesc [#hermesc-not-found]
+
+Reinstall dependencies with optional packages enabled on the machine doing the build.
+The platform toolchain supplies the Hermes compiler. A lockfile created on another platform can omit it.
+
+```npm
+npm install
+```
+
+If you built Hermes yourself, set `BAKE_HERMESC` to the compiler path or pass `--hermesc` to `bake build`.
+
+### The entry file must export a component [#root-component-export]
+
+Check the filename and export in the app's `src` directory.
+
+<FrameworkTabs label="Root component">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+export default function App() {
+  return <p>Hello</p>;
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+export function App() @{
+  <p>Hello</p>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+## The first screen changes or appears late
+
+### JavaScript recreates views [#adoption-creates-new-views]
+
+If `viewsCreatedOnAdopt` is above zero, compare the initial view structure with the first JavaScript render.
+Use a stable placeholder for values that depend on the clock, user settings, screen size or network.
+Read them in an effect and [check startup again](/docs/guides/hydration).
+
+### The host skips frame.baked [#framebaked-is-skipped]
+
+If `bakedLoaded` is false, check that the app includes the whole target directory from one build.
+Look up any [snapshot error code](/docs/reference/baked#fail-closed-validation-bakederror) the host reports.
+
+| Code | What to try |
+| --- | --- |
+| 1–2 | Rebuild and copy the complete snapshot. |
+| 3–5 | Match the build tools to the native runtime version. |
+| 6 | Replace `app.hbc` and `frame.baked` together. |
+| 7–8 or 13 | Verify the download against the manifest before [activating the update](/docs/guides/updates). |
+
+## The screen looks wrong
+
+### Native differs from the browser [#native-looks-different-from-web]
+
+- Check [platform branches](/docs/guides/web-apis#platform-branches) and CSS inside `@supports not (-bake-native: true)`.
+- Confirm your [custom fonts](/docs/guides/styling-and-controls#fonts) are bundled.
+- For missing Android images, try an [HTTPS URL](/docs/guides/media#network-images-on-android).
+- Compare the control's bounds and computed style with the [debug inspector](/docs/guides/dev-tool#bake-inspect).
+
+### A React prop or style has no effect [#react-view-ignores-a-style-or-prop]
+
+Reproduce the issue in a development build. It validates computed values such as widths and event handlers during rendering.
+For a diagnostic build, set `BAKE_DEV_CHECKS=1` before building.
+
+### The bundle was built without View refs [#view-ref-transform-and-opacity-refused]
+
+Call the method directly, for example `ref.current?.setOpacity(0.5)`, then rebuild.
+BakeNative leaves out the writer when it finds no direct `.setTransform(` or `.setOpacity(` call.
+
+## Scrolling or animations stutter on a phone
+
+Open the [built-in performance monitor](/docs/guides/dev-tool#perf-monitor) in a Debug starter and repeat the gesture.
+Check whether **UI FPS** drops when the animation stalls. Compare the same gesture on a second run.
+
+## The app stops responding [#runtime-javascript-errors-or-hangs]
+
+```npm
+npx bake inspect errors
+npx bake inspect perf --history
+```
+
+Use a [debug host with the inspector enabled](/docs/guides/dev-tool#bake-inspect).
+Look for a JavaScript error or a slow frame around the last interaction.
+
+On iOS, use `BakeNativeRootView.onJsLog`. On Android, check Logcat in Android Studio.

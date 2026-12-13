@@ -1,0 +1,181 @@
+---
+title: CSS, form controls and refs
+description: Style one form with shared CSS and adapt it to phone safe areas, desktop windows and browsers.
+---
+
+<Availability scope="renderer" />
+
+## Style a settings form
+
+Replace the app and stylesheet in the [blank starter](/docs/quick-start). Both versions use the same CSS.
+
+<FrameworkTabs label="Settings form">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+export default function App() {
+  return (
+    <main className="settings">
+      <h2>Notifications</h2>
+      <label><input type="checkbox" /> Weekly digest</label>
+      <button type="button">Save preferences</button>
+    </main>
+  );
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+export function App() @{
+  <main class="settings">
+    <h2>Notifications</h2>
+    <label><input type="checkbox" /> Weekly digest</label>
+    <button type="button">Save preferences</button>
+  </main>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+```css title="src/styles.css"
+body { margin: 0; font-family: system-ui, sans-serif; }
+.settings { display: flex; flex-direction: column; gap: 16px; padding: 24px; }
+.settings h2 { margin: 0; font-size: 1.5rem; }
+.settings input { accent-color: #0f766e; }
+.settings button { padding: 12px; border: 0; border-radius: 8px;
+  background: #0f766e; color: white; font-size: 1rem; }
+```
+
+[Run the form](/docs/quick-start#run-the-counter) on native and web. Tap or click **Weekly digest** to toggle the same checkbox.
+The **Save preferences** button only illustrates the style.
+
+![Settings form in Chromium with Weekly digest checked and a teal Save preferences button](/images/styling-web.jpg)
+
+## Adapt to dark mode and text size
+
+Use `light-dark()` with a color scheme or write separate rules with `prefers-color-scheme`.
+Use `rem` or `em` to follow system text size on iOS, Android and Windows. Pixel sizes stay fixed.
+
+```css title="src/styles.css"
+:root { color-scheme: light dark; }
+body { font-size: 1rem; color: light-dark(#111, #f4f4f6); }
+.card { transition: transform 180ms ease, opacity 180ms ease; }
+@supports not (-bake-native: true) { .card:hover { cursor: pointer; } }
+```
+
+| Animation category | Properties | Behavior |
+|---|---|---|
+| **Compositor** | `opacity`, `transform`, `background-color` | Host compositor; interrupted/reversed transitions match Chromium |
+| **Repaint-only** | `color`, border colors, `outline-color`, `box-shadow`, `filter` | Per-frame repaint without layout |
+| **Also supported** | `height`, `translate`, `rotate`, `scale` | Animated natively; `display` / `fill` / `stroke` are no-ops |
+| **Build error** | `width`, margins, padding, insets | Fails (`css-transition-property` / `css-keyframes-property`) — animate `transform` |
+
+- `onAnimationStart`, `onAnimationEnd`, and `onTransitionEnd` fire on the target (non-bubbling) for exit animations.
+- Use `vertical-align`, padding and borders on inline boxes. Mixing inline and block siblings can trigger `css-inline-formatting`.
+- Android requires [`minSdk: 31` or higher](/docs/reference/config#android) for `filter: blur()` and `filter: drop-shadow()`. Use `box-shadow` for a simple shadow on older devices.
+- Windows rejects `direction: rtl` with `css-direction`.
+- Other pseudo-elements (`::marker`, `::placeholder`, `::selection`) fail (`css-pseudo-element`); `::before`/`::after` inside native buttons fail (`css-pseudo-native-control`).
+
+## Keep content clear of screen edges [#safe-area]
+
+Use `env(safe-area-inset-*)` for padding around cutouts and home indicators. Both renderers also provide `SafeAreaView` with an `edges` prop.
+
+```css title="src/styles.css"
+:root { --safe-top: env(safe-area-inset-top); }
+.header { padding-top: env(safe-area-inset-top); }
+.composer { padding-bottom: max(env(safe-area-inset-bottom), 12px); }
+```
+
+### Custom fonts [#fonts]
+
+Put the font in `src/fonts/` and declare it in the app stylesheet. You can also [enable bundled Geist](/docs/reference/config#fonts).
+
+```css title="src/styles.css"
+@font-face {
+  font-family: "Brand";
+  src: url(./fonts/Brand.ttf) format("truetype");
+  font-weight: 100 900;
+}
+```
+
+Use TTF or OTF for all targets. Android rejects WOFF2 and `local()`.
+
+Import the stylesheet from JavaScript. A nested CSS `@import` or inline `<style>` can cause `css-font-face-import`.
+
+## Choose a native control [#controls]
+
+Use `className="native"` in React or `class="native"` in Octane. On an input, this requests the platform appearance. On a button, it skips the default control stylesheet.
+
+Setting `background`, `border`, `border-radius`, `appearance: none`, or non-text children switches back to CSS-drawn rendering.
+
+| Element | iOS (UIKit) | Android (Views) | Desktop (GPUI) |
+|---|---|---|---|
+| `<input type="checkbox" switch>` / `checkbox` | `UISwitch` / checkbox | `BakeControlView` (`Switch`) / `CheckBox` | GPUI toggle / checkbox |
+| `<input type="range">` / `<select>` | `UISlider` / menu picker | `SeekBar` / `Spinner` | GPUI slider / select |
+| `<progress>` / `<meter>` | `UIProgressView` / indicator | `ProgressBar` | GPUI progress / meter |
+| `<textarea>` | `UITextView` | `BakeTextArea` | GPUI multiline input |
+| `<dialog open>` / `<details>` | `BakeModalView` / disclosure | `BakeModalView` / disclosure | Top-layer modal / disclosure |
+
+### Back button and close requests [#back-and-close-requests]
+
+Route Android Back, desktop Escape/Cmd+`.`, and iOS hardware/VoiceOver Escape through `CloseWatcher`:
+
+```tsx
+useEffect(() => {
+  if (!open) return;
+  const watcher = new CloseWatcher();
+  watcher.onclose = () => setOpen(false);
+  return () => watcher.destroy();
+}, [open]);
+```
+
+- Native `<dialog>` handles back/swipe directly; ARIA modals (`role="dialog" aria-modal="true"`) receive Android Back as Escape `keydown`.
+- Unlike Chromium, `cancel` is always cancelable and unactivated watchers consume one close request each.
+
+## Draw SVG and measure elements [#element-apis]
+
+Inline `<svg>` supports paths, shapes, gradients, clipping, masks, text and `currentColor`.
+Avoid filters, patterns, markers and embedded `<image>` elements.
+
+Attach a ref to a mounted element and measure it inside `useLayoutEffect`.
+Import `useRef` and `useLayoutEffect` from your framework. Add `ref={anchor}` to the button.
+
+Read inherited custom properties from a mounted element. Native targets reject `getComputedStyle` on `document.documentElement` and `document.body`.
+
+```tsx
+const anchor = useRef<HTMLButtonElement>(null);
+useLayoutEffect(() => {
+  const button = anchor.current;
+  if (!button) return;
+  console.log(button.getBoundingClientRect().bottom);
+  console.log(getComputedStyle(button).getPropertyValue('--safe-top'));
+}, []);
+```
+
+| Ref API | Behavior |
+|---|---|
+| `getBoundingClientRect()`, `getClientRects()`, `offset*`, `client*` | Viewport/offset/padding boxes through 2D transforms; flushes pending mutations |
+| `scrollLeft` / `Top` / `Width` / `Height` | Last host-reported scroll offset (read-only on native; writes fail unless guarded) |
+| `focus()`, `blur()`, `document.activeElement`, `contains()`, `inert`, `autoFocus` | Synced with host keyboard and a11y focus; modals auto-trap and restore focus |
+| `addEventListener`, `getComputedStyle(el)` | Pointer/key/focus/animation events; returns computed values (not mid-flight animation) |
+
+<Accordions type="single">
+<Accordion title="What changes on a phone?">
+
+- Use `env()` in declarations. Native builds reject it in media queries and reject `keyboard-inset-*`.
+- Software keyboards can shrink the visible area while `vh` and fixed elements stay in place.
+- If a measurement reports `E_NO_LAYOUT`, wait until the view has mounted. For inline text reporting `E_UNSUPPORTED`, try `display: inline-block`.
+
+</Accordion>
+</Accordions>
+
+## Next steps
+
+<Cards>
+  <Card title="Support list" href="/docs/reference/support" description="Every supported CSS property, HTML element, attribute, and global" />
+  <Card title="Web APIs & platform checks" href="/docs/guides/web-apis" description="Use platform checks, fetch and system dialogs" />
+  <Card title="Universal UI" href="/docs/guides/ui" description="Cross-platform native controls, Header, and TabBar" />
+</Cards>

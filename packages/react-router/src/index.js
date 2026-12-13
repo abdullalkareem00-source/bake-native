@@ -1,0 +1,64 @@
+import {
+  Suspense,
+  createContext,
+  createElement,
+  lazy,
+  memo,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { ScreenStack } from '@bake-native/react/screens';
+import { resolveRouteComponent } from '@bake-native/core/host';
+
+export { createRouter, group, route, setScreenGroup } from '@bake-native/router-core';
+
+const RouterContext = createContext(null);
+const VisitContext = createContext(null);
+
+export function useRouter() {
+  const router = useContext(RouterContext);
+  if (router === null) throw new Error('useRouter must be called inside a RouterProvider.');
+  return router;
+}
+
+export function useRouterState(selector) {
+  const router = useRouter();
+  const read = useMemo(() => router.select(selector), [router, selector]);
+  return useSyncExternalStore(router.subscribe, read, read);
+}
+
+export function useIsFocused() {
+  const key = useContext(VisitContext);
+  return useRouterState((state) => state.current.key === key);
+}
+
+const Page = memo(function Page({ screen: { entry, route } }) {
+  // Native route chunks resolve synchronously. On web keep a single lazy component
+  // across visits so navigation cannot restart an import or remount the screen.
+  if (!entry.lazyComponent) {
+    const Component = resolveRouteComponent(entry);
+    if (typeof Component?.then !== 'function') return Component && createElement(Component, { route });
+    entry.lazyComponent = lazy(async () => {
+      const mod = await Component;
+      return { default: typeof mod === 'function' ? mod : mod[entry.__bnExport] ?? mod.default ?? mod.App };
+    });
+  }
+  return createElement(Suspense, { fallback: null }, createElement(entry.lazyComponent, { route }));
+});
+
+function renderScreen(screen) {
+  return createElement(VisitContext.Provider, { value: screen.key }, createElement(Page, { screen }));
+}
+
+export function RouterProvider({ router }) {
+  const [screens, setScreens] = useState(router.read);
+  useLayoutEffect(() => router.connect(setScreens), [router]);
+  return createElement(
+    RouterContext.Provider,
+    { value: router },
+    createElement(ScreenStack, { screens, renderScreen, onDismiss: router.dismiss }),
+  );
+}

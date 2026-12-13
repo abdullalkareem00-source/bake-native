@@ -1,0 +1,2 @@
+/* expect: css-font-face-format */
+@font-face { font-family: Brand; src: url(brand.woff) format("woff"); }

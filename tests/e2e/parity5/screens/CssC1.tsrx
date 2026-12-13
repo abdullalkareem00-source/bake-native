@@ -1,0 +1,54 @@
+// parity5 (css-c1): the core side of CSS c1. A truncated title (`text-overflow:
+// ellipsis`), a two-line `-webkit-line-clamp`, `word-break` / `overflow-wrap` (Korean keep-all is in the bake-text corpus: the parity face has no Hangul),
+// `aspect-ratio` tiles, `::before` / `::after` (strings, attr(), empty boxes) and a
+// `pointer-events: none` overlay. Built only into the css-c1 variant
+// (tests/e2e/parity5/variants.ts), which shows it first.
+
+export function CssC1() @{
+  <main class="demo c1-demo">
+    <h2 class="demo-title">CSS c1</h2>
+    <div class="c1-title">A product name that is far too long for its card</div>
+    <p class="c1-clamp">Two lines of a description that keeps going well past the second line, so the clamp cuts it and ends it with an ellipsis.</p>
+    <div class="c1-words">
+      <p class="c1-all">supercalifragilisticexpialidocious octapusjs.dev/docs/guides</p>
+      <p class="c1-any">averyveryverylongwordwithoutanyspaces in a box</p>
+      <p class="c1-keep">keep-all keeps these words whole, as normal does for Latin</p>
+    </div>
+    <div class="c1-tiles">
+      <div class="c1-tile wide"></div>
+      <div class="c1-tile square"></div>
+      <div class="c1-tile tall"></div>
+    </div>
+    <ul class="c1-list">
+      <li class="c1-item" data-n="1">First</li>
+      <li class="c1-item done" data-n="2">Second</li>
+    </ul>
+    <div class="c1-stage">
+      <div class="c1-under">Under</div>
+      <div class="c1-over"></div>
+    </div>
+    <style>
+      .c1-demo { gap: 10px; }
+      .c1-title { width: 200px; font-size: 15px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background-color: #eef2ff; }
+      .c1-clamp { width: 220px; margin: 0; font-size: 13px; line-height: 18px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; background-color: #f5f5f7; }
+      .c1-words { display: flex; flex-direction: column; gap: 4px; }
+      .c1-words p { margin: 0; width: 120px; font-size: 13px; line-height: 18px; background-color: #fff7e0; }
+      .c1-all { word-break: break-all; }
+      .c1-any { overflow-wrap: anywhere; }
+      .c1-keep { word-break: keep-all; }
+      .c1-tiles { display: flex; gap: 6px; align-items: flex-start; width: 300px; }
+      .c1-tile { background-color: #c7d2fe; }
+      .wide { width: 120px; aspect-ratio: 16 / 9; }
+      .square { flex: 1; aspect-ratio: 1; }
+      .tall { height: 60px; aspect-ratio: 1 / 2; }
+      .c1-list { list-style: none; margin: 0; padding: 0; width: 240px; }
+      .c1-item { font-size: 14px; line-height: 20px; }
+      .c1-item::before { content: attr(data-n) ". "; color: #6366f1; }
+      .c1-item.done::after { content: " (done)"; color: #16a34a; }
+      .c1-list::after { content: ""; display: block; height: 6px; background-color: #6366f1; }
+      .c1-stage { position: relative; width: 200px; height: 40px; }
+      .c1-under { height: 40px; background-color: #fde68a; font-size: 13px; }
+      .c1-over { position: absolute; top: 0; left: 0; width: 200px; height: 40px; pointer-events: none; }
+    </style>
+  </main>
+}

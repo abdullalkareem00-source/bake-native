@@ -1,0 +1,340 @@
+// Recording JS implementation of the `__bn.*` direct primitive surface.
+// Used for build-time `.baked` generation (same reconciler/adapter!) and fast Node tests.
+
+import { STYLE_KEY_NAMES, TAG_ID, TAG_NAMES, UNIT_UNSET } from './style-keys.js';
+
+export function createMockHost(options = {}) {
+  let nextKey = 1;
+  let nextCustomType = 100;
+  const customTypes = new Map([
+    ['Chart', 1],
+    ['Video', 2],
+    ['Svg', 3],
+    ['Control', 4],
+    ['SwiftUi', 5],
+    ['Canvas', 6],
+  ]);
+
+  const stats = {
+    nodesCreated: 0,
+    commits: 0,
+    styleCalls: 0,
+    textCalls: 0,
+    transformCalls: 0,
+    opacityCalls: 0,
+    clearCalls: 0,
+    showModalCalls: 0,
+    hideOverlayCalls: 0,
+    stylesheets: [],
+  };
+  // key -> index in stats.stylesheets, for the sheets registered with a key.
+  const sheetKeys = new Map();
+
+  function makeNode(kind, customTypeId = 0) {
+    return {
+      _key: nextKey++,
+      kind,
+      customTypeId,
+      parent: null,
+      children: [],
+      styles: new Map(),
+      attrs: new Map(),
+      className: '',
+      text: '',
+      imageSrc: '',
+      floats: null,
+      customPayload: '',
+      handlers: 0,
+      transform: null,
+      directOpacity: null,
+      focused: false,
+      popoverOpen: false,
+      modalOpen: false,
+      scrollX: 0,
+      scrollY: 0,
+      removed: false,
+    };
+  }
+
+  const rootNode = makeNode(TAG_ID.View);
+  let hydrationTree = options.initialTree || null;
+  let hydrationTaken = false;
+  const evaluatedChunks = new Set();
+
+  const bn = {
+    _root: rootNode,
+    _stats: stats,
+    platform: options.platform,
+
+    evalChunk(chunkId) {
+      if (typeof chunkId !== 'string' || !chunkId || chunkId.startsWith('/') || chunkId.includes('..') || chunkId.includes('\\')) {
+        throw new Error(`__bn.evalChunk: invalid chunkId '${chunkId}'`);
+      }
+      if (evaluatedChunks.has(chunkId)) return true;
+      if (typeof options.evalChunk !== 'function') {
+        throw new Error(`__bn.evalChunk: host does not support lazy chunk loading`);
+      }
+      evaluatedChunks.add(chunkId);
+      try {
+        options.evalChunk(chunkId);
+      } catch (err) {
+        evaluatedChunks.delete(chunkId);
+        throw err;
+      }
+      return true;
+    },
+
+    setHydrationTree(rootWithChildren) {
+      hydrationTree = rootWithChildren;
+      hydrationTaken = false;
+    },
+
+    root() {
+      return rootNode;
+    },
+
+    create(kind) {
+      stats.nodesCreated++;
+      return makeNode(kind, 0);
+    },
+
+    createCustom(typeId) {
+      stats.nodesCreated++;
+      return makeNode(TAG_ID.Custom, typeId);
+    },
+
+    registerCustomView(name) {
+      if (customTypes.has(name)) return customTypes.get(name);
+      const id = nextCustomType++;
+      customTypes.set(name, id);
+      return id;
+    },
+
+    hasBakedTree() {
+      return !hydrationTaken && Boolean(hydrationTree && hydrationTree.children && hydrationTree.children.length > 0);
+    },
+
+    bakedNodeIndex(key) {
+      if (hydrationTaken || !hydrationTree) return -1;
+      const list = [];
+      (function walk(n) {
+        for (const c of n.children || []) {
+          list.push(c);
+          walk(c);
+        }
+      })(hydrationTree);
+      return list.findIndex((n) => n._key === key);
+    },
+
+    bakedNode(index) {
+      if (hydrationTaken || !hydrationTree || index < 0) return null;
+      const list = [];
+      (function walk(n) {
+        for (const c of n.children || []) {
+          list.push(c);
+          walk(c);
+        }
+      })(hydrationTree);
+      return list[index] || null;
+    },
+
+    takeHydrationTree() {
+      if (hydrationTaken) return null;
+      hydrationTaken = true;
+      if (!hydrationTree || !hydrationTree.children || hydrationTree.children.length === 0) {
+        return null;
+      }
+      function wrap(node) {
+        return {
+          h: node,
+          kind: node.kind,
+          customType: node.customTypeId || 0,
+          children: node.children.map(wrap),
+        };
+      }
+      return {
+        root: hydrationTree,
+        children: hydrationTree.children.map(wrap),
+      };
+    },
+
+    style(h, key, value, unit) {
+      if (!h || h.removed) return;
+      stats.styleCalls++;
+      if (unit === UNIT_UNSET) {
+        h.styles.delete(key);
+      } else {
+        h.styles.set(key, { value, unit });
+      }
+    },
+
+    transform(h, a, b, c, d, tx, ty) {
+      if (!h || h.removed) return;
+      stats.transformCalls++;
+      h.transform = [a, b, c, d, tx, ty];
+    },
+
+    opacity(h, value) {
+      if (!h || h.removed) return;
+      stats.opacityCalls++;
+      h.directOpacity = value;
+    },
+
+    text(h, str) {
+      if (!h || h.removed) return;
+      stats.textCalls++;
+      h.text = String(str ?? '');
+    },
+
+    image(h, src) {
+      if (!h || h.removed) return;
+      h.imageSrc = String(src ?? '');
+    },
+
+    chart(h, pts) {
+      if (!h || h.removed) return;
+      h.floats = pts instanceof Float32Array ? pts : new Float32Array(pts || []);
+    },
+
+    customFloats(h, pts) {
+      bn.chart(h, pts);
+    },
+
+    customPayload(h, str) {
+      if (!h || h.removed) return;
+      h.customPayload = String(str ?? '');
+    },
+
+    className(h, str) {
+      if (!h || h.removed) return;
+      h.className = String(str ?? '');
+    },
+
+    attr(h, name, value) {
+      if (!h || h.removed) return;
+      if (value === null || value === undefined) {
+        h.attrs.delete(name);
+      } else {
+        h.attrs.set(name, String(value));
+      }
+    },
+
+    // A keyed sheet replaces the one registered under the same key (empty CSS drops it).
+    stylesheet(css, key) {
+      const text = String(css ?? '');
+      const at = key === undefined ? undefined : sheetKeys.get(key);
+      if (at !== undefined) stats.stylesheets[at] = text;
+      else if (text) {
+        if (key !== undefined) sheetKeys.set(key, stats.stylesheets.length);
+        stats.stylesheets.push(text);
+      }
+      return true;
+    },
+
+    handlers(h, mask) {
+      if (!h || h.removed) return;
+      h.handlers = mask >>> 0;
+    },
+
+    insert(parent, child, before) {
+      if (!parent || !child || parent.removed || child.removed) return;
+      if (child.parent) {
+        const oldIdx = child.parent.children.indexOf(child);
+        if (oldIdx >= 0) child.parent.children.splice(oldIdx, 1);
+      }
+      child.parent = parent;
+      if (before) {
+        const idx = parent.children.indexOf(before);
+        if (idx >= 0) {
+          parent.children.splice(idx, 0, child);
+          return;
+        }
+      }
+      parent.children.push(child);
+    },
+
+    remove(parent, child) {
+      if (!parent || !child) return;
+      const idx = parent.children.indexOf(child);
+      if (idx >= 0) parent.children.splice(idx, 1);
+      child.parent = null;
+      child.removed = true;
+    },
+
+    clear(parent) {
+      if (!parent) return;
+      stats.clearCalls++;
+      for (const c of parent.children) {
+        c.parent = null;
+        c.removed = true;
+      }
+      parent.children.length = 0;
+    },
+
+    commit() {
+      stats.commits++;
+      return { nodesVisited: 0, hostCalls: 0, layoutMs: 0 };
+    },
+
+    key(h) {
+      return h ? h._key : 0;
+    },
+
+    rect() {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    },
+
+    focus(h) {
+      if (h) h.focused = true;
+    },
+
+    blur(h) {
+      if (h) h.focused = false;
+    },
+
+    scrollTo(h, x, y) {
+      if (h) {
+        h.scrollX = x;
+        h.scrollY = y;
+      }
+    },
+
+    showPopover(h, lightDismiss) {
+      if (h) {
+        h.popoverOpen = true;
+        h.popoverLightDismiss = lightDismiss;
+      }
+    },
+
+    showModal(h) {
+      stats.showModalCalls++;
+      if (h) h.modalOpen = true;
+    },
+
+    hideOverlay(h) {
+      stats.hideOverlayCalls++;
+      if (h) {
+        h.popoverOpen = false;
+        h.modalOpen = false;
+      }
+    },
+
+    styleKeyCount() {
+      return STYLE_KEY_NAMES.length;
+    },
+
+    styleKeyName(k) {
+      return STYLE_KEY_NAMES[k] ?? null;
+    },
+
+    tagCount() {
+      return TAG_NAMES.length;
+    },
+
+    tagName(t) {
+      return TAG_NAMES[t] ?? null;
+    },
+  };
+
+  return bn;
+}

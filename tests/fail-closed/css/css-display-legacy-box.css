@@ -1,0 +1,2 @@
+/* expect: css-display-legacy-box */
+.a { display: -webkit-box; }

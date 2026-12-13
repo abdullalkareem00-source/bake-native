@@ -1,0 +1,2 @@
+/* expect: css-text-decoration */
+.a { text-decoration: line-through; }

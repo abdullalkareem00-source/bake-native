@@ -1,0 +1,282 @@
+use std::borrow::Cow;
+
+pub fn apply_text_transform<'a>(text: &'a str, mode: u8) -> Cow<'a, str> {
+    match mode {
+        1 => Cow::Owned(text.to_uppercase()),
+        2 => Cow::Owned(text.to_lowercase()),
+        3 => {
+            let mut out = String::with_capacity(text.len());
+            let mut cap_next = true;
+            for ch in text.chars() {
+                if ch.is_whitespace() {
+                    cap_next = true;
+                    out.push(ch);
+                } else if cap_next {
+                    for uc in ch.to_uppercase() {
+                        out.push(uc);
+                    }
+                    cap_next = false;
+                } else {
+                    for lc in ch.to_lowercase() {
+                        out.push(lc);
+                    }
+                }
+            }
+            Cow::Owned(out)
+        }
+        _ => Cow::Borrowed(text),
+    }
+}
+
+fn is_cjk_breakable(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x3040..=0x30FF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0x4E00..=0x9FFF).contains(&cp)
+        || (0xAC00..=0xD7AF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+}
+
+/// Split text into unbreakable inline segments for CSS `min-content` sizing.
+pub(super) fn min_content_tokens(text: &str, break_all: bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    if text.is_empty() {
+        return out;
+    }
+    if break_all {
+        for (idx, ch) in text.char_indices() {
+            if !ch.is_whitespace() {
+                out.push(&text[idx..idx + ch.len_utf8()]);
+            }
+        }
+        return out;
+    }
+    let mut seg_start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(s) = seg_start.take() {
+                out.push(&text[s..idx]);
+            }
+        } else if is_cjk_breakable(ch) {
+            if let Some(s) = seg_start.take() {
+                out.push(&text[s..idx]);
+            }
+            out.push(&text[idx..idx + ch.len_utf8()]);
+        } else if ch == '-' {
+            let start = seg_start.take().unwrap_or(idx);
+            out.push(&text[start..idx + 1]);
+        } else if seg_start.is_none() {
+            seg_start = Some(idx);
+        }
+    }
+    if let Some(s) = seg_start {
+        out.push(&text[s..]);
+    }
+    out
+}
+
+/// CSS Text §4.2: expand `\t` characters to tab stops of `tab_size` spaces in preserved
+/// whitespace modes (`pre`, `pre-wrap`, `break-spaces`). Fast-path borrows when no tabs exist.
+pub(super) fn expand_tabs<'a>(text: &'a str, white_space: u8, tab_size: u8) -> Cow<'a, str> {
+    if !matches!(white_space, 2 | 3) || !text.contains('\t') {
+        return Cow::Borrowed(text);
+    }
+    let stop = tab_size as usize;
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut col = 0usize;
+    for ch in text.chars() {
+        if ch == '\t' {
+            if stop > 0 {
+                let spaces = stop - (col % stop);
+                for _ in 0..spaces {
+                    out.push(' ');
+                }
+                col += spaces;
+            }
+        } else if ch == '\n' || ch == '\r' {
+            out.push(ch);
+            col = 0;
+        } else {
+            out.push(ch);
+            col += 1;
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// CSS Text 4 `text-wrap: balance` (mode 2) and `text-wrap: pretty` (mode 3), matching Blink's
+/// `ParagraphLineBreaker::Bisect` (<= 6 lines) and `ScoreLineBreaker` (tail <= 4 lines).
+pub(super) fn balance_text_lines<F>(text: &str, available_w: f32, mode: u8, mut measure: F) -> Option<String>
+where
+    F: FnMut(&str) -> f32,
+{
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() <= 1 || !available_w.is_finite() || available_w <= 1.0 {
+        return None;
+    }
+
+    let join_range = |ws: &[&str], s: usize, e: usize| -> String { ws[s..e].join(" ") };
+
+    let greedy_breaks = |ws: &[&str], max_w: f32, meas: &mut F| -> Vec<(usize, usize)> {
+        let mut lines = Vec::new();
+        let mut start = 0usize;
+        let mut cur = String::new();
+        for i in 0..ws.len() {
+            if cur.is_empty() {
+                cur.push_str(ws[i]);
+                start = i;
+            } else {
+                let prev_len = cur.len();
+                cur.push(' ');
+                cur.push_str(ws[i]);
+                if meas(&cur) > max_w + 0.05 {
+                    cur.truncate(prev_len);
+                    lines.push((start, i));
+                    cur.clear();
+                    cur.push_str(ws[i]);
+                    start = i;
+                }
+            }
+        }
+        if !cur.is_empty() {
+            lines.push((start, ws.len()));
+        }
+        lines
+    };
+
+    let greedy = greedy_breaks(&words, available_w, &mut measure);
+    let n_lines = greedy.len();
+    if n_lines <= 1 {
+        return None;
+    }
+
+    let chosen: Vec<(usize, usize)> = if mode == 2 {
+        // Blink kMaxLinesToBalance = 6.
+        if n_lines > 6 {
+            return None;
+        }
+        let max_word = words.iter().map(|w| measure(w)).fold(0.0f32, f32::max);
+        let mut lo = max_word.min(available_w);
+        let mut hi = available_w;
+        for _ in 0..14 {
+            let mid = (lo + hi) * 0.5;
+            if greedy_breaks(&words, mid, &mut measure).len() <= n_lines {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let bal = greedy_breaks(&words, hi, &mut measure);
+        if bal.len() > n_lines {
+            return None;
+        }
+        bal
+    } else if mode == 3 {
+        let &(last_s, last_e) = greedy.last()?;
+        let last_words = last_e - last_s;
+        let last_w = measure(&join_range(&words, last_s, last_e));
+        if last_words > 1 && last_w >= available_w * 0.4 {
+            return None;
+        }
+        let k = n_lines.min(4);
+        let w0 = greedy[n_lines - k].0;
+        let tail = &words[w0..];
+        let m = tail.len();
+        if m <= k || m > 64 {
+            return None;
+        }
+        // Precompute feasible line widths for tail[i..j].
+        let mut line_w = vec![vec![-1.0f32; m + 1]; m];
+        for i in 0..m {
+            let mut buf = String::new();
+            for j in (i + 1)..=m {
+                if !buf.is_empty() {
+                    buf.push(' ');
+                }
+                buf.push_str(tail[j - 1]);
+                let w = measure(&buf);
+                if j > i + 1 && w > available_w + 0.05 {
+                    break;
+                }
+                line_w[i][j] = w;
+            }
+        }
+        let inf = f32::INFINITY;
+        let mut dp = vec![vec![inf; m + 1]; k + 1];
+        let mut prev = vec![vec![0usize; m + 1]; k + 1];
+        dp[0][0] = 0.0;
+        for l in 1..=k {
+            for j in l..=m {
+                for i in (l - 1)..j {
+                    let w = line_w[i][j];
+                    if w < 0.0 || !dp[l - 1][i].is_finite() {
+                        continue;
+                    }
+                    let slack = (available_w - w).max(0.0);
+                    let cost = dp[l - 1][i] + slack * slack;
+                    if cost < dp[l][j] {
+                        dp[l][j] = cost;
+                        prev[l][j] = i;
+                    }
+                }
+            }
+        }
+        if !dp[k][m].is_finite() {
+            return None;
+        }
+        let mut tail_lines = Vec::with_capacity(k);
+        let mut cur_j = m;
+        for l in (1..=k).rev() {
+            let i = prev[l][cur_j];
+            tail_lines.push((w0 + i, w0 + cur_j));
+            cur_j = i;
+        }
+        tail_lines.reverse();
+        let mut out = greedy[..(n_lines - k)].to_vec();
+        out.extend(tail_lines);
+        out
+    } else {
+        return None;
+    };
+
+    if chosen == greedy {
+        return None;
+    }
+    let out = chosen
+        .into_iter()
+        .map(|(s, e)| join_range(&words, s, e))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn min_content_keeps_words_and_breaks_at_hyphens_and_cjk() {
+        let text = "한글 bake-core 合同";
+        assert_eq!(
+            min_content_tokens(text, false),
+            ["한", "글", "bake-", "core", "合", "同"]
+        );
+        assert_eq!(min_content_tokens("é 한ab", true), ["é", "한", "a", "b"]);
+    }
+
+    #[test]
+    fn preserved_tabs_reset_at_newlines_and_count_characters() {
+        let text = "한\tb\nxy\tz";
+        assert_eq!(expand_tabs(text, 2, 4), "한   b\nxy  z");
+        assert!(matches!(expand_tabs(text, 0, 4), Cow::Borrowed(_)));
+        assert!(matches!(expand_tabs("no tab", 3, 4), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_single_word_needs_no_host_measurement() {
+        assert_eq!(
+            balance_text_lines("hello", 2.0, 2, |_| panic!("measured a single word")),
+            None
+        );
+    }
+}

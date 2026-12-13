@@ -1,0 +1,231 @@
+// Permissions on macOS: native OS authorization checks and prompts across AVFoundation, Photos,
+// UserNotifications, LocalAuthentication, Contacts, EventKit, CoreLocation and CoreBluetooth.
+// Spec: Permissions.native.ts next to this file; bake build generates PermissionsSpec.
+// Copied into the app by `bake add permissions` (registry/modules/permissions); the app owns it.
+#if os(macOS)
+#if canImport(BakeNativeApple)
+import BakeNativeApple
+#elseif canImport(BakeNativeKit)
+import BakeNativeKit
+#elseif canImport(BakeNativeAppKit)
+import BakeNativeAppKit
+#endif
+import AVFoundation
+import Contacts
+import CoreBluetooth
+import CoreLocation
+import EventKit
+import Foundation
+import LocalAuthentication
+import Photos
+import UserNotifications
+
+/// `native.Permissions`: query and request macOS runtime permissions.
+public final class PermissionsModule: PermissionsSpec, @unchecked Sendable {
+  public init() {}
+
+  public func status(name: PermissionName) async throws -> PermissionState {
+    switch name {
+    case .camera:
+      return Self.mapAV(AVCaptureDevice.authorizationStatus(for: .video))
+    case .microphone:
+      return Self.mapAV(AVCaptureDevice.authorizationStatus(for: .audio))
+    case .photos:
+      return Self.mapPhotos(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+    case .notifications:
+      let settings = await UNUserNotificationCenter.current().notificationSettings()
+      return Self.mapNotifications(settings.authorizationStatus)
+    case .biometrics:
+      return Self.biometricsStatus()
+    case .contacts:
+      return Self.mapContacts(CNContactStore.authorizationStatus(for: .contacts))
+    case .calendars:
+      return Self.mapCalendars(EKEventStore.authorizationStatus(for: .event))
+    case .location:
+      return await Self.locationStatus(always: false)
+    case .locationAlways:
+      return await Self.locationStatus(always: true)
+    case .bluetooth:
+      return Self.mapBluetooth(CBManager.authorization)
+    }
+  }
+
+  public func request(name: PermissionName) async throws -> PermissionState {
+    switch name {
+    case .camera:
+      let granted = await AVCaptureDevice.requestAccess(for: .video)
+      return granted ? .granted : Self.mapAV(AVCaptureDevice.authorizationStatus(for: .video))
+    case .microphone:
+      let granted = await AVCaptureDevice.requestAccess(for: .audio)
+      return granted ? .granted : Self.mapAV(AVCaptureDevice.authorizationStatus(for: .audio))
+    case .photos:
+      let result = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+      return Self.mapPhotos(result)
+    case .notifications:
+      let center = UNUserNotificationCenter.current()
+      let granted = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+      if granted { return .granted }
+      let settings = await center.notificationSettings()
+      return Self.mapNotifications(settings.authorizationStatus)
+    case .biometrics:
+      return Self.biometricsStatus()
+    case .contacts:
+      let store = CNContactStore()
+      let granted = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+        store.requestAccess(for: .contacts) { ok, _ in done.resume(returning: ok) }
+      }
+      return granted ? .granted : Self.mapContacts(CNContactStore.authorizationStatus(for: .contacts))
+    case .calendars:
+      let store = EKEventStore()
+      let granted: Bool
+      if #available(macOS 14.0, *) {
+        granted = (try? await store.requestFullAccessToEvents()) ?? false
+      } else {
+        granted = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+          store.requestAccess(to: .event) { ok, _ in done.resume(returning: ok) }
+        }
+      }
+      return granted ? .granted : Self.mapCalendars(EKEventStore.authorizationStatus(for: .event))
+    case .location:
+      return await Self.requestLocation(always: false)
+    case .locationAlways:
+      return await Self.requestLocation(always: true)
+    case .bluetooth:
+      return Self.mapBluetooth(CBManager.authorization)
+    }
+  }
+
+  public func canAskAgain(name: PermissionName) async throws -> Bool {
+    if name == .biometrics { return false }
+    let current = try await status(name: name)
+    return current == .undetermined
+  }
+
+  private static func mapAV(_ s: AVAuthorizationStatus) -> PermissionState {
+    switch s {
+    case .authorized: return .granted
+    case .denied: return .denied
+    case .restricted: return .restricted
+    case .notDetermined: return .undetermined
+    @unknown default: return .denied
+    }
+  }
+
+  private static func mapPhotos(_ s: PHAuthorizationStatus) -> PermissionState {
+    switch s {
+    case .authorized: return .granted
+    case .limited: return .limited
+    case .denied: return .denied
+    case .restricted: return .restricted
+    case .notDetermined: return .undetermined
+    @unknown default: return .denied
+    }
+  }
+
+  private static func mapNotifications(_ s: UNAuthorizationStatus) -> PermissionState {
+    switch s {
+    case .authorized: return .granted
+    case .provisional: return .limited
+    case .denied: return .denied
+    case .notDetermined: return .undetermined
+    @unknown default: return .denied
+    }
+  }
+
+  private static func biometricsStatus() -> PermissionState {
+    let context = LAContext()
+    var error: NSError?
+    if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
+      return .granted
+    }
+    guard let code = (error as? LAError)?.code else { return .restricted }
+    switch code {
+    case .biometryNotAvailable, .passcodeNotSet:
+      return .restricted
+    case .biometryNotEnrolled:
+      return .undetermined
+    case .biometryLockout:
+      return .denied
+    default:
+      return .denied
+    }
+  }
+
+  private static func mapContacts(_ s: CNAuthorizationStatus) -> PermissionState {
+    switch s {
+    case .authorized: return .granted
+    case .denied: return .denied
+    case .restricted: return .restricted
+    case .notDetermined: return .undetermined
+    @unknown default: return .denied
+    }
+  }
+
+  private static func mapCalendars(_ s: EKAuthorizationStatus) -> PermissionState {
+    if #available(macOS 14.0, *) {
+      switch s {
+      case .fullAccess: return .granted
+      case .writeOnly: return .limited
+      case .denied: return .denied
+      case .restricted: return .restricted
+      case .notDetermined: return .undetermined
+      @unknown default: return .denied
+      }
+    }
+    switch s {
+    case .authorized: return .granted
+    case .denied: return .denied
+    case .restricted: return .restricted
+    case .notDetermined: return .undetermined
+    @unknown default: return .denied
+    }
+  }
+
+  @MainActor
+  private static func locationStatus(always: Bool) -> PermissionState {
+    let manager = CLLocationManager()
+    return mapLocation(manager.authorizationStatus, always: always)
+  }
+
+  @MainActor
+  private static func requestLocation(always: Bool) async -> PermissionState {
+    let manager = CLLocationManager()
+    let before = manager.authorizationStatus
+    if before == .notDetermined {
+      if always {
+        manager.requestAlwaysAuthorization()
+      } else {
+        manager.requestWhenInUseAuthorization()
+      }
+      for _ in 0..<60 {
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let now = manager.authorizationStatus
+        if now != before {
+          return mapLocation(now, always: always)
+        }
+      }
+    }
+    return mapLocation(manager.authorizationStatus, always: always)
+  }
+
+  private static func mapLocation(_ s: CLAuthorizationStatus, always: Bool) -> PermissionState {
+    switch s {
+    case .authorizedAlways, .authorized: return .granted
+    case .denied: return .denied
+    case .restricted: return .restricted
+    case .notDetermined: return .undetermined
+    @unknown default: return .denied
+    }
+  }
+
+  private static func mapBluetooth(_ s: CBManagerAuthorization) -> PermissionState {
+    switch s {
+    case .allowedAlways: return .granted
+    case .denied: return .denied
+    case .restricted: return .restricted
+    case .notDetermined: return .undetermined
+    @unknown default: return .denied
+    }
+  }
+}
+#endif

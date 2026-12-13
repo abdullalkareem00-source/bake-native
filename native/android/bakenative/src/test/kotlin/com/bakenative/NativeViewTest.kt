@@ -1,0 +1,107 @@
+package com.bakenative
+
+import android.view.ViewGroup
+import android.widget.TextView
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class NativeViewTest {
+    private class GreetingView : NativeView<TextView> {
+        override fun definition() = ViewDefinition<TextView> {
+            Name("GreetingView")
+            View { context, emit ->
+                TextView(context).apply {
+                    setOnClickListener { emit("select", mapOf("text" to text.toString())) }
+                }
+            }
+            Prop("text") { label, value: String? -> label.text = value }
+            Prop("enabled") { label, value: Boolean -> label.isEnabled = value }
+            Prop("scores") { label, scores: List<Int> -> label.tag = scores.sum() }
+        }
+    }
+
+    @Test
+    fun collidingNamesCannotReplaceOrRemoveAnotherViewsFactory() {
+        val registry = BakeNativeCustomViewRegistry
+        val id = registry.typeIdFor("DarkTab")
+        assertEquals(id, registry.typeIdFor("NewView"))
+        registry.register("DarkTab") { TextView(it) }
+        try {
+            registry.register("DarkTab") { TextView(it).apply { text = "updated" } }
+            assertThrows(IllegalArgumentException::class.java) { registry.register("NewView") { TextView(it) } }
+            registry.unregister("NewView")
+            assertEquals("updated", (registry.create(id, RuntimeEnvironment.getApplication()) as TextView).text)
+        } finally {
+            registry.unregister("DarkTab")
+        }
+    }
+
+    @Test
+    fun propsAndEventsStayBoundToEachInstanceUntilRelease() {
+        val events = mutableListOf<Triple<Long, String, String>>()
+        val host = BakeViewHost(
+            context = RuntimeEnvironment.getApplication(),
+            onDispatchEvent = { ptr, event, _, payload ->
+                events.add(Triple(ptr, event, JSONObject(payload as String).getString("text")))
+            },
+            onFireTimer = {},
+            onFireRaf = { _, _ -> },
+            onResolveFetch = { _, _, _, _, _ -> },
+        )
+        val typeId = BakeNativeCustomViewRegistry.typeIdFor("GreetingView")
+        BakeNativeCustomViewRegistry.register(GreetingView())
+        try {
+            val first = host.createCustomView(9, typeId) as ViewGroup
+            val second = host.createCustomView(9, typeId) as ViewGroup
+            val label = first.getChildAt(0) as TextView
+            val other = second.getChildAt(0) as TextView
+            host.setFrame(first, 10f, 20f, 100f, 30f)
+            assertEquals(first.width, label.width)
+            assertEquals(first.height, label.height)
+            val id = host.registerView(first)
+            host.setHandlers(first, 7L, 1 shl 9)
+            host.setHandlers(second, 8L, 1 shl 9)
+            host.setCustomPayload(first, typeId, """{"text":"A","scores":[1,2.0],"enabled":false}""")
+            assertEquals(3, label.tag)
+            assertFalse(label.isEnabled)
+            host.setCustomPayload(first, typeId, """{"text":12,"scores":[1,2.5],"enabled":true}""")
+            assertEquals("A", label.text.toString())
+            assertEquals(3, label.tag)
+            assertTrue(label.isEnabled)
+            host.setCustomPayload(second, typeId, """{"text":"B"}""")
+            host.setCustomPayload(second, typeId, "{")
+            other.performClick()
+            label.performClick()
+            host.setCustomPayload(first, typeId, "{}")
+            assertEquals("", label.text.toString())
+            host.unregisterView(id)
+            label.performClick()
+            other.performClick()
+            assertEquals(listOf(Triple(8L, "select", "B"), Triple(7L, "select", "A"), Triple(8L, "select", "B")), events)
+        } finally {
+            BakeNativeCustomViewRegistry.unregister(typeId)
+        }
+    }
+
+    @Test
+    fun duplicatePropsAreRejectedBeforeReplacingTheFactory() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ViewDefinition<TextView> {
+                Name("GreetingView")
+                View { context -> TextView(context) }
+                Prop("text") { label, text: String -> label.text = text }
+                Prop("text") { label, text: String -> label.hint = text }
+            }
+        }
+    }
+}

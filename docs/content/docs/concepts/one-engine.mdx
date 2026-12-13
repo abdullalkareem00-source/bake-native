@@ -1,0 +1,117 @@
+---
+title: One engine, native views
+description: One Chromium-modeled Rust engine sits directly between Hermes and real OS views—no bridge, zero-wrapper built-in fast paths, and fail-closed builds.
+---
+
+Cross-platform UI usually forces a bad choice: separate OS layout engines drift, bridges add latency, and custom canvases break native inputs and screen readers.
+**BakeNative runs one shared Rust engine (`bake-core`) directly between Hermes and thin OS views**, keeping layout identical across five platforms without losing real native controls.
+
+<OneEngineStackDiagram />
+
+## Chromium defaults, real OS views
+
+Every native target runs the exact same Rust CSS cascade (`bake-css`), vendored Taffy 0.16.1 layout engine, and unified accessibility tree (`a11y.rs`).
+Elements start from Blink's `html.css` and Chromium's light/dark system colors (`Canvas`, `ButtonFace`, `LinkText`, `CanvasText`, `Field`, `Highlight`) so unstyled UI never drifts by OS theme.
+
+`bake-core` pushes `DIRTY_A11Y` updates straight to VoiceOver (iOS), Android `View` accessibility, and desktop windows—preserving native IME, momentum scrolling, and screen readers.
+
+| Intentional difference from Chromium | Native behavior |
+|---|---|
+| **Table elements** | UA sheet keeps `display: block`; `bake-core` lays out `<table>` parts by tag (`table.rs`, `th` bold/centered, `caption` centered), while CSS `display: table-*` fails closed |
+| **Replaced elements** (`<img>`, `<svg>`) | Behave as atomic inline boxes (`inline-block`) |
+| **Form controls** | Use the platform UI font and native OS intrinsic sizes |
+| **`<dialog>` & `<summary>`** | `<dialog>` opens as a native sheet; `<summary>` omits the disclosure triangle |
+
+## Zero bridge and built-in fast paths [#run-time-js--core--host]
+
+Hermes, `bake-core`, and the 23-pointer `bake_host` C vtable run synchronously on the UI thread for zero-jank frames.
+Image decoding, `bake-svg`, network I/O, and async modules run off-thread.
+JavaScript writes live `bake_node*` handles directly (`__bn.*`), and a 14-bit dirty mask (`75` tags, `113` numeric `StyleKey`s) commits only changed subtrees.
+
+<DirectFastPathDiagram />
+
+### Use built-in views first [#use-built-in-views-first]
+
+`@bake-native/react` and `@bake-native/octane` export shared built-in views (`View`, `Text`, `Image`, `Pressable`, `ScrollView`, [`List`](/docs/guides/lists)) and platform APIs (`StyleSheet`, `Platform`, `Dimensions`, `Linking`).
+
+| Choice | Best for | What you gain | Trade-off |
+|---|---|---|---|
+| **Built-in views** | New screens, RN codebases, long lists, 60–120 FPS motion | Fixed-box `<Text>` zero-layout skip, `ViewRef` GPU motion, native recycled lists (`UICollectionView` / `RecyclerView` / GPUI) | No web-DOM-only props; `ViewRef` is on `View` only |
+| **HTML elements** (`div`, `button`, `input`, `dialog`, `svg`) | Existing web code, [shadcn/ui](/docs/guides/shadcn#the-official-react-components), form controls | Identical node tree, snapshot, and zero-view adoption across the [support list](/docs/reference/support) | Updates run through normal cascade and Taffy layout |
+
+### What a built-in view costs [#what-a-built-in-view-costs]
+
+Built-in views carry zero wrapper overhead.
+Octane lowers passthrough `View` and `Text` inline into the parent template (keeping instances for `ref`, `key`, spread, scoped `<style>`, value references, or `Image`).
+React lowers `View`, `Text`, `Image`, and `Pressable` straight to host elements and pre-encodes `StyleSheet.create`.
+
+### Move a view without a render [#move-a-view-without-a-render]
+
+Attach a `ref` to `View` for a `ViewRef` (`setTransform`, `setOpacity`) that updates the OS GPU layer directly (`set_transform_direct` / `set_opacity_direct`), skipping reconciliation and layout.
+In Octane, a `$`-suffixed signal holding `transform().translate(x, y)` on `style.transform` takes the direct `try_style_translate` path; use `ViewRef` for direct `opacity`, `rotate`, or `scale`.
+
+<Tabs items={['React (ViewRef)', 'Octane (direct signal)']}>
+<Tab value="React (ViewRef)">
+
+```tsx title="src/Ball.tsx"
+import { useEffect, useRef } from 'react';
+import { View, transform, type ViewRef } from '@bake-native/react';
+
+export function Ball() {
+  const ball = useRef<ViewRef>(null);
+  useEffect(() => {
+    let id = requestAnimationFrame(function tick(t) {
+      ball.current?.setTransform(transform().translate((t / 10) % 300, 0));
+      id = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(id);
+  }, []);
+  return <View ref={ball} className="ball" style={{ transform: 'translate(0px, 0px)' }} />;
+}
+```
+
+</Tab>
+<Tab value="Octane (direct signal)">
+
+```tsx title="src/Ball.tsrx"
+import { useEffect, useState } from 'octane';
+import { createScope } from 'octane/signals';
+import { View, transform } from '@bake-native/octane';
+
+export function Ball() @{
+  const [motion] = useState(() => {
+    const scope = createScope({ scopeKey: 'ball' });
+    return { scope, pose$: scope.signal$(null, transform().translate(0, 0)) };
+  });
+  useEffect(() => {
+    let id = requestAnimationFrame(function tick(t) {
+      motion.pose$.set(transform().translate((t / 10) % 300, 0));
+      id = requestAnimationFrame(tick);
+    });
+    return () => { cancelAnimationFrame(id); motion.scope.dispose(); };
+  }, []);
+  <View class="ball" style={{ transform: motion.pose$ }} />
+}
+```
+
+</Tab>
+</Tabs>
+
+Set the initial pose in `style`; a later render changing `style.transform` or `style.opacity` overrides that property (unchanged `style` preserves direct writes).
+Active CSS animations take precedence ([`examples/bouncing-balls`](https://github.com/gronxb/bake-native/tree/main/examples/bouncing-balls)).
+
+## Fail-closed builds, AOT, and OTA safety [#the-aot-fast-path]
+
+<FailClosedPillarsCard />
+
+- **Native modules without JSON:** Swift, Kotlin, and Rust modules bind under `globalThis.native.<Module>.<member>` and settle Promises via `bake_jsi_settle_promise` ([Native modules](/docs/guides/native-modules)).
+- **Why Hermes bytecode (`.hbc`):** Standard Hermes bytecode skips JS parsing at launch while keeping instant over-the-air updates without native rebuilds ([OTA updates](/docs/guides/updates#zero-cascade-delta-ota)).
+
+## Next steps
+
+<Cards>
+  <Card title="Instant first frame" href="/docs/concepts/instant-first-frame" description="Paint before Hermes starts and adopt live views with zero flicker" />
+  <Card title="Resumability" href="/docs/concepts/resumability" description="Shrink boot app.hbc to a few KiB and load screen chunks on demand" />
+  <Card title="Performance comparison" href="/docs/concepts/comparison" description="Trace-backed benchmarks on physical iPhone 12 and Galaxy A18" />
+  <Card title="Support list" href="/docs/reference/support" description="Every supported element, CSS property, attribute, and event" />
+</Cards>

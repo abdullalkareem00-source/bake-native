@@ -1,0 +1,876 @@
+'use client';
+
+import type { ChangeEvent, DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Cpu,
+  FolderOpen,
+  Grid,
+  ImagePlus,
+  Languages,
+  Layers,
+  Loader2,
+  Maximize2,
+  Monitor,
+  Moon,
+  RotateCcw,
+  ShieldAlert,
+  Smartphone,
+  Sun,
+  Tablet,
+  Upload,
+} from 'lucide-react';
+import { LeftStudioPanel, RightInspectorPanel } from './inspector-panels';
+import { SceneStage } from './scene-stage';
+import { isHiddenSwiftUiSheet, parseSwiftUiPayload } from './swiftui-preview';
+import { formatBytes, type DevicePreset, type SampleEntry, type StudioSnapshot } from './types';
+import { BakeWasmEngine } from './wasm-engine';
+import './studio.css';
+
+const STATIC_PRESETS: DevicePreset[] = [
+  { id: 'iphone-16', label: 'iPhone 16', width: 393, height: 852, safeInsets: [59, 0, 34, 0], chrome: 'ios' },
+  {
+    id: 'iphone-duo-folded',
+    label: 'iPhone Duo (Folded)',
+    width: 466,
+    height: 678,
+    safeInsets: [54, 44, 34, 0],
+    chrome: 'ios',
+  },
+  {
+    id: 'iphone-duo-unfolded',
+    label: 'iPhone Duo (Unfolded)',
+    width: 951,
+    height: 669,
+    safeInsets: [24, 44, 21, 0],
+    chrome: 'ios',
+  },
+  { id: 'iphone-se', label: 'iPhone SE', width: 375, height: 667, safeInsets: [20, 0, 0, 0], chrome: 'ios' },
+  { id: 'pixel-8', label: 'Pixel 8', width: 412, height: 915, safeInsets: [36, 0, 24, 0], chrome: 'android' },
+  { id: 'ipad', label: 'iPad', width: 768, height: 1024, safeInsets: [24, 0, 20, 0], chrome: 'ios' },
+  { id: 'desktop', label: 'Desktop', width: 960, height: 640, safeInsets: [0, 0, 0, 0], chrome: 'desktop' },
+];
+
+function inferRefChrome(w: number, h: number): DevicePreset['chrome'] {
+  if (w >= 500 && w >= h * 0.75) return 'desktop';
+  if (Math.abs(w - 380) <= 5 && Math.abs(h - 600) <= 5) return 'desktop';
+  return 'none';
+}
+
+export function BakeStudio() {
+  const engineRef = useRef<BakeWasmEngine | null>(null);
+  const stageWrapRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const assetInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [engineReady, setEngineReady] = useState(false);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [samples, setSamples] = useState<SampleEntry[]>([]);
+  const [activeFileName, setActiveFileName] = useState<string>('');
+  const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [snapshot, setSnapshot] = useState<StudioSnapshot | null>(null);
+  const [timing, setTiming] = useState<{ loadMs: number; commitMs: number }>({ loadMs: 0, commitMs: 0 });
+
+  // Viewport & environment controls
+  const [presetId, setPresetId] = useState<string>('ref');
+  const [customWidth, setCustomWidth] = useState<number>(390);
+  const [customHeight, setCustomHeight] = useState<number>(844);
+  const [darkMode, setDarkMode] = useState<boolean>(false);
+  const [rtl, setRtl] = useState<boolean>(false);
+  const [useSafeArea, setUseSafeArea] = useState<boolean>(true);
+  const [wireframe, setWireframe] = useState<boolean>(false);
+  const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 720, h: 720 });
+
+  // Selection & interactive state
+  const [selectedNodeId, setSelectedNodeId] = useState<number | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<number | null>(null);
+  const [previewSwiftSheetId, setPreviewSwiftSheetId] = useState<number | null>(null);
+  const [paramValues, setParamValues] = useState<Record<string, string>>({});
+  const [localAssets, setLocalAssets] = useState<Record<string, string>>({});
+  const [sampleAssetsBaseUrl, setSampleAssetsBaseUrl] = useState<string | undefined>(undefined);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+
+  // Measure stage container for auto-fit zoom
+  useEffect(() => {
+    const el = stageWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (r) setStageSize({ w: r.width, h: r.height });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const refPreset = useMemo<DevicePreset>(() => {
+    const rw = Math.round(snapshot?.header?.refWidth || 390);
+    const rh = Math.round(snapshot?.header?.refHeight || 844);
+    const chrome = inferRefChrome(rw, rh);
+    return {
+      id: 'ref',
+      label: `Ref (${rw}×${rh})`,
+      width: rw,
+      height: rh,
+      safeInsets: chrome === 'ios' ? [47, 0, 34, 0] : [0, 0, 0, 0],
+      chrome,
+    };
+  }, [snapshot?.header?.refWidth, snapshot?.header?.refHeight]);
+
+  const activePreset = useMemo<DevicePreset>(() => {
+    if (presetId === 'ref') return refPreset;
+    if (presetId === 'custom') {
+      return {
+        id: 'custom',
+        label: 'Custom',
+        width: Math.max(240, Math.min(1920, customWidth || 390)),
+        height: Math.max(240, Math.min(1920, customHeight || 844)),
+        safeInsets: [0, 0, 0, 0],
+        chrome: customWidth >= 560 ? 'desktop' : 'none',
+      };
+    }
+    return STATIC_PRESETS.find((p) => p.id === presetId) ?? refPreset;
+  }, [presetId, refPreset, customWidth, customHeight]);
+
+  const runCommit = useCallback(
+    (
+      w: number,
+      h: number,
+      dark: boolean,
+      isRtl: boolean,
+      safeInsets: [number, number, number, number],
+      loadMs?: number,
+    ) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      try {
+        const dpr = typeof window !== 'undefined' ? Math.min(3, Math.max(1, window.devicePixelRatio || 2)) : 2;
+        const res = engine.commit({ width: w, height: h, dpr, darkMode: dark, rtl: isRtl, safeInsets });
+        setSnapshot(res.snapshot);
+        setTiming((prev) => ({ loadMs: loadMs ?? prev.loadMs, commitMs: res.commitMs }));
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [],
+  );
+
+  const loadBakedBytes = useCallback(
+    (
+      bytes: Uint8Array,
+      fileName: string,
+      sampleId: string | null,
+      opts?: { assetsBaseUrl?: string; defaultPreset?: string },
+    ) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      setLoadError(null);
+      const res = engine.loadBaked(bytes);
+      if (!res.ok) {
+        setLoadError(`BakedError(${res.code}): ${res.message}`);
+        return;
+      }
+      setActiveFileName(fileName);
+      setActiveSampleId(sampleId);
+      setSampleAssetsBaseUrl(opts?.assetsBaseUrl);
+      setSelectedNodeId(null);
+      setHoveredNodeId(null);
+      setPreviewSwiftSheetId(null);
+      setParamValues({});
+
+      const presetOverride = opts?.defaultPreset ? STATIC_PRESETS.find((p) => p.id === opts.defaultPreset) : undefined;
+
+      if (presetOverride) {
+        setPresetId(presetOverride.id);
+        setCustomWidth(presetOverride.width);
+        setCustomHeight(presetOverride.height);
+        const insets: [number, number, number, number] = useSafeArea ? presetOverride.safeInsets : [0, 0, 0, 0];
+        runCommit(presetOverride.width, presetOverride.height, darkMode, rtl, insets, res.loadMs);
+        return;
+      }
+
+      setPresetId('ref');
+      // Peek refWidth/refHeight directly from the .baked header (offsets 24 and 28) so first commit uses exact ref viewport!
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const refW = bytes.byteLength >= 32 ? Math.round(dv.getFloat32(24, true)) || 390 : 390;
+      const refH = bytes.byteLength >= 32 ? Math.round(dv.getFloat32(28, true)) || 844 : 844;
+      setCustomWidth(refW);
+      setCustomHeight(refH);
+
+      const chrome = inferRefChrome(refW, refH);
+      const insets: [number, number, number, number] = useSafeArea && chrome === 'ios' ? [47, 0, 34, 0] : [0, 0, 0, 0];
+      runCommit(refW, refH, darkMode, rtl, insets, res.loadMs);
+    },
+    [darkMode, rtl, useSafeArea, runCommit],
+  );
+
+  const loadSample = useCallback(
+    async (entry: SampleEntry) => {
+      try {
+        setLoadError(null);
+        const resp = await fetch(entry.url);
+        if (!resp.ok) throw new Error(`Could not fetch ${entry.url} (${resp.status})`);
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        loadBakedBytes(buf, entry.url.split('/').pop() ?? `${entry.id}.baked`, entry.id, {
+          assetsBaseUrl: entry.assetsBaseUrl,
+          defaultPreset: entry.defaultPreset,
+        });
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [loadBakedBytes],
+  );
+
+  // Boot Rust WASM engine + load initial sample
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [engine, manifestRes] = await Promise.all([
+          BakeWasmEngine.create('/studio/bake-core.wasm'),
+          fetch('/studio/samples/manifest.json').catch(() => null),
+          typeof document !== 'undefined' && document.fonts
+            ? Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 400))])
+            : Promise.resolve(),
+        ]);
+        engine.clearTextCache();
+        if (cancelled) {
+          engine.dispose();
+          return;
+        }
+        engineRef.current = engine;
+        setEngineReady(true);
+
+        let list: SampleEntry[] = [];
+        if (manifestRes && manifestRes.ok) {
+          list = (await manifestRes.json()) as SampleEntry[];
+          setSamples(list);
+        }
+
+        const params = new URLSearchParams(window.location.search);
+        const requested = params.get('sample');
+        const initial = (requested ? list.find((s) => s.id === requested) : null) ?? list[0];
+        if (initial) {
+          const resp = await fetch(initial.url);
+          if (resp.ok && !cancelled) {
+            const buf = new Uint8Array(await resp.arrayBuffer());
+            const r = engine.loadBaked(buf);
+            if (r.ok && !cancelled) {
+              const presetOverride = initial.defaultPreset
+                ? STATIC_PRESETS.find((p) => p.id === initial.defaultPreset)
+                : undefined;
+              const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+              const refW = buf.byteLength >= 32 ? Math.round(dv.getFloat32(24, true)) || 390 : 390;
+              const refH = buf.byteLength >= 32 ? Math.round(dv.getFloat32(28, true)) || 844 : 844;
+              const initW = presetOverride?.width ?? refW;
+              const initH = presetOverride?.height ?? refH;
+              const isSiteDark = document.documentElement.classList.contains('dark');
+              setDarkMode(isSiteDark);
+              setPresetId(presetOverride ? presetOverride.id : 'ref');
+              setCustomWidth(initW);
+              setCustomHeight(initH);
+              setActiveFileName(initial.url.split('/').pop() ?? `${initial.id}.baked`);
+              setActiveSampleId(initial.id);
+              setSampleAssetsBaseUrl(initial.assetsBaseUrl);
+              const insets: [number, number, number, number] = presetOverride
+                ? presetOverride.safeInsets
+                : [0, 0, 0, 0];
+              const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 2));
+              const committed = engine.commit({
+                width: initW,
+                height: initH,
+                dpr,
+                darkMode: isSiteDark,
+                rtl: false,
+                safeInsets: insets,
+              });
+              setSnapshot(committed.snapshot);
+              setTiming({ loadMs: r.loadMs, commitMs: committed.commitMs });
+            }
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setEngineError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      engineRef.current?.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Re-commit in Rust WASM whenever viewport, dark mode, RTL, or safe-area changes
+  useEffect(() => {
+    if (!engineReady || !snapshot) return;
+    const insets: [number, number, number, number] = useSafeArea ? activePreset.safeInsets : [0, 0, 0, 0];
+    runCommit(activePreset.width, activePreset.height, darkMode, rtl, insets);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePreset.width, activePreset.height, darkMode, rtl, useSafeArea, activePreset.id]);
+
+  const handleChangeParam = useCallback(
+    (key: string, value: string) => {
+      const next = { ...paramValues, [key]: value };
+      setParamValues(next);
+      const engine = engineRef.current;
+      if (!engine) return;
+      const nonEmpty: Record<string, string> = {};
+      for (const [k, v] of Object.entries(next)) {
+        if (v !== '') nonEmpty[k] = v;
+      }
+      const res = engine.setParams(JSON.stringify(nonEmpty));
+      if (!res.ok) {
+        setLoadError(`BakedError(${res.code}): ${res.message}`);
+        return;
+      }
+      const insets: [number, number, number, number] = useSafeArea ? activePreset.safeInsets : [0, 0, 0, 0];
+      runCommit(activePreset.width, activePreset.height, darkMode, rtl, insets, res.loadMs);
+    },
+    [paramValues, useSafeArea, activePreset, darkMode, rtl, runCommit],
+  );
+
+  const handleScrollContainer = useCallback((nodeId: number, sx: number, sy: number) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const updated = engine.setScroll(nodeId, sx, sy);
+    setSnapshot(updated);
+  }, []);
+
+  const handleIncomingFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+
+      const nextAssets: Record<string, string> = {};
+      let bakedFile: File | null = null;
+
+      for (const f of list) {
+        const lower = f.name.toLowerCase();
+        if (lower.endsWith('.baked')) {
+          if (!bakedFile) bakedFile = f;
+        } else if (/\.(png|jpe?g|webp|gif|svg|avif)$/.test(lower)) {
+          const url = URL.createObjectURL(f);
+          nextAssets[f.name] = url;
+          const rel = (f as any).webkitRelativePath as string | undefined;
+          if (rel) nextAssets[rel.replace(/^[^/]+\//, '')] = url;
+        } else if (!bakedFile && list.length === 1) {
+          // Still feed unknown single files into Rust fail-closed validator so user sees exact BakedError!
+          bakedFile = f;
+        }
+      }
+
+      if (Object.keys(nextAssets).length > 0) {
+        setLocalAssets((prev) => ({ ...prev, ...nextAssets }));
+      }
+      if (bakedFile) {
+        const bytes = new Uint8Array(await bakedFile.arrayBuffer());
+        loadBakedBytes(bytes, bakedFile.name, null);
+      }
+    },
+    [loadBakedBytes],
+  );
+
+  const onFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files) {
+      void handleIncomingFiles(e.target.files);
+      e.target.value = '';
+    }
+  };
+
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (e.dataTransfer.files?.length) {
+      void handleIncomingFiles(e.dataTransfer.files);
+    }
+  };
+
+  const computedZoom = useMemo(() => {
+    if (typeof zoomMode === 'number') return zoomMode;
+    const availW = Math.max(240, stageSize.w - 56);
+    const availH = Math.max(240, stageSize.h - 72);
+    const chromeExtra =
+      activePreset.chrome === 'desktop'
+        ? 32
+        : activePreset.chrome === 'ios' && useSafeArea && activePreset.safeInsets[0] >= 40
+          ? 44
+          : 0;
+    const totalH = activePreset.height + chromeExtra;
+    const fit = Math.min(1, availW / activePreset.width, availH / totalH);
+    return Math.max(0.35, Math.round(fit * 100) / 100);
+  }, [zoomMode, stageSize, activePreset, useSafeArea]);
+
+  // Discover any hidden SwiftUI bottom sheets in the current snapshot so user can preview them with 1 click
+  const hiddenSwiftSheets = useMemo(() => {
+    if (!snapshot) return [];
+    const out: Array<{ nodeId: number; title: string }> = [];
+    for (const rec of snapshot.paint) {
+      if (rec.content.kind === 'swiftUi') {
+        const info = isHiddenSwiftUiSheet(parseSwiftUiPayload(rec.content.payload));
+        if (info.isSheet && !info.isPresented) {
+          out.push({ nodeId: rec.nodeId, title: info.title });
+        }
+      }
+    }
+    return out;
+  }, [snapshot]);
+
+  return (
+    <div
+      className="studio-root relative flex h-[calc(100vh-56px)] min-h-[620px] w-full flex-col overflow-hidden"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDragging) setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDragging(false);
+      }}
+      onDrop={onDrop}
+    >
+      {/* Hidden file inputs */}
+      <input
+        ref={fileInputRef}
+        data-testid="baked-file-input"
+        type="file"
+        accept=".baked,application/octet-stream"
+        onChange={onFileChange}
+        className="hidden"
+      />
+      <input ref={assetInputRef} type="file" multiple accept="image/*" onChange={onFileChange} className="hidden" />
+
+      {/* Full-window Drop Overlay */}
+      {isDragging && (
+        <div
+          onDragLeave={() => setIsDragging(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs"
+        >
+          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[#ff8956] bg-[var(--studio-surface)] px-10 py-8 text-center shadow-2xl">
+            <Upload size={34} className="text-[#b4421c] dark:text-[#ff8956]" />
+            <p className="text-base font-semibold">Drop your `.baked` file to preview</p>
+            <p className="text-xs text-[var(--studio-muted)]">
+              Runs locally in your browser with the Rust <code className="font-mono">bake-core</code> WASM engine.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Top Toolbar */}
+      <header className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1.5">
+        {/* Open File + Samples */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[#b4421c] px-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#953514] dark:bg-[#ff8956] dark:text-[#1c1715] dark:hover:bg-[#ffa67d]"
+          >
+            <FolderOpen size={13} />
+            Open .baked
+          </button>
+
+          <button
+            type="button"
+            title="Attach local images referenced by the .baked snapshot"
+            onClick={() => assetInputRef.current?.click()}
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2 text-xs font-medium text-[var(--studio-muted)] transition-colors hover:text-[var(--studio-text)]"
+          >
+            <ImagePlus size={13} />
+            <span className="hidden 2xl:inline">Assets</span>
+            {Object.keys(localAssets).length > 0 && (
+              <span className="rounded bg-[#b4421c]/15 px-1 font-mono text-[10px] text-[#b4421c] dark:text-[#ff8956]">
+                {Object.keys(localAssets).length}
+              </span>
+            )}
+          </button>
+
+          {samples.length > 0 && (
+            <select
+              aria-label="Sample .baked snapshot"
+              value={activeSampleId ?? '__custom__'}
+              onChange={(e) => {
+                const chosen = samples.find((s) => s.id === e.target.value);
+                if (chosen) void loadSample(chosen);
+              }}
+              className="h-8 max-w-[190px] truncate rounded-lg border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2 text-xs font-medium text-[var(--studio-text)] focus:border-[#b4421c] focus:outline-none dark:focus:border-[#ff8956]"
+            >
+              {!activeSampleId && activeFileName && <option value="__custom__">{activeFileName}</option>}
+              {samples.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({formatBytes(s.bytes)})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div className="h-4 w-px shrink-0 bg-[var(--studio-border)]" />
+
+        {/* Viewport Device Presets */}
+        <div className="flex shrink-0 items-center gap-1">
+          <select
+            aria-label="Viewport preset"
+            value={presetId}
+            onChange={(e) => {
+              const id = e.target.value;
+              setPresetId(id);
+              const found = id === 'ref' ? refPreset : STATIC_PRESETS.find((p) => p.id === id);
+              if (found) {
+                setCustomWidth(found.width);
+                setCustomHeight(found.height);
+              }
+            }}
+            className="h-8 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2 text-xs font-medium text-[var(--studio-text)] focus:border-[#b4421c] focus:outline-none"
+          >
+            <option value="ref">{refPreset.label}</option>
+            {STATIC_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label} ({p.width}×{p.height})
+              </option>
+            ))}
+            <option value="custom">Custom</option>
+          </select>
+
+          <div className="hidden items-center gap-0.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-bg)] px-1 sm:flex">
+            <input
+              aria-label="Viewport width"
+              type="number"
+              min={240}
+              max={1920}
+              value={activePreset.width}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v > 0) {
+                  setCustomWidth(v);
+                  setCustomHeight(activePreset.height);
+                  setPresetId('custom');
+                }
+              }}
+              className="h-7 w-11 bg-transparent text-center font-mono text-[11px] focus:outline-none"
+            />
+            <span className="text-[10px] text-[var(--studio-faint)]">×</span>
+            <input
+              aria-label="Viewport height"
+              type="number"
+              min={240}
+              max={1920}
+              value={activePreset.height}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v > 0) {
+                  setCustomWidth(activePreset.width);
+                  setCustomHeight(v);
+                  setPresetId('custom');
+                }
+              }}
+              className="h-7 w-11 bg-transparent text-center font-mono text-[11px] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="h-4 w-px shrink-0 bg-[var(--studio-border)]" />
+
+        {/* Environment Toggles */}
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            title="Toggle prefers-color-scheme in Rust bake-css"
+            onClick={() => setDarkMode((v) => !v)}
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors ${
+              darkMode
+                ? 'border-[#ff8956]/40 bg-[#ff8956]/12 text-[#b4421c] dark:text-[#ff8956]'
+                : 'border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+            }`}
+          >
+            {darkMode ? <Moon size={13} /> : <Sun size={13} />}
+            <span className="hidden xl:inline">{darkMode ? 'Dark' : 'Light'}</span>
+          </button>
+
+          <button
+            type="button"
+            title="Toggle Safe Area Insets (env(safe-area-inset-*))"
+            onClick={() => setUseSafeArea((v) => !v)}
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors ${
+              useSafeArea
+                ? 'border-[#b4421c]/35 bg-[#b4421c]/10 text-[#b4421c] dark:border-[#ff8956]/35 dark:bg-[#ff8956]/12 dark:text-[#ff8956]'
+                : 'border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+            }`}
+          >
+            <Smartphone size={13} />
+            <span className="hidden xl:inline">Safe Area</span>
+          </button>
+
+          <button
+            type="button"
+            title="Toggle RTL direction in Rust bake-core"
+            onClick={() => setRtl((v) => !v)}
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors ${
+              rtl
+                ? 'border-[#b4421c]/35 bg-[#b4421c]/10 text-[#b4421c] dark:border-[#ff8956]/35 dark:bg-[#ff8956]/12 dark:text-[#ff8956]'
+                : 'border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+            }`}
+          >
+            <Languages size={13} />
+            <span className="hidden 2xl:inline">RTL</span>
+          </button>
+
+          <button
+            type="button"
+            title="Toggle Taffy layout wireframe bounds"
+            onClick={() => setWireframe((v) => !v)}
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors ${
+              wireframe
+                ? 'border-[#b4421c]/35 bg-[#b4421c]/10 text-[#b4421c] dark:border-[#ff8956]/35 dark:bg-[#ff8956]/12 dark:text-[#ff8956]'
+                : 'border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+            }`}
+          >
+            <Grid size={13} />
+            <span className="hidden xl:inline">Bounds</span>
+          </button>
+        </div>
+
+        {/* Zoom & Telemetry */}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className="hidden items-center rounded-lg border border-[var(--studio-border)] bg-[var(--studio-bg)] p-0.5 md:flex">
+            {(['fit', 0.75, 1, 1.25] as const).map((z) => {
+              const active = zoomMode === z;
+              return (
+                <button
+                  key={String(z)}
+                  type="button"
+                  onClick={() => setZoomMode(z)}
+                  className={`rounded-md px-1.5 py-1 font-mono text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'bg-[var(--studio-surface)] text-[var(--studio-text)] shadow-xs'
+                      : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+                  }`}
+                >
+                  {z === 'fit' ? 'Fit' : `${Math.round(z * 100)}%`}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Rust WASM Telemetry Badge */}
+          <div
+            data-testid="studio-telemetry"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2 font-mono text-[11px] text-[var(--studio-muted)]"
+          >
+            <Cpu size={13} className={engineReady ? 'text-emerald-500' : 'text-amber-500'} />
+            {engineReady && snapshot ? (
+              <span>
+                WASM · {timing.commitMs.toFixed(1)}ms · {snapshot.header?.nodeCount ?? 0} nodes
+              </span>
+            ) : (
+              <span>Loading Rust WASM…</span>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Error banner (fail-closed Rust BakedError or WASM init error) */}
+      {(engineError || loadError) && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-700 dark:text-red-300"
+        >
+          <span className="flex items-center gap-2 font-mono">
+            {loadError ? <ShieldAlert size={14} /> : <AlertTriangle size={14} />}
+            {engineError ?? loadError}
+          </span>
+          {loadError && (
+            <button
+              type="button"
+              onClick={() => setLoadError(null)}
+              className="rounded px-2 py-0.5 text-[11px] font-medium underline"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Main 3-Pane Studio Workspace */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)_290px]">
+        {/* Left: Node Tree / Binary Header / Embedded CSS */}
+        <div className="hidden min-h-0 lg:block">
+          {snapshot ? (
+            <LeftStudioPanel
+              snapshot={snapshot}
+              selectedNodeId={selectedNodeId}
+              hoveredNodeId={hoveredNodeId}
+              previewSwiftSheetId={previewSwiftSheetId}
+              paramValues={paramValues}
+              onSelectNode={setSelectedNodeId}
+              onHoverNode={setHoveredNodeId}
+              onToggleSwiftSheet={(id) => setPreviewSwiftSheetId((prev) => (prev === id ? null : id))}
+              onChangeParam={handleChangeParam}
+            />
+          ) : (
+            <div className="h-full border-r border-[var(--studio-border)] bg-[var(--studio-surface)] p-4 text-xs text-[var(--studio-muted)]">
+              Loading snapshot…
+            </div>
+          )}
+        </div>
+
+        {/* Center: Live Rust WASM Preview Stage */}
+        <div
+          ref={stageWrapRef}
+          className="studio-stage-grid relative flex min-h-0 flex-1 flex-col items-center overflow-auto px-6 py-5"
+        >
+          {/* File & SwiftUI Sheet Switcher Strip */}
+          {snapshot && (
+            <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1 font-mono text-[11px] text-[var(--studio-muted)] shadow-xs">
+                {activePreset.chrome === 'desktop' ? (
+                  <Monitor size={12} />
+                ) : activePreset.width >= 600 ? (
+                  <Tablet size={12} />
+                ) : (
+                  <Smartphone size={12} />
+                )}
+                <strong className="font-semibold text-[var(--studio-text)]">{activeFileName}</strong>
+                <span>·</span>
+                <span>{formatBytes(snapshot.header?.totalBytes ?? 0)}</span>
+                <span>·</span>
+                <span>{Math.round(computedZoom * 100)}%</span>
+              </span>
+
+              {hiddenSwiftSheets.length > 0 && (
+                <div className="inline-flex items-center gap-1 rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface)] p-0.5 text-[11px] shadow-xs">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSwiftSheetId(null)}
+                    className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                      previewSwiftSheetId === null
+                        ? 'bg-[#b4421c] text-white dark:bg-[#ff8956] dark:text-[#1c1715]'
+                        : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+                    }`}
+                  >
+                    Main Screen
+                  </button>
+                  {hiddenSwiftSheets.map((sh) => (
+                    <button
+                      key={sh.nodeId}
+                      type="button"
+                      onClick={() => setPreviewSwiftSheetId(sh.nodeId)}
+                      className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                        previewSwiftSheetId === sh.nodeId
+                          ? 'bg-sky-600 text-white dark:bg-sky-400 dark:text-neutral-950'
+                          : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+                      }`}
+                    >
+                      Sheet: {sh.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {(() => {
+                const scrolled = (snapshot.scrollContainers ?? []).find((c) => c.scrollY > 0.5 || c.scrollX > 0.5);
+                if (!scrolled) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!engineRef.current) return;
+                      let latest = snapshot;
+                      for (const sc of snapshot.scrollContainers ?? []) {
+                        if (sc.scrollX > 0 || sc.scrollY > 0) {
+                          latest = engineRef.current.setScroll(sc.nodeId, 0, 0);
+                        }
+                      }
+                      setSnapshot(latest);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1 font-mono text-[11px] text-[var(--studio-muted)] hover:text-[var(--studio-text)]"
+                  >
+                    <RotateCcw size={11} />
+                    scroll {Math.round(scrolled.scrollY)}px
+                  </button>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Stage Content */}
+          {!engineReady ? (
+            <div className="my-auto flex flex-col items-center gap-3 text-center">
+              <Loader2 size={28} className="animate-spin text-[#b4421c] dark:text-[#ff8956]" />
+              <p className="text-sm font-medium">Booting Rust bake-core WebAssembly…</p>
+              <p className="text-xs text-[var(--studio-muted)]">Taffy 0.16 + bake-css cascade + .baked binary parser</p>
+            </div>
+          ) : snapshot ? (
+            <div
+              style={{
+                height:
+                  (activePreset.height +
+                    (activePreset.chrome === 'desktop'
+                      ? 32
+                      : activePreset.chrome === 'ios' && useSafeArea && activePreset.safeInsets[0] >= 40
+                        ? 44
+                        : 0) +
+                    16) *
+                  computedZoom,
+              }}
+            >
+              <SceneStage
+                snapshot={snapshot}
+                preset={activePreset}
+                zoom={computedZoom}
+                wireframe={wireframe}
+                selectedNodeId={selectedNodeId}
+                hoveredNodeId={hoveredNodeId}
+                previewSwiftSheetId={previewSwiftSheetId}
+                localAssets={localAssets}
+                sampleAssetsBaseUrl={sampleAssetsBaseUrl}
+                onSelectNode={setSelectedNodeId}
+                onHoverNode={setHoveredNodeId}
+                onScrollContainer={handleScrollContainer}
+              />
+            </div>
+          ) : (
+            <div className="my-auto flex max-w-md flex-col items-center gap-4 rounded-2xl border border-dashed border-[var(--studio-border)] bg-[var(--studio-surface)] p-8 text-center">
+              <Layers size={32} className="text-[#b4421c] dark:text-[#ff8956]" />
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold">Drop a `.baked` file to preview</h2>
+                <p className="text-xs leading-relaxed text-[var(--studio-muted)]">
+                  Inspect any BakeNative <code className="font-mono">frame.baked</code> binary snapshot using the real
+                  Rust <code className="font-mono">bake-core</code> engine compiled to WebAssembly.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-full bg-[#b4421c] px-4 py-2 text-xs font-semibold text-white hover:bg-[#953514] dark:bg-[#ff8956] dark:text-[#1c1715]"
+              >
+                <Maximize2 size={13} />
+                Choose .baked file
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Element Inspector */}
+        <div className="hidden min-h-0 lg:block">
+          {snapshot ? (
+            <RightInspectorPanel
+              snapshot={snapshot}
+              selectedNodeId={selectedNodeId}
+              previewSwiftSheetId={previewSwiftSheetId}
+              onToggleSwiftSheet={(id) => setPreviewSwiftSheetId((prev) => (prev === id ? null : id))}
+            />
+          ) : (
+            <div className="h-full border-l border-[var(--studio-border)] bg-[var(--studio-surface)] p-4 text-xs text-[var(--studio-muted)]">
+              Waiting for snapshot…
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

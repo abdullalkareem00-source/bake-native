@@ -1,0 +1,2 @@
+/* expect: css-background-repeat */
+.a { background-image: url(a.png); background-repeat: space; }

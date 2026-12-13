@@ -1,0 +1,1 @@
+../../../../crates/bake-core/include/bake_core.h

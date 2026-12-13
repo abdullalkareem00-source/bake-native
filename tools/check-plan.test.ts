@@ -1,0 +1,253 @@
+// Stage selection of `pnpm check` (tools/check-plan.ts) on made-up diffs.
+//   node --test tools/check-plan.test.ts
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+import { STAGES, classify, plan } from './check-plan.ts';
+
+const all = STAGES.map((s) => s.id);
+const ran = (paths, o?: any) => plan(paths, o).run;
+
+test('docs only: build the CLI for the docs demo', () => {
+  assert.deepEqual(ran(['docs/content/docs/index.mdx', 'docs/src/app.tsx', 'README.md']), [
+    'js-build',
+    'rules',
+    'names',
+    'docs',
+  ]);
+});
+
+test('whatever area a change touches, the repository rules, changesets, tracker ids and legacy names are checked', () => {
+  for (const path of [
+    'docs/content/docs/index.mdx',
+    'registry/modules/share/Share.kt',
+    'native/rust/crates/bake-core/src/lib.rs',
+    'native/uikit/Sources/BakeNativeRootView.swift',
+    'native/android/bakenative/src/main/kotlin/com/bakenative/BakeNativeRootView.kt',
+    'native/rust/crates/bake-host-gpui/src/lib.rs',
+    'benchmarks/results/README.md',
+    'packages/testing/src/adb.ts',
+    'packages/core/src/build.ts',
+  ]) {
+    assert.ok(ran([path]).includes('names'), path);
+    assert.ok(ran([path]).includes('rules'), path);
+  }
+});
+
+test('the rules stage needs nothing and starts first, so another stage failing cannot cancel it', () => {
+  const rules = STAGES.find((s) => s.id === 'rules');
+  assert.equal(rules.needs, undefined);
+  assert.ok(!rules.slow && !rules.prereq && !rules.cargo);
+  assert.deepEqual(all.slice(0, 2), ['js-build', 'rules']);
+  assert.ok(plan(['docs/content/docs/index.mdx'], { quick: true }).run.includes('rules'));
+});
+
+test('JS only: no Rust tests and no Apple host tests; JS and signal-engine checks stay', () => {
+  const p = plan(['packages/core/src/build.ts', 'examples/app/src/App.tsrx', 'tests/fail-closed/apps/x/src/App.tsrx']);
+  assert.ok(!p.run.includes('rust'));
+  assert.ok(!p.run.includes('apple-host'));
+  assert.ok(!p.run.includes('apple-text'));
+  for (const id of [
+    'deps',
+    'brownfield',
+    'swift-api',
+    'kotlin-api',
+    'signal-engine',
+    'react',
+    'licenses',
+    'web-virtual',
+  ]) {
+    assert.ok(p.run.includes(id), id);
+  }
+  assert.ok(p.run.includes('js-build'));
+  assert.ok(!p.run.includes('docs'));
+  assert.match(p.skip.find((s) => s.id === 'rust').why, /the change is js/);
+});
+
+test('Android host and JNI changes select JVM tests. Windows-only changes skip them', () => {
+  const p = plan(['native/android/bakenative/src/main/kotlin/com/bakenative/BakeNativeRootView.kt']);
+  assert.deepEqual(p.run, ['js-build', 'rules', 'brownfield', 'names', 'kotlin-api', 'android-host']);
+  assert.ok(ran(['native/android/bakenative/src/test/kotlin/com/bakenative/BakeUnitTest.kt']).includes('android-host'));
+  assert.ok(!ran(['native/rust/crates/bake-text-windows/src/lib.rs']).includes('android-host'));
+  const q = plan(['native/rust/crates/bake-host-android/src/lib.rs']);
+  assert.deepEqual(q.run, ['js-build', 'rules', 'names', 'android-host', 'rust', 'licenses']);
+});
+
+test('third-party notices: shipped crates, packages and the notices tool run the license check', () => {
+  for (const path of [
+    'native/rust/Cargo.lock',
+    'native/rust/vendor/taffy/Cargo.toml',
+    'native/rust/crates/bake-host-gpui/Cargo.toml',
+    'packages/cli/tsdown.config.ts',
+    'packages/react/package.json',
+    'tools/release/third-party.ts',
+    'tools/release/licenses/GPL-3.0-or-later.txt',
+    'packages/cli/licenses/Apache-2.0.txt',
+    'packages/cli/src/notices.ts',
+    'tools/build-xcframework/build.ts',
+    'tools/build-android-aar/build.ts',
+    'native/android/bakenative/build.gradle.kts',
+  ]) {
+    assert.ok(ran([path]).includes('licenses'), path);
+  }
+  // The Android host's Kotlin sources ship in no npm package: no license check.
+  for (const path of [
+    'native/android/bakenative/src/main/kotlin/com/bakenative/BakeNativeRootView.kt',
+    'docs/content/docs/index.mdx',
+  ]) {
+    assert.ok(!ran([path]).includes('licenses'), path);
+  }
+});
+
+test('Android / Windows e2e tests: the e2e helpers and kotlin-api, no Apple stage', () => {
+  for (const f of [
+    'tests/e2e/flicker/android.e2e.ts',
+    'tests/e2e/flicker/windows.e2e.ts',
+    'tests/e2e/parity5/android-host.ts',
+    'tests/e2e/a11y/android-tree.ts',
+    'tests/e2e/android/fixtures.ts',
+    'tests/e2e/android-app/net.e2e.ts',
+    'tests/e2e/e2e.android.config.ts',
+    'tests/e2e/e2e.windows.config.ts',
+    'tests/e2e/android-runtime-aar/consumer.e2e.ts',
+    'tests/e2e/e2e.android-aar.config.ts',
+  ]) {
+    assert.deepEqual(classify(f).areas, ['otherhost', 'e2e'], f);
+  }
+  assert.deepEqual(ran(['tests/e2e/parity5/android.e2e.ts']), [
+    'js-build',
+    'rules',
+    'brownfield',
+    'names',
+    'kotlin-api',
+    'e2e-helpers',
+  ]);
+  assert.deepEqual(classify('tests/e2e/parity5/compare.ts').areas, ['js']);
+  assert.deepEqual(classify('tests/e2e/parity5/ios.e2e.ts').areas, ['js']);
+  assert.deepEqual(classify('packages/testing/src/adb.ts').areas, ['js', 'e2e']);
+  assert.ok(ran(['packages/testing/src/adb.ts']).includes('e2e-helpers'));
+  assert.ok(ran(['tests/e2e/flicker/pixels.ts']).includes('e2e-helpers'));
+  assert.ok(ran(['tools/verify-app.ts']).includes('e2e-helpers'));
+});
+
+test('Android public API inventory and checker changes run the kotlin-api stage', () => {
+  for (const file of [
+    'native/android/kotlin-public-api.txt',
+    'tools/check-kotlin-api.ts',
+    'tools/kotlin-api/Inventory.java',
+  ]) {
+    assert.ok(ran([file]).includes('kotlin-api'), file);
+  }
+});
+
+test('Rust core: signal-engine, rust, apple-host, apple-text, licenses, web-virtual', () => {
+  for (const crate of ['bake-core', 'bake-jsi', 'bake-host-gpui']) {
+    assert.deepEqual(
+      ran([`native/rust/crates/${crate}/src/lib.rs`]),
+      all.filter((s) => !['deps', 'brownfield', 'swift-api', 'kotlin-api', 'docs', 'e2e-helpers', 'react'].includes(s)),
+    );
+  }
+});
+
+test('adapter changes run the React host and component tests without Cargo', () => {
+  for (const path of ['packages/react/src/native-reconciler.js', 'packages/react/src/ui/swift-ui/index.js']) {
+    assert.ok(ran([path], { cargo: false }).includes('react'), path);
+  }
+});
+
+test('Apple host: swift-api, brownfield, apple-host, apple-text, not the Rust tests', () => {
+  const p = plan(['native/uikit/Sources/BakeNativeRootView.swift']);
+  assert.ok(p.run.includes('apple-host'));
+  assert.ok(p.run.includes('apple-text'));
+  assert.ok(p.run.includes('swift-api'));
+  assert.ok(p.run.includes('brownfield'));
+  assert.ok(ran(['native/swift-public-api.txt']).includes('swift-api'));
+  assert.ok(!p.run.includes('rust') && !p.run.includes('kotlin-api'));
+  assert.deepEqual(classify('native/uikit-tests/BakeNativeRootViewTests.swift').areas, ['apple']);
+});
+
+test('the Core Text backend (native/rust/apple): its own tests, which no other stage runs', () => {
+  for (const f of [
+    'native/rust/apple/Sources/BakeTextCoreText/BakeTextCoreText.swift',
+    'native/rust/apple/Tests/BakeTextAppleTests/CacheTests.swift',
+    'native/rust/apple/test.sh',
+  ]) {
+    assert.ok(ran([f]).includes('apple-text'), f);
+  }
+  assert.ok(ran(['native/rust/crates/bake-text/src/cache.rs']).includes('apple-text'));
+});
+
+test('JS files the Rust or Swift tests read count for those too', () => {
+  assert.ok(ran(['packages/core/src/controls.css']).includes('rust'));
+  assert.ok(ran(['packages/cli/templates/native_module.rs']).includes('rust'));
+  assert.ok(ran(['tests/fail-closed/markup-cases.json']).includes('rust'));
+  assert.ok(ran(['tests/locale/cases.json']).includes('rust'));
+  assert.ok(ran(['packages/react/src/primitives.css']).includes('rust'));
+  assert.ok(ran(['tools/check-cargo-outputs.ts']).includes('rust'));
+  assert.ok(ran(['tools/check-native-api.ts']).includes('rust'));
+  assert.ok(ran(['native/native-public-api.txt']).includes('rust'));
+  assert.ok(ran(['native/hermes/BakeNativeHermes/include/bakenative_native_modules.h']).includes('rust'));
+  assert.ok(ran(['native/hermes/BakeNativeHermes/include/bakenative_native_modules.h']).includes('apple-host'));
+  assert.ok(ran(['packages/core/src/views/Video.native.ts']).includes('rust'));
+  assert.ok(ran(['packages/cli/src/fingerprint.ts']).includes('apple-host'));
+  assert.ok(ran(['docs/content/docs/guides/writing-apps.mdx']).includes('docs'));
+  assert.ok(ran(['docs/content/docs/reference/support.mdx']).includes('docs'));
+});
+
+test('fail safe: unknown paths, the check itself, the lockfile, vendor, an empty or unknown diff', () => {
+  for (const paths of [
+    ['somewhere/new.txt'],
+    ['tools/check.ts'],
+    ['tools/check-plan.ts'],
+    ['tools/check-process.ts'],
+    ['pnpm-lock.yaml'],
+    ['.cargo/config.toml'],
+    ['vendor/hermes'],
+    ['patches/octane@0.27.1.patch'],
+    [],
+    null,
+  ]) {
+    const p = plan(paths);
+    assert.ok(p.full, String(paths));
+    assert.deepEqual(p.run, all, String(paths));
+  }
+  assert.ok(plan(['docs/a.mdx', '.github/workflows/x.yml']).full);
+});
+
+test('--full and --quick', () => {
+  assert.deepEqual(plan(['docs/a.mdx'], { full: true }).run, all);
+  const q = plan(null, { quick: true });
+  assert.ok(!q.run.includes('web-virtual'));
+  assert.equal(q.skip.find((s) => s.id === 'web-virtual').why, '--quick');
+});
+
+test('without cargo, the stages that need Rust are skipped, not failed', () => {
+  const p = plan(['packages/core/src/build.ts'], { cargo: false });
+  for (const id of ['signal-engine', 'licenses']) assert.ok(!p.run.includes(id), id);
+  assert.ok(
+    p.run.includes('js-build') &&
+      p.run.includes('deps') &&
+      p.run.includes('brownfield') &&
+      p.run.includes('web-virtual'),
+  );
+});
+
+test('classify', () => {
+  assert.deepEqual(classify('native\\rust\\crates\\bake-css\\src\\lib.rs').areas, ['rust']);
+  assert.deepEqual(classify('native/jsi/bake_jsi.cpp').areas, ['rust']);
+  assert.deepEqual(classify('Package.swift').areas, ['apple']);
+  assert.deepEqual(classify('registry/modules/clipboard/Clipboard.kt').areas, ['js', 'docs', 'otherhost']);
+  assert.deepEqual(classify('registry/modules/app-info/AppInfo.swift').areas, ['js', 'docs', 'apple']);
+  assert.deepEqual(classify('registry/modules/app-info/app_info.rs').areas, ['js', 'docs', 'rust-otherhost']);
+  assert.deepEqual(classify('registry/modules/app-info/AppInfo.native.ts').areas, ['js', 'docs']);
+  assert.deepEqual(classify('tools/registry-module-tests.ts').areas, ['js', 'apple', 'rust-otherhost']);
+  assert.deepEqual(classify('registry/README.md').areas, ['js', 'docs']);
+  assert.deepEqual(classify('examples/ios-brownfield/build-octane.sh').areas, ['apple', 'js']);
+});
+
+test('benchmarks/: the quick rules only', () => {
+  for (const path of ['benchmarks/ios-device/App.swift', 'benchmarks/ios-device/project.yml']) {
+    assert.deepEqual(classify(path).areas, ['bench'], path);
+    assert.deepEqual(ran([path]), ['js-build', 'rules', 'deps', 'names'], path);
+  }
+  assert.deepEqual(ran(['benchmarks/results/README.md']), ['js-build', 'rules', 'names', 'docs'], 'Markdown');
+});

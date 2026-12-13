@@ -1,0 +1,211 @@
+#if canImport(UIKit)
+import UIKit
+
+@MainActor
+private final class BakePageController: UIViewController {
+  private let viewport = UIView()
+  private weak var root: BakeNativeRootView?
+  var entered: (() -> Void)?
+  var popped: (() -> Void)?
+  var animator: ((UINavigationController.Operation, UIViewController, UIViewController) -> (any UIViewControllerAnimatedTransitioning)?)?
+
+  private weak var header: BakeHeaderView?
+  private var appliedSpec: BakeHeaderSpec?
+  private var originalTint: UIColor?
+  private var originalLargeTitles = false
+  private var originalHidden = false
+
+  func install(_ page: UIView, from root: BakeNativeRootView, in nav: UINavigationController) {
+    self.root = root
+    view.backgroundColor = root.backgroundColor ?? .systemBackground
+    viewport.frame = CGRect(origin: root.pageViewportOrigin, size: page.bounds.size)
+    view.addSubview(viewport)
+    viewport.addSubview(page)
+    originalTint = nav.navigationBar.tintColor
+    originalLargeTitles = nav.navigationBar.prefersLargeTitles
+    originalHidden = nav.isNavigationBarHidden
+    syncHeader()
+  }
+
+  // UIKit animates the two navigation items, including an interactive pop that reverses.
+  func syncHeader() {
+    guard let root else { return }
+    let next = root.findHeaderView(in: viewport)
+    guard next !== header || next?.spec != appliedSpec else { return }
+    header = next
+    appliedSpec = next?.spec
+    if let next, let spec = appliedSpec {
+      next.hostedExternally = true
+      root.applyHeader(spec, from: next, to: self, isDarkPage: root.preferredStatusBarStyle == .lightContent)
+    } else {
+      navigationItem.title = nil
+      navigationItem.titleView = nil
+      if #available(iOS 26.0, *) { navigationItem.subtitle = nil }
+      navigationItem.leftBarButtonItems = nil
+      navigationItem.rightBarButtonItems = nil
+      navigationItem.backButtonTitle = nil
+      navigationItem.largeTitleDisplayMode = .automatic
+      navigationItem.standardAppearance = nil
+      navigationItem.scrollEdgeAppearance = nil
+      navigationItem.compactAppearance = nil
+    }
+    if navigationController?.topViewController === self {
+      updateBar(appliedSpec, animated: false)
+    }
+  }
+
+  private func updateBar(_ spec: BakeHeaderSpec?, animated: Bool) {
+    guard let nav = navigationController else { return }
+    nav.navigationBar.tintColor = spec?.tintColor ?? originalTint
+    nav.navigationBar.prefersLargeTitles = originalLargeTitles || spec?.largeTitle == true
+    let hidden = spec?.hidden ?? originalHidden
+    if nav.isNavigationBarHidden != hidden { nav.setNavigationBarHidden(hidden, animated: animated) }
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    syncHeader()
+    updateBar(appliedSpec, animated: animated)
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if isMovingFromParent { updateBar(nil, animated: animated) }
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    // UIKit sizes the transition surface. The renderer still owns the page's CSS box.
+    let insets = root?.ignoresSafeArea == true ? .zero : view.safeAreaInsets
+    viewport.frame = view.bounds.inset(by: UIEdgeInsets(top: insets.top, left: insets.left, bottom: 0, right: insets.right))
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    entered?()
+    entered = nil
+  }
+
+  override func didMove(toParent parent: UIViewController?) {
+    super.didMove(toParent: parent)
+    if parent == nil {
+      popped?()
+      popped = nil
+    }
+  }
+}
+
+@MainActor
+final class BakeScreenStack {
+  private weak var root: BakeNativeRootView?
+  private weak var owner: UIViewController?
+  private var pending: Enter?
+  private let templates: [String: BakeScreenTemplate]
+
+  private final class Enter {
+    let key: String
+    let template: BakeScreenTemplate
+    let context: [String: Any]
+    var held: Bool
+
+    init(key: String, template: BakeScreenTemplate, context: [String: Any]) {
+      self.key = key
+      self.template = template
+      self.context = context
+      held = context["postpone"] as? Bool == true
+    }
+  }
+
+  init(root: BakeNativeRootView, owner: UIViewController, templates: [String: BakeScreenTemplate]) {
+    self.root = root
+    self.owner = owner
+    self.templates = BakeScreenTemplate.builtIns.merging(templates) { _, custom in custom }
+    root.registerModule("BakeNativeScreen") { [weak self] method, args in
+      self?.call(method, args)
+    }
+  }
+
+  private func call(_ method: String, _ args: [Any]) -> Any? {
+    guard let owner, let nav = owner.navigationController else { return false }
+    switch method {
+    case "push":
+      guard pending == nil, nav.transitionCoordinator == nil, args.count == 3,
+            let key = args[0] as? String else { return false }
+      let context = (args[2] as? [String: Any])?["context"] as? [String: Any]
+      let name = args[1] as? String ?? "default"
+      let enter = Enter(key: key, template: templates[name] ?? templates["default"]!, context: context ?? [:])
+      pending = enter
+      DispatchQueue.main.async { [weak self] in self?.mount() }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak enter] in
+        guard let self, let enter, self.pending === enter else { return }
+        enter.held = false
+        self.mount()
+        if self.pending === enter { self.cancel() }
+      }
+      return true
+    case "postponeEnterTransition": pending?.held = true
+    case "startPostponedEnterTransition":
+      pending?.held = false
+      DispatchQueue.main.async { [weak self] in self?.mount() }
+    case "pop":
+      if pending != nil { cancel() }
+      else if nav.transitionCoordinator == nil { nav.popViewController(animated: true) }
+    case "reset":
+      pending = nil
+      nav.popToViewController(owner, animated: false)
+    default: break
+    }
+    return nil
+  }
+
+  private func cancel() {
+    guard let enter = pending else { return }
+    pending = nil
+    DispatchQueue.main.async { [weak root] in root?.sendEvent("BakeNativeScreen.popped", payload: enter.key) }
+  }
+
+  // A postponed page must never paint over the source while its image is loading.
+  // Detach in the rendering transaction, before the deferred navigation push.
+  func detachPendingPage() {
+    guard let enter = pending else { return }
+    root?.transitionSource(id: enter.key)?.removeFromSuperview()
+  }
+
+  func mount() {
+    guard let root, let nav = owner?.navigationController else { return }
+    if let page = nav.topViewController as? BakePageController { page.syncHeader() }
+    guard let enter = pending, let page = root.transitionSource(id: enter.key) else { return }
+    page.removeFromSuperview()
+    guard !enter.held, !page.bounds.isEmpty else { return }
+    pending = nil
+    let destination = BakePageController()
+    destination.install(page, from: root, in: nav)
+    destination.entered = { [weak root] in
+      DispatchQueue.main.async { root?.sendEvent("BakeNativeScreen.entered", payload: enter.key) }
+    }
+    destination.popped = { [weak root] in
+      DispatchQueue.main.async { root?.sendEvent("BakeNativeScreen.popped", payload: enter.key) }
+    }
+    switch enter.template {
+    case .configure(let configure):
+      if let from = nav.topViewController { configure(root, from, destination, enter.context) }
+    case .animator(let make):
+      destination.animator = { operation, from, to in make(operation, from, to, enter.context) }
+      if nav.delegate == nil { nav.delegate = root }
+    }
+    nav.pushViewController(destination, animated: true)
+  }
+}
+
+extension BakeNativeRootView: UINavigationControllerDelegate {
+  /// Hosts that already have a navigation delegate can forward this method here.
+  public func navigationController(
+    _ navigationController: UINavigationController,
+    animationControllerFor operation: UINavigationController.Operation,
+    from fromVC: UIViewController, to toVC: UIViewController
+  ) -> (any UIViewControllerAnimatedTransitioning)? {
+    let page = (operation == .push ? toVC : fromVC) as? BakePageController
+    return page?.animator?(operation, fromVC, toVC)
+  }
+}
+#endif

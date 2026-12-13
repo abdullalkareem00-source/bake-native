@@ -1,0 +1,440 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { onTestFinished, test } from 'vitest';
+import { isBundler, isTestTool } from '../../../tools/check-deps.ts';
+
+const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+const pkgRoot = fileURLToPath(new URL('../', import.meta.url));
+const repo = resolve(pkgRoot, '../..');
+const bake = join(repo, 'packages/cli/dist/bake.js');
+
+const BASE_FILES = [
+  '.agents/skills/bakenative-app/SKILL.md',
+  '.agents/skills/bakenative-native/SKILL.md',
+  '.gitignore',
+  'AGENTS.md',
+  'README.md',
+  'android/app/build.gradle.kts',
+  'android/app/src/debug/AndroidManifest.xml',
+  'android/app/src/debug/kotlin/DebugApplication.kt',
+  'android/app/src/debug/kotlin/gestures/ShakeDetector.kt',
+  'android/app/src/debug/kotlin/monitor/PerfMonitor.kt',
+  'android/app/src/debug/kotlin/monitor/PerfOverlay.kt',
+  'android/app/src/debug/kotlin/monitor/PerfPanel.kt',
+  'android/app/src/debug/kotlin/monitor/PerfSamples.kt',
+  'android/app/src/main/AndroidManifest.xml',
+  'android/app/src/main/kotlin/MainActivity.kt',
+  'android/app/src/main/res/values/themes.xml',
+  'android/build.gradle.kts',
+  'android/gradle.properties',
+  'android/gradle/libs.versions.toml',
+  'android/gradle/wrapper/gradle-wrapper.jar',
+  'android/gradle/wrapper/gradle-wrapper.properties',
+  'android/gradlew',
+  'android/gradlew.bat',
+  'android/settings.gradle.kts',
+  'ios/App/App.swift',
+  'ios/App/Performance/BakePerfWindow.swift',
+  'ios/App/Performance/PerfOverlay.swift',
+  'ios/App/Performance/PerfPanel.swift',
+  'ios/App/Performance/PerfSamples.swift',
+  'ios/build.sh',
+  'ios/project.yml',
+  'macos/Cargo.toml',
+  'macos/build.rs',
+  'macos/build.sh',
+  'macos/src/main.rs',
+  'native/bake-native-screen/BakeNativeScreen.native.ts',
+  'bake.config.ts',
+  'package.json',
+  'pnpm-workspace.yaml',
+  'src/styles.css',
+  'windows/Cargo.toml',
+  'windows/build.rs',
+  'windows/src/main.rs',
+];
+
+const MODULE_FILES: Record<string, string[] | null> = {
+  'native/clipboard/Clipboard.native.ts': null,
+  'native/clipboard/Clipboard.web.ts': ['web'],
+  'native/clipboard/Clipboard.ios.swift': ['ios'],
+  'native/clipboard/Clipboard.mac.swift': ['mac'],
+  'native/clipboard/Clipboard.kt': ['android'],
+  'native/clipboard/clipboard.rs': ['windows'],
+  'native/haptics/Haptics.native.ts': null,
+  'native/haptics/Haptics.web.ts': ['web'],
+  'native/haptics/Haptics.ios.swift': ['ios'],
+  'native/haptics/Haptics.mac.swift': ['mac'],
+  'native/haptics/Haptics.kt': ['android'],
+  'native/linking/Linking.native.ts': null,
+  'native/linking/Linking.web.ts': ['web'],
+  'native/linking/Linking.ios.swift': ['ios'],
+  'native/linking/Linking.mac.swift': ['mac'],
+  'native/linking/Linking.kt': ['android'],
+  'native/linking/LinkingTest.kt': ['android'],
+  'native/linking/linking.rs': ['windows'],
+  'native/share/Share.native.ts': null,
+  'native/share/Share.web.ts': ['web'],
+  'native/share/Share.ios.swift': ['ios'],
+  'native/share/Share.mac.swift': ['mac'],
+  'native/share/Share.kt': ['android'],
+  'native/share/share.rs': ['windows'],
+};
+
+const moduleFiles = (targets: string[]) => [
+  'bake-modules.json',
+  ...Object.entries(MODULE_FILES)
+    .filter(([, t]) => !t || t.some((x) => targets.includes(x)))
+    .map(([f]) => f),
+];
+
+function tree(dir: string, base = dir): string[] {
+  return readdirSync(dir).flatMap((entry) => {
+    const path = join(dir, entry);
+    return statSync(path).isDirectory() ? tree(path, base) : [relative(base, path).replaceAll('\\', '/')];
+  });
+}
+
+function runCreate(args: string[], cwd: string, env?: Record<string, string>) {
+  return spawnSync(process.execPath, [bin, ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: withEnv(env),
+  });
+}
+
+// Windows matches variable names without case, so an override must replace the inherited name in
+// any case (pnpm sets NPM_CONFIG_USER_AGENT); otherwise the child may see the inherited value.
+function withEnv(env: Record<string, string> = {}) {
+  const out: Record<string, string | undefined> = { ...process.env };
+  for (const name of Object.keys(env)) {
+    for (const key of Object.keys(out)) if (key.toLowerCase() === name.toLowerCase()) delete out[key];
+  }
+  return { ...out, ...env };
+}
+
+function tempDir(prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  return dir;
+}
+
+function assertNoUnfilledPlaceholders(app: string, files: string[]) {
+  for (const file of files.filter((f) => !f.endsWith('.jar'))) {
+    const text = readFileSync(join(app, file), 'utf8');
+    // Bundler annotations in copied module specs are not template variables.
+    assert.doesNotMatch(
+      text.replaceAll('/* @__PURE__ */', ''),
+      /__[A-Z][A-Z_]*__/,
+      `${file} has an unfilled placeholder`,
+    );
+  }
+}
+
+function assertCleanDependencies(app: string) {
+  const pkg = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
+  assert.ok(pkg.dependencies['@bake-native/core'], 'generated modules import core directly');
+  for (const field of ['dependencies', 'devDependencies']) {
+    for (const [dep, range] of Object.entries<string>(pkg[field] ?? {})) {
+      assert.doesNotMatch(range, /^(workspace|catalog):/, `${field}.${dep} has unresolved range ${range}`);
+    }
+  }
+  for (const dep of Object.keys(pkg.dependencies ?? {})) {
+    assert.equal(isTestTool(dep), false, `runtime dependency ${dep} is a test tool`);
+    assert.equal(isBundler(dep), false, `runtime dependency ${dep} is a bundler`);
+  }
+}
+
+test('the standalone create-bake-app bundle scaffolds native hosts before core is installed', () => {
+  const parent = tempDir('create-bake-standalone-');
+  const tool = join(parent, 'create-bake-app');
+  for (const path of ['dist', 'templates', 'package.json'])
+    cpSync(join(pkgRoot, path), join(tool, path), { recursive: true });
+  const result = spawnSync(
+    process.execPath,
+    ['--no-global-search-paths', join(tool, 'dist/bin.js'), 'sample', '-y', '--registry', join(repo, 'registry/r')],
+    { cwd: parent, encoding: 'utf8' },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(join(parent, 'sample/ios/App/App.swift'), 'utf8'), /registerBakeViews/);
+  assertCleanDependencies(join(parent, 'sample'));
+});
+
+test('create-bake-app scaffolds blank (default) with every placeholder filled', () => {
+  const parent = tempDir('create-bake-blank-');
+  const result = runCreate(['my-blank'], parent);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /react blank app/);
+  const app = join(parent, 'my-blank');
+  const expected = [
+    ...BASE_FILES,
+    'src/App.tsx',
+    'tsconfig.json',
+    ...moduleFiles(['web', 'ios', 'android', 'mac', 'windows']),
+  ].sort();
+  assert.deepEqual(tree(app).sort(), expected);
+  assertNoUnfilledPlaceholders(app, expected);
+  assertCleanDependencies(app);
+  assert.match(readFileSync(join(app, 'src/App.tsx'), 'utf8'), /const APP = 'My Blank';/);
+  assert.match(
+    readFileSync(join(app, 'android/app/build.gradle.kts'), 'utf8'),
+    /applicationId = appBranding.getProperty\("appId", "com\.example\.myblank"\)/,
+  );
+  const macCargo = readFileSync(join(app, 'macos/Cargo.toml'), 'utf8');
+  assert.match(
+    macCargo,
+    new RegExp(
+      `path = "${repo.replaceAll('\\', '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/native/rust/crates/bake-host-gpui"`,
+    ),
+  );
+});
+
+test('Android can resolve the pinned Maven runtime independently of the checkout', () => {
+  const parent = tempDir('create-bake-android-');
+  // Like the npm tarball, this copy has no workspace node_modules, core or native checkout.
+  const isolated = join(parent, 'package');
+  for (const path of ['dist', 'templates', 'package.json']) {
+    cpSync(join(pkgRoot, path), join(isolated, path), { recursive: true });
+  }
+  chmodSync(join(isolated, 'templates/base/android/gradlew'), 0o644);
+  const result = spawnSync(
+    process.execPath,
+    [join(isolated, 'dist/bin.js'), 'from-maven', '--targets', 'android', '--registry', join(repo, 'registry/r')],
+    { cwd: parent, encoding: 'utf8', env: withEnv({ NODE_PATH: '' }) },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const android = join(parent, 'from-maven/android');
+  if (process.platform !== 'win32') assert.ok(statSync(join(android, 'gradlew')).mode & 0o100);
+  const settings = readFileSync(join(android, 'settings.gradle.kts'), 'utf8');
+  const appBuild = readFileSync(join(android, 'app/build.gradle.kts'), 'utf8');
+  const { version } = JSON.parse(readFileSync(join(repo, 'packages/core/package.json'), 'utf8'));
+  for (const file of ['gradle/libs.versions.toml', 'gradlew.bat']) {
+    assert.deepEqual(readFileSync(join(android, file)), readFileSync(join(repo, 'native/android', file)));
+  }
+  assert.doesNotMatch(settings, /native\/android\/gradle/);
+  assert.match(settings, /environmentVariable\("BAKE_ANDROID_MAVEN"\)/);
+  assert.match(settings, /if \(runtimeRepository == null\)[\s\S]+include\(":bakenative"\)/);
+  assert.match(settings, /includeModule\("com\.bakenative", "bakenative"\)/);
+  assert.ok(appBuild.includes(`getOrElse("${version}")`));
+  assert.ok(appBuild.includes('implementation("com.bakenative:bakenative:$version")'));
+  assert.ok(appBuild.includes('implementation(project(":bakenative"))'));
+});
+
+test('create-bake-app scaffolds tabs template for React and Octane', () => {
+  const parent = tempDir('create-bake-tabs-');
+
+  const reactRes = runCreate(['my-tabs', '--template', 'tabs', '--renderer', 'react'], parent);
+  assert.equal(reactRes.status, 0, reactRes.stderr);
+  assert.match(reactRes.stdout, /react tabs app/);
+  const reactApp = join(parent, 'my-tabs');
+  const reactFiles = tree(reactApp).sort();
+  assert.ok(reactFiles.includes('src/App.tsx'));
+  assert.ok(!reactFiles.includes('src/App.tsrx'));
+  assertNoUnfilledPlaceholders(reactApp, reactFiles);
+  assertCleanDependencies(reactApp);
+  assert.ok(readFileSync(join(reactApp, 'README.md'), 'utf8').includes('@bake-native/react/screens'));
+  assert.match(readFileSync(join(reactApp, 'src/App.tsx'), 'utf8'), /TabBar/);
+
+  const octaneRes = runCreate(['my-octane-tabs', '--template', 'tabs', '--renderer', 'octane'], parent);
+  assert.equal(octaneRes.status, 0, octaneRes.stderr);
+  assert.match(octaneRes.stdout, /octane tabs app/);
+  const octaneApp = join(parent, 'my-octane-tabs');
+  const octaneFiles = tree(octaneApp).sort();
+  assert.ok(octaneFiles.includes('src/App.tsrx'));
+  assert.ok(!octaneFiles.includes('src/App.tsx'));
+  assert.ok(!octaneFiles.includes('tsconfig.json'));
+  assertNoUnfilledPlaceholders(octaneApp, octaneFiles);
+  assert.ok(readFileSync(join(octaneApp, 'README.md'), 'utf8').includes('@bake-native/octane/screens'));
+  assertCleanDependencies(octaneApp);
+  assert.match(readFileSync(join(octaneApp, 'bake.config.ts'), 'utf8'), /compiler: \{ strong: true \}/);
+});
+
+test('create-bake-app scaffolds shadcn template for React and Octane with Tailwind v4 config', () => {
+  const parent = tempDir('create-bake-shadcn-');
+
+  const reactRes = runCreate(
+    ['ui-react', '--template', 'shadcn', '--renderer', 'react', '--targets', 'web,ios'],
+    parent,
+  );
+  assert.equal(reactRes.status, 0, reactRes.stderr);
+  const reactApp = join(parent, 'ui-react');
+  const reactFiles = tree(reactApp).sort();
+  for (const required of [
+    'postcss.config.ts',
+    'components.json',
+    'src/App.tsx',
+    'src/styles.css',
+    'src/lib/utils.ts',
+    'src/components/ui/button.tsx',
+    'src/components/ui/card.tsx',
+    'src/components/ui/badge.tsx',
+  ]) {
+    assert.ok(reactFiles.includes(required), `missing ${required}`);
+  }
+  assert.ok(!reactFiles.some((f) => f.endsWith('.tsrx')));
+  assertNoUnfilledPlaceholders(reactApp, reactFiles);
+  assertCleanDependencies(reactApp);
+  const reactPkg = JSON.parse(readFileSync(join(reactApp, 'package.json'), 'utf8'));
+  assert.ok(reactPkg.dependencies['class-variance-authority']);
+  assert.ok(reactPkg.dependencies.clsx);
+  assert.ok(reactPkg.dependencies['tailwind-merge']);
+  assert.ok(reactPkg.devDependencies.tailwindcss);
+  assert.ok(reactPkg.devDependencies['@tailwindcss/postcss']);
+  assert.ok(reactPkg.devDependencies.postcss);
+  assert.match(readFileSync(join(reactApp, 'bake.config.ts'), 'utf8'), /fonts: \['geist'\]/);
+  const reactTsconfig = JSON.parse(readFileSync(join(reactApp, 'tsconfig.json'), 'utf8'));
+  assert.deepEqual(reactTsconfig.compilerOptions.paths, { '@/*': ['./src/*'] });
+
+  const octaneRes = runCreate(
+    ['ui-octane', '--template', 'shadcn', '--renderer', 'octane', '--targets', 'web'],
+    parent,
+  );
+  assert.equal(octaneRes.status, 0, octaneRes.stderr);
+  const octaneApp = join(parent, 'ui-octane');
+  const octaneFiles = tree(octaneApp).sort();
+  for (const required of [
+    'postcss.config.ts',
+    'src/App.tsrx',
+    'src/styles.css',
+    'src/lib/utils.ts',
+    'src/components/ui/button.tsrx',
+    'src/components/ui/card.tsrx',
+    'src/components/ui/badge.tsrx',
+  ]) {
+    assert.ok(octaneFiles.includes(required), `missing ${required}`);
+  }
+  assert.ok(!octaneFiles.some((f) => f.endsWith('.tsx')));
+  assert.ok(!octaneFiles.includes('components.json'));
+  assertNoUnfilledPlaceholders(octaneApp, octaneFiles);
+  assertCleanDependencies(octaneApp);
+});
+
+test('target filtering omits unselected native hosts, scripts, and screens package', () => {
+  const parent = tempDir('create-bake-targets-');
+
+  const webOnly = runCreate(['web-only', '--targets', 'web'], parent);
+  assert.equal(webOnly.status, 0, webOnly.stderr);
+  const webApp = join(parent, 'web-only');
+  const webFiles = tree(webApp);
+  for (const dir of ['ios/', 'macos/', 'android/', 'windows/']) {
+    assert.ok(!webFiles.some((f) => f.startsWith(dir)), `unexpected ${dir}`);
+  }
+  assert.ok(!webFiles.includes('native/bake-native-screen/BakeNativeScreen.native.ts'));
+  const webPkg = JSON.parse(readFileSync(join(webApp, 'package.json'), 'utf8'));
+  assert.equal(webPkg.dependencies['@bake-native/screens'], undefined);
+  assert.ok(webPkg.devDependencies['bake-native']);
+  assert.equal(webPkg.devDependencies.vite, undefined);
+  assert.ok(!webFiles.includes('vite.config.ts'));
+  assert.deepEqual(webPkg.scripts, {
+    build: 'bake build --target web',
+    web: 'bake run web',
+    'build:web': 'bake build --target web',
+    dev: 'bake dev',
+  });
+
+  const allTargets = runCreate(['all-targets'], parent);
+  assert.equal(allTargets.status, 0, allTargets.stderr);
+  const allApp = join(parent, 'all-targets');
+  const allPkg = JSON.parse(readFileSync(join(allApp, 'package.json'), 'utf8'));
+  for (const target of ['web', 'ios', 'android', 'mac', 'windows']) {
+    assert.equal(allPkg.scripts[target], `bake run ${target}`);
+  }
+  assert.equal(allPkg.scripts.dev, 'bake dev');
+  for (const host of ['macos/src/main.rs', 'windows/src/main.rs']) {
+    const source = readFileSync(join(allApp, host), 'utf8');
+    assert.match(source, /#\[cfg\(debug_assertions\)\]/, host);
+    assert.match(source, /BAKE_BUNDLE/, host);
+    assert.match(source, /BAKE_DEV_SERVER/, host);
+  }
+
+  const mobileOnly = runCreate(['mobile-only', '--targets', 'android,ios'], parent);
+  assert.equal(mobileOnly.status, 0, mobileOnly.stderr);
+  const mobileApp = join(parent, 'mobile-only');
+  const mobileFiles = tree(mobileApp);
+  assert.ok(mobileFiles.includes('ios/project.yml'));
+  assert.ok(mobileFiles.includes('android/settings.gradle.kts'));
+  assert.ok(mobileFiles.includes('native/bake-native-screen/BakeNativeScreen.native.ts'));
+  assert.ok(!mobileFiles.some((f) => f.startsWith('macos/') || f.startsWith('windows/')));
+  assert.match(readFileSync(join(mobileApp, 'bake.config.ts'), 'utf8'), /targets: \['ios', 'android'\],/);
+  const spec = readFileSync(join(mobileApp, 'ios/project.yml'), 'utf8');
+  assert.equal(spec.match(/OTHER_LDFLAGS:/g)?.length, 1);
+  assert.match(spec, /product: BakeNativeKit/);
+  for (const host of ['ios/App/App.swift', 'android/app/src/main/kotlin/MainActivity.kt']) {
+    const source = readFileSync(join(mobileApp, host), 'utf8');
+    const registration = source.indexOf('rootView.registerModule(module)');
+    assert.ok(registration >= 0 && registration < source.indexOf('rootView.loadBundle'), host);
+  }
+  const mobilePkg = JSON.parse(readFileSync(join(mobileApp, 'package.json'), 'utf8'));
+  for (const target of ['ios', 'android']) {
+    assert.equal(mobilePkg.scripts[target], `bake run ${target}`);
+    assert.equal(mobilePkg.scripts[`build:${target}`], `bake package ${target} --standalone`);
+  }
+  assert.equal(mobilePkg.scripts.dev, 'bake dev');
+  assert.equal(mobilePkg.scripts['package:ios'], 'bake package ios');
+  assert.equal(mobilePkg.scripts['package:android'], 'bake package android');
+});
+
+test('default registry modules are installed and match bake module diff', () => {
+  const parent = tempDir('create-bake-modules-');
+  const result = runCreate(['mod-app', '--targets', 'web,android,windows'], parent);
+  assert.equal(result.status, 0, result.stderr);
+  const index = JSON.parse(readFileSync(join(repo, 'registry/r/index.json'), 'utf8'));
+  const summary = ['clipboard', 'linking', 'share', 'haptics']
+    .map((name) => `${name}@${index.modules[name].latest}`)
+    .join(', ');
+  assert.ok(result.stdout.includes('modules  ' + summary));
+  assert.match(result.stdout, /note {5}not every target has an implementation yet: haptics \(no windows\)/);
+  const app = join(parent, 'mod-app');
+  const lock = JSON.parse(readFileSync(join(app, 'bake-modules.json'), 'utf8'));
+  assert.deepEqual(Object.keys(lock.modules), ['clipboard', 'haptics', 'linking', 'share']);
+  mkdirSync(join(app, 'node_modules/@bake-native'), { recursive: true });
+  symlinkSync(join(repo, 'packages/cli'), join(app, 'node_modules/bake-native'), 'junction');
+  symlinkSync(join(repo, 'packages/core'), join(app, 'node_modules/@bake-native/core'), 'junction');
+  const diff = spawnSync(process.execPath, [bake, 'module', 'diff', '--root', app, '--stat'], { encoding: 'utf8' });
+  assert.equal(diff.status, 0, diff.stderr);
+  assert.ok(diff.stdout.includes(`clipboard  ${index.modules.clipboard.latest}  (no local changes, up to date)`));
+});
+
+test('CLI flags: --yes, --app-id, --dir, non-TTY error, package manager detection, and bake create removed', () => {
+  const parent = tempDir('create-bake-cli-');
+
+  const noName = runCreate([], parent);
+  assert.equal(noName.status, 2);
+  assert.match(noName.stderr, /Missing project name/);
+
+  const withYes = runCreate(['-y', '--targets', 'web'], parent, { npm_config_user_agent: 'npm/11.0.0 node/v24.0.0' });
+  assert.equal(withYes.status, 0, withYes.stderr);
+  assert.ok(existsSync(join(parent, 'my-bake-app/package.json')));
+  assert.match(withYes.stdout, /npm install/);
+  assert.match(withYes.stdout, /npm run web/);
+
+  const custom = runCreate(
+    ['demo-app', '--dir', 'custom-dir', '--app-id', 'com.acme.demo', '--targets', 'web,ios'],
+    parent,
+  );
+  assert.equal(custom.status, 0, custom.stderr);
+  assert.match(readFileSync(join(parent, 'custom-dir/bake.config.ts'), 'utf8'), /appId: 'com\.acme\.demo'/);
+
+  // Refuses a non-empty destination directory.
+  const clash = runCreate(['demo-app', '--dir', 'custom-dir', '--targets', 'web'], parent);
+  assert.notEqual(clash.status, 0);
+
+  // `bake create` is no longer a command in @bake-native/core.
+  const removed = spawnSync(process.execPath, [bake, 'create', 'foo'], { cwd: parent, encoding: 'utf8' });
+  assert.equal(removed.status, 2);
+});

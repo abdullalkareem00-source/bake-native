@@ -1,0 +1,2 @@
+/* expect: css-display-flow-root */
+.a { display: flow-root; }

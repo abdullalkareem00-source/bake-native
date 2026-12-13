@@ -1,0 +1,15 @@
+{
+  "name": "@bake-native/test-modal-dialog",
+  "private": true,
+  "type": "module",
+  "description": "HTMLDialogElement.showModal(), requestClose(), close(), onCancel, onClose and <dialog open> sheet fixture (tests/e2e/modal-dialog).",
+  "scripts": {
+    "build": "bake build --target web,ios,android,mac,windows"
+  },
+  "dependencies": {
+    "@bake-native/react": "*",
+    "react": "*",
+    "react-dom": "*",
+    "vite": "*"
+  }
+}

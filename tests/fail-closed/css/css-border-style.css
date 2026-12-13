@@ -1,0 +1,2 @@
+/* expect: css-border-style */
+.a { border: 1px dashed gray; }

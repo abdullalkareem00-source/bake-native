@@ -1,0 +1,285 @@
+import { createContext, useContext, useLayoutEffect, useRef } from 'octane';
+import { useKeyboardState } from '../hooks.tsrx';
+import '@bake-native/core/ui.css';
+
+// @bake-native/octane/ui as elements and CSS (ui.css): every component on web, Windows and Android, and
+// outside a Host on iOS and macOS (inside one, swift-host.tsrx draws it with SwiftUI). The
+// public module is ui/index.tsrx.
+
+/** Picker -> its items: where they render ('label': the field, 'option': the menu), the selected
+ *  key, and String(value) -> value so onValueChange gets the item's own value. */
+const PickerContext = createContext(null);
+
+const ALIGN = { start: 'flex-start', center: 'center', end: 'flex-end' };
+const px = (n) => (typeof n === 'number' ? n + 'px' : n);
+// Font sizes in numbers follow the system text size as React Native's do: 16 is 1rem, which the
+// user's text size setting scales on native targets (and the browser's font size on the web).
+const rem = (n) => (typeof n === 'number' ? n / 16 + 'rem' : n);
+const cls = (...names) => names.filter(Boolean).join(' ');
+
+// ---------------------------------------------------------------- layout
+
+/**
+ * The root of a Universal tree. A block box sized by its CSS (`style`); `matchContents` makes it
+ * as large as its content. `colorScheme` ('light' | 'dark') forces the scheme of its content.
+ */
+export function Host(props) @{
+  <div
+    class={cls('bake-ui-host', props.matchContents ? 'bake-ui-fit' : '', props.colorScheme ? 'bake-ui-' + props.colorScheme : '')}
+    style={props.style}
+    hidden={props.hidden}
+    data-testid={props.testID}
+  >
+    {props.children}
+  </div>
+}
+
+/** Children top to bottom, `spacing` apart; `alignment` ('start' | 'center' | 'end') is horizontal. */
+export function Column(props) @{
+  <div
+    class="bake-ui-column"
+    style={{ gap: px(props.spacing ?? 0), alignItems: ALIGN[props.alignment ?? 'start'], ...props.style /* bake-allow aot-static-style -- the app's style prop passes through; its keys are checked where the app writes it */ }}
+    hidden={props.hidden}
+    data-testid={props.testID}
+  >
+    {props.children}
+  </div>
+}
+
+/** Children left to right, `spacing` apart; `alignment` ('start' | 'center' | 'end') is vertical. */
+export function Row(props) @{
+  <div
+    class="bake-ui-row"
+    style={{ gap: px(props.spacing ?? 0), alignItems: ALIGN[props.alignment ?? 'start'], ...props.style /* bake-allow aot-static-style -- the app's style prop passes through; its keys are checked where the app writes it */ }}
+    hidden={props.hidden}
+    data-testid={props.testID}
+  >
+    {props.children}
+  </div>
+}
+
+/** Empty space: `size` (fixed, along the stack) or `flexible` (takes the free space). */
+export function Spacer(props) @{
+  <div
+    class="bake-ui-spacer"
+    style={{ flex: props.flexible ? '1 1 0px' : '0 0 ' + px(props.size ?? 0) }}
+    data-testid={props.testID}
+  ></div>
+}
+
+/**
+ * Text. `textStyle`: { color, fontFamily, fontSize, fontWeight, letterSpacing, lineHeight,
+ * textAlign }; `numberOfLines` ends longer text with an ellipsis: 1 is one line (`white-space:
+ * nowrap; text-overflow: ellipsis`), N > 1 is a CSS line clamp (`display: -webkit-box;
+ * -webkit-box-orient: vertical; -webkit-line-clamp: N; overflow: hidden`), drawn by the core on
+ * native targets as Chrome draws it. A clamped Text keeps `textAlign` at start (the native check
+ * rejects another alignment with a line clamp).
+ */
+export function Text(props) @{
+  const t = props.textStyle ?? {};
+  const lines = props.numberOfLines;
+  <div
+    class={cls('bake-ui-text', lines === 1 ? 'bake-ui-line' : '')}
+    style={{
+      color: t.color, fontFamily: t.fontFamily, fontSize: rem(t.fontSize), fontWeight: t.fontWeight,
+      letterSpacing: px(t.letterSpacing), lineHeight: rem(t.lineHeight), textAlign: t.textAlign,
+      ...(lines > 1 ? { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: lines, overflow: 'hidden' } : null), /* bake-allow aot-static-style -- the line clamp keys are literal; numberOfLines picks them */
+      ...props.style,
+    }}
+    hidden={props.hidden}
+    data-testid={props.testID}
+  >
+    {props.children}
+  </div>
+}
+
+// ---------------------------------------------------------------- controls
+
+/** A button: `label` (or children), `onPress`, `variant` 'filled' (default) | 'outlined' | 'text'. */
+export function Button(props) @{
+  <button
+    class={cls('bake-ui-button', 'bake-ui-button-' + (props.variant ?? 'filled'), props.disabled ? 'bake-ui-disabled' : '')}
+    disabled={props.disabled ?? false}
+    style={props.style}
+    hidden={props.hidden}
+    data-testid={props.testID}
+    onClick={() => props.onPress?.()}
+  >
+    {props.children ?? props.label}
+  </button>
+}
+
+/** An on / off switch with an optional `label`. Controlled: `value` + `onValueChange(value)`. */
+export function Switch(props) @{
+  const on = props.value ?? false;
+  <div class={cls('bake-ui-toggle', props.disabled ? 'bake-ui-disabled' : '')} data-testid={props.testID}>
+    @if (props.label != null) {
+      <span class="bake-ui-label">{props.label}</span>
+    }
+    <div
+      class={cls('bake-ui-switch', on ? 'bake-ui-on' : '')}
+      role="switch"
+      aria-checked={on ? 'true' : 'false'}
+      aria-disabled={props.disabled ? 'true' : 'false'}
+      aria-label={props.label}
+      onClick={() => {
+        if (!props.disabled) props.onValueChange?.(!on);
+      }}
+    >
+      <div class="bake-ui-thumb"></div>
+    </div>
+  </div>
+}
+
+/** A checkbox with an optional `label`. Controlled: `value` + `onValueChange(value)`. */
+export function Checkbox(props) @{
+  const on = props.value ?? false;
+  <div class={cls('bake-ui-toggle', props.disabled ? 'bake-ui-disabled' : '')} data-testid={props.testID}>
+    <div
+      class={cls('bake-ui-checkbox', on ? 'bake-ui-on' : '')}
+      role="checkbox"
+      aria-checked={on ? 'true' : 'false'}
+      aria-disabled={props.disabled ? 'true' : 'false'}
+      aria-label={props.label}
+      onClick={() => {
+        if (!props.disabled) props.onValueChange?.(!on);
+      }}
+    >
+      @if (on) {
+        <svg class="bake-ui-check" width="14" height="14" viewBox="0 0 14 14">
+          <path d="M2.5 7.5 5.5 10.5 11.5 3.5" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      }
+    </div>
+    @if (props.label != null) {
+      <span class="bake-ui-label">{props.label}</span>
+    }
+  </div>
+}
+
+export { Slider } from './slider.tsrx';
+
+/**
+ * A choice among `Picker.Item`s (`label`, `value`: a string or a number). Controlled:
+ * `selectedValue` + `onValueChange(value)`. `appearance` 'menu' (default) | 'wheel': both are a
+ * drop-down menu on web and Windows (as @expo/ui on Android and the web). The field (the
+ * selected item's label and a chevron) is drawn with CSS, so it is the same size everywhere; a
+ * transparent <select> over it opens the platform's menu.
+ */
+export function Picker(props) @{
+  const selected = props.selectedValue == null ? '' : String(props.selectedValue);
+  const values = new Map();
+  <div class={cls('bake-ui-picker', props.enabled === false ? 'bake-ui-disabled' : '')} data-testid={props.testID}>
+    <PickerContext value={{ mode: 'label', selected, values }}>
+      <span class="bake-ui-picker-label">{props.children}</span>
+    </PickerContext>
+    <svg class="bake-ui-chevron" width="10" height="6" viewBox="0 0 10 6">
+      <path d="M1 1 5 5 9 1" fill="none" stroke="#8e8e93" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
+    </svg>
+    <select
+      class="bake-ui-picker-menu"
+      value={selected}
+      disabled={props.enabled === false}
+      aria-label={props.accessibilityLabel}
+      onChange={(e) => {
+        const v = e.target.value;
+        props.onValueChange?.(values.has(v) ? values.get(v) : v);
+      }}
+    >
+      <PickerContext value={{ mode: 'option', selected, values }}>{props.children}</PickerContext>
+    </select>
+  </div>
+}
+
+/** One option of a Picker: its <option> in the menu, its label in the field when selected. */
+export function PickerItem(props) @{
+  const ctx = useContext(PickerContext);
+  const key = String(props.value);
+  ctx?.values.set(key, props.value);
+  @if (ctx?.mode === 'label') {
+    @if (ctx.selected === key) {
+      <>{props.label}</>
+    }
+  } @else {
+    <option value={key}>{props.label}</option>
+  }
+}
+
+Picker.Item = PickerItem;
+
+/**
+ * A text field. Controlled: `value` + `onChangeText(text)` (or `defaultValue` alone);
+ * `onSubmitEditing` on Return (single line). `multiline` (with `rows`) is a text area,
+ * `secureTextEntry` hides the text.
+ */
+export function TextInput(props) @{
+  const submit = (e) => {
+    if (e.key === 'Enter') props.onSubmitEditing?.({ text: e.target.value });
+  };
+  @if (props.multiline) {
+    <textarea
+      class="bake-ui-textinput"
+      value={props.value}
+      defaultValue={props.defaultValue}
+      placeholder={props.placeholder}
+      rows={props.rows}
+      maxLength={props.maxLength}
+      autoCapitalize={props.autoCapitalize}
+      autoCorrect={props.autoCorrect == null ? undefined : props.autoCorrect ? 'on' : 'off'}
+      inputMode={props.inputMode}
+      enterKeyHint={props.enterKeyHint}
+      autoComplete={props.autoComplete}
+      aria-label={props.accessibilityLabel}
+      style={props.style}
+      hidden={props.hidden}
+      data-testid={props.testID}
+      onInput={(e) => props.onChangeText?.(e.target.value)}
+      onFocus={() => props.onFocus?.()}
+      onBlur={() => props.onBlur?.()}
+    ></textarea>
+  } @else {
+    <input
+      class="bake-ui-textinput"
+      type={props.secureTextEntry ? 'password' : 'text'}
+      value={props.value}
+      defaultValue={props.defaultValue}
+      placeholder={props.placeholder}
+      maxLength={props.maxLength}
+      autoCapitalize={props.autoCapitalize}
+      autoCorrect={props.autoCorrect == null ? undefined : props.autoCorrect ? 'on' : 'off'}
+      inputMode={props.inputMode}
+      enterKeyHint={props.enterKeyHint}
+      autoComplete={props.autoComplete}
+      aria-label={props.accessibilityLabel}
+      style={props.style}
+      hidden={props.hidden}
+      data-testid={props.testID}
+      onInput={(e) => props.onChangeText?.(e.target.value)}
+      onKeyDown={submit}
+      onFocus={() => props.onFocus?.()}
+      onBlur={() => props.onBlur?.()}
+    />
+  }
+}
+
+// Native hosts present an open dialog in a separate sheet window. On the web
+// showModal makes the background inert and returns focus to the trigger on close.
+export function BottomSheet(props) @{
+  @if (import.meta.env.BAKE_TARGET === 'web') {
+    const ref = useRef(null);
+    const kb = useKeyboardState();
+    useLayoutEffect(() => {
+      if (props.isPresented) ref.current.showModal();
+      else ref.current.close();
+    }, [props.isPresented]);
+    <dialog ref={ref} aria-label={props.accessibilityLabel} closedby="any"
+      onCancel={(event) => { event.preventDefault(); props.onIsPresentedChange(false); }}
+      style={{ bottom: kb.height + 'px', maxHeight: 'calc(90vh - ' + kb.height + 'px)' }}>
+      {props.children}
+    </dialog>
+  } @else {
+    <dialog open={props.isPresented} aria-label={props.accessibilityLabel} onClose={() => props.onIsPresentedChange(false)}>
+      {props.children}
+    </dialog>
+  }
+}

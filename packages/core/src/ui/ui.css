@@ -1,0 +1,272 @@
+/* @bake-native/octane/ui: the Universal components drawn with CSS (web and Windows draw these rules the
+   same way; see ui/index.tsrx). Class tests sit in :where(), so a rule weighs what its bare
+   element selector does (`button`, as the control baseline in controls.css, which this file
+   follows): the app's own class rules (and a component's `style`) override it. */
+
+:where(.bake-ui-host) {
+  display: block;
+}
+:where(.bake-ui-host.bake-ui-fit) {
+  display: inline-block;
+}
+:where(.bake-ui-host.bake-ui-light) {
+  color-scheme: light;
+}
+:where(.bake-ui-host.bake-ui-dark) {
+  color-scheme: dark;
+}
+
+:where(.bake-ui-column) {
+  display: flex;
+  flex-direction: column;
+}
+:where(.bake-ui-row) {
+  display: flex;
+  flex-direction: row;
+}
+:where(.bake-ui-spacer) {
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Text sizes are in rem: they follow the system text size on native targets and the browser's
+   font size on the web (16px = 1rem by default, so the default look is unchanged). The tab bar
+   keeps px, as its fixed height does. */
+:where(.bake-ui-text) {
+  font-size: 0.9375rem;
+  line-height: 1.25rem;
+}
+:where(.bake-ui-text.bake-ui-line) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Button: filled (default), outlined, text. */
+button:where(.bake-ui-button) {
+  font-size: 0.9375rem;
+  line-height: 1.25rem;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 10px;
+  border: 1px solid #007aff;
+  background-color: #007aff;
+  color: #ffffff;
+}
+button:where(.bake-ui-button-outlined) {
+  background-color: transparent;
+  color: #007aff;
+}
+button:where(.bake-ui-button-text) {
+  background-color: transparent;
+  border-color: transparent;
+  color: #007aff;
+}
+:where(.bake-ui-disabled) {
+  opacity: 0.4;
+}
+
+/* Switch and Checkbox: the control with its label. Both are drawn here (no platform control),
+   so they are the same size and look on every target. */
+:where(.bake-ui-toggle) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.9375rem;
+  line-height: 1.25rem;
+}
+:where(.bake-ui-switch) {
+  position: relative;
+  flex: none;
+  width: 51px;
+  height: 31px;
+  border-radius: 16px;
+  background-color: rgba(120, 120, 128, 0.32);
+}
+:where(.bake-ui-switch.bake-ui-on) {
+  background-color: #34c759;
+}
+:where(.bake-ui-thumb) {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 27px;
+  height: 27px;
+  border-radius: 14px;
+  background-color: #ffffff;
+}
+:where(.bake-ui-switch.bake-ui-on .bake-ui-thumb) {
+  left: 22px;
+}
+:where(.bake-ui-checkbox) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border: 2px solid rgba(120, 120, 128, 0.6);
+  border-radius: 6px;
+}
+:where(.bake-ui-checkbox.bake-ui-on) {
+  border-color: #007aff;
+  background-color: #007aff;
+}
+:where(.bake-ui-check) {
+  display: block;
+}
+
+/* Slider on web and Windows (ui/slider.tsrx): a track, its filled part and a thumb. */
+:where(.bake-ui-slider) {
+  position: relative;
+  flex: none;
+  width: 160px;
+  height: 28px;
+  /* A drag on the slider moves the thumb, not the page (pointer capture does not stop panning). */
+  touch-action: none;
+}
+:where(.bake-ui-slider-track) {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 12px;
+  height: 4px;
+  border-radius: 2px;
+  background-color: rgba(120, 120, 128, 0.32);
+}
+:where(.bake-ui-slider-fill) {
+  position: absolute;
+  left: 0;
+  top: 12px;
+  height: 4px;
+  border-radius: 2px;
+  background-color: #007aff;
+}
+:where(.bake-ui-slider-thumb) {
+  position: absolute;
+  top: 2px;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  box-sizing: border-box;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 12px;
+  background-color: #ffffff;
+}
+
+/* Picker: the field drawn here (the selected label and a chevron), a transparent select over it
+   for the platform's menu. */
+:where(.bake-ui-picker) {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex: none;
+  box-sizing: border-box;
+  height: 2.125rem;
+  padding: 0 10px;
+  gap: 10px;
+  border: 1px solid rgba(127, 127, 127, 0.32);
+  border-radius: 8px;
+  font-size: 0.9375rem;
+  line-height: 1.25rem;
+}
+:where(.bake-ui-chevron) {
+  display: block;
+  flex: none;
+}
+select:where(.bake-ui-picker-menu) {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+}
+
+input:where(.bake-ui-textinput),
+textarea:where(.bake-ui-textinput) {
+  align-self: stretch;
+  box-sizing: border-box;
+  font-size: 0.9375rem;
+  line-height: 1.25rem;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+
+/* TabBar on web and Windows (ui/tab-bar.tsrx): a bar fixed to the bottom, and a spacer of its
+   height where it sits in the page. The bar comes after the page in the document, so it paints
+   over it (native paints in document order; no z-index). */
+:where(.bake-ui-tabbar-space) {
+  height: 57px;
+}
+:where(.bake-ui-tabbar-space.bake-ui-unlabeled) {
+  height: 45px;
+}
+:where(.bake-ui-tabbar) {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: row;
+  box-sizing: border-box;
+  height: 57px;
+  padding: 6px 8px;
+  border-top: 1px solid rgba(127, 127, 127, 0.25);
+  background-color: #f9f9f9;
+}
+:where(.bake-ui-tabbar.bake-ui-unlabeled) {
+  height: 45px;
+}
+@media (prefers-color-scheme: dark) {
+  :where(.bake-ui-tabbar) {
+    background-color: #1c1c1e;
+  }
+}
+:where(.bake-ui-tab) {
+  position: relative;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 0;
+  font-size: 11px;
+  line-height: 14px;
+}
+:where(.bake-ui-tab-label) {
+  align-self: stretch;
+  text-align: center;
+}
+:where(.bake-ui-tab-icon) {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+:where(.bake-ui-badge) {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  margin-left: 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background-color: #ff3b30;
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* The web's textarea resize grabber (native text areas have none). */
+@supports not (-bake-native: true) {
+  textarea:where(.bake-ui-textinput) {
+    resize: none;
+  }
+}

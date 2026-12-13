@@ -1,0 +1,80 @@
+{
+  "name": "bake-native",
+  "version": "0.0.1",
+  "description": "Build, dev, inspect, and package BakeNative apps for web, iOS, Android, macOS and Windows with the bake CLI.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
+    },
+    "./compiler": "./dist/compiler.js",
+    "./fingerprint": {
+      "types": "./dist/fingerprint.d.ts",
+      "default": "./dist/fingerprint.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "bake": "./dist/bake.js"
+  },
+  "files": [
+    "templates",
+    "licenses",
+    "dist",
+    "!dist/internal.js",
+    "THIRD_PARTY_NOTICES.txt",
+    "!dist/third-party.json"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gronxb/bake-native.git",
+    "directory": "packages/cli"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "dependencies": {
+    "@bake-native/core": "workspace:*",
+    "@tsrx/oxc": "0.24.0",
+    "vite": "catalog:devtools"
+  },
+  "devDependencies": {
+    "@clack/prompts": "1.9.0",
+    "@formatjs/intl-collator": "0.3.5",
+    "@formatjs/intl-datetimeformat": "8.2.3",
+    "@formatjs/intl-displaynames": "8.0.6",
+    "@formatjs/intl-durationformat": "0.13.3",
+    "@formatjs/intl-getcanonicallocales": "4.0.1",
+    "@formatjs/intl-listformat": "9.1.3",
+    "@formatjs/intl-locale": "5.6.0",
+    "@formatjs/intl-numberformat": "10.2.1",
+    "@formatjs/intl-pluralrules": "7.2.1",
+    "@formatjs/intl-relativetimeformat": "13.0.6",
+    "@formatjs/intl-segmenter": "12.3.5",
+    "@formatjs/intl-supportedvaluesof": "3.2.0",
+    "@optique/core": "1.4.0",
+    "@optique/run": "1.4.0",
+    "@types/node": "catalog:devtools",
+    "octane": "catalog:octane",
+    "tsdown": "catalog:devtools",
+    "tsrs": "catalog:devtools",
+    "typescript": "catalog:devtools",
+    "unconfig": "7.5.0"
+  },
+  "scripts": {
+    "build": "pnpm run typecheck && tsdown",
+    "typecheck": "tsrs --noEmit",
+    "prepare": "pnpm run build"
+  },
+  "optionalDependencies": {
+    "@bake-native/toolchain-darwin-arm64": "workspace:*",
+    "@bake-native/toolchain-darwin-x64": "workspace:*",
+    "@bake-native/toolchain-linux-x64": "workspace:*",
+    "@bake-native/toolchain-win32-x64": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

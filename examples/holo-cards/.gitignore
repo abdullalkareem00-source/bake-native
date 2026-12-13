@@ -1,0 +1,4 @@
+android/.gradle/
+android/**/build/
+ios/*.xcodeproj/
+ios/Info.plist

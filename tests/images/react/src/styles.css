@@ -1,0 +1,26 @@
+/* The scoped <style> of tests/images (src/App.tsrx), as the React screen's stylesheet: the same
+   rules. src/images is a copy of the Octane app's (bake build copies assets from inside the
+   project only), kept byte for byte equal by tools/check-brownfield.ts. */
+.page { display: flex; flex-direction: column; padding: 16px; }
+.img-demo { gap: 8px; }
+.bg-text { margin: 0; padding: 8px; color: #fff; font-weight: 700; background: #263238 url(./images/tile.png) 0 0 / 8px; }
+.spacer { height: 1600px; background-color: #eceff1; }
+.img-row { display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; }
+.fit { width: 64px; height: 64px; background-color: #e0e0e0; }
+.contain { object-fit: contain; }
+.cover { object-fit: cover; }
+.none { object-fit: none; }
+.scale-down { object-fit: scale-down; }
+.pos-a { object-position: right bottom; }
+.pos-b { object-position: 20% 80%; }
+.pos-c { object-position: left; }
+.round { width: 70px; height: 50px; object-fit: cover; border-radius: 16px; border: 3px solid #37474f; padding: 2px; background-color: #ffe082; }
+.fmt { width: 60px; }
+.img-narrow { width: 90px; background-color: #f3e5f5; }
+.fluid { max-width: 100%; height: auto; display: block; }
+.bg { width: 64px; height: 48px; border: 2px solid #455a64; border-radius: 8px; background-color: #fff3e0; }
+.bg-cover { background-image: url(./images/photo.png); background-size: cover; background-position: center; }
+.bg-contain { background: #e8eaf6 url(./images/photo.png) center / contain no-repeat; }
+.bg-tile { background-image: url(./images/tile.png); }
+.bg-x { background-image: url(./images/tile.png); background-repeat: repeat-x; background-position: 0 50%; }
+.bg-pos { background-image: url(./images/badge.svg); background-repeat: no-repeat; background-position: right 4px bottom 4px; background-size: 24px; }

@@ -1,0 +1,38 @@
+{
+  "name": "@bake-native/react-router",
+  "version": "0.0.1",
+  "description": "React bindings for the BakeNative memory router",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.*",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "devDependencies": {
+    "@types/react": "catalog:react"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gronxb/bake-native.git",
+    "directory": "packages/react-router"
+  },
+  "dependencies": {
+    "@bake-native/router-core": "workspace:^"
+  },
+  "peerDependencies": {
+    "@bake-native/core": "workspace:>=0.0.1 <1",
+    "@bake-native/react": "workspace:^",
+    "@bake-native/screens": "workspace:^",
+    "react": "^19.3.0"
+  }
+}

@@ -1,0 +1,2 @@
+/* expect: css-border-radius-elliptical */
+.a { border-radius: 50% / 20%; }

@@ -1,0 +1,128 @@
+---
+title: shadcn/ui and Tailwind CSS
+description: Use the same Button, Card, Badge and Tailwind styles on iOS, Android, macOS, Windows and the web.
+---
+
+<Availability scope="renderer" />
+
+Choose React or Octane once. The same component files, counter logic and theme run on all five platforms.
+
+BakeNative renders native views on phones and desktops. The web build uses the browser DOM.
+
+## Create a shadcn app [#the-official-react-components]
+
+Complete [native setup](/docs/installation#native-tools), then [create a project](/docs/quick-start#create-the-project).
+Choose **shadcn** in place of **blank** and keep all five targets selected.
+The starter includes Tailwind CSS v4, PostCSS and editable components in `src/components/ui`.
+
+```npm
+npx bake check
+npx bake build
+```
+
+The build writes five bundles under `dist/`. To launch one, change only the platform name in [the run command](/docs/quick-start#run-the-counter).
+
+| Platform | Command | Bundle |
+| --- | --- | --- |
+| iOS | `bake run ios` | `dist/ios` |
+| Android | `bake run android` | `dist/android` |
+| macOS | `bake run mac` | `dist/mac` |
+| Windows | `bake run windows` | `dist/windows` |
+| Web | `bake run web` | `dist/web` |
+
+Use the matching OS for desktop, a Mac for iOS and the [Android runtime](/docs/guides/run-mobile) for Android.
+
+## Compare the same counter [#families-on-each-target]
+
+Press **Increment** once. The counter should show **1**. Press **Dark** to switch themes without resetting the count.
+
+The captures below show the light theme after one press. Choose your framework to see its screen and edit the button.
+
+<FrameworkTabs label="Starter">
+<FrameworkTab value="React">
+
+| macOS · Native | Web · Chromium |
+| --- | --- |
+| ![React starter on macOS after one increment](/images/shadcn-react-mac.png) | ![React starter in Chromium after one increment](/images/shadcn-react-web.jpg) |
+
+In `src/App.tsx`, replace the Increment button inside `CardFooter`.
+
+```tsx
+<Button variant="secondary" onClick={() => setCount((n) => n + 1)}>Add one</Button>
+```
+
+The starter includes `components.json`. To add a React component, run the shadcn CLI from your app directory.
+
+```npm
+npx shadcn@latest add dialog
+```
+
+The Yarn tab uses `yarn dlx`. On Yarn Classic, use the npm tab's `npx` command for this step.
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+| macOS · Native | Web · Chromium |
+| --- | --- |
+| ![Octane starter on macOS after one increment](/images/shadcn-octane-mac.png) | ![Octane starter in Chromium after one increment](/images/shadcn-octane-web.jpg) |
+
+In `src/App.tsrx`, replace the Increment button inside `CardFooter`.
+
+```tsx
+<Button variant="secondary" onClick={() => setCount(count + 1)}>Add one</Button>
+```
+
+For another component, follow the pattern in `src/components/ui/button.tsrx`.
+Use `class` and pass named props explicitly. The shadcn CLI generates React components.
+
+<Accordions type="single">
+<Accordion title="Open an anchored menu or sheet">
+
+The [Octane menu example](https://github.com/gronxb/bake-native/blob/main/examples/shadcn/src/ui/anchor.tsrx) gives the trigger a CSS anchor name and positions the popup relative to it.
+Pass the trigger as `source` in `togglePopover({ force, source })`.
+Handle the toggle event to keep open state in sync.
+
+The [sheet example](https://github.com/gronxb/bake-native/blob/main/examples/shadcn/src/ui/sheet.tsrx) uses `popover="auto"` with a backdrop.
+Tapping outside or pressing Escape dismisses it.
+
+</Accordion>
+</Accordions>
+
+</FrameworkTab>
+</FrameworkTabs>
+
+Try **Add one** on a second platform. The new label, secondary button style and increment behavior come from the same edit.
+
+## Change a theme color
+
+Edit the existing `--primary` variable in `src/styles.css`. The starter maps this variable to utilities such as `bg-primary`.
+
+```css title="src/styles.css"
+:root { --primary: #0f766e; }
+.dark { --primary: #5eead4; }
+```
+
+Use the default button variant to see the primary color. The secondary variant uses `--secondary` instead.
+
+## Check additional components [#overlays]
+
+```npm
+npx bake check
+```
+
+Run this after adding a component. BakeNative checks each platform listed in `bake.config.ts`.
+
+If a browser selector fails, review [web-only CSS rules](/docs/reference/config#css).
+
+Keep the starter's PostCSS configuration. Add [Vite plugins](/docs/guides/vite) in `bake.config.ts`.
+
+<Callout type="info" title="Design for touch">
+  Give menus and tooltips a tap target. A hover-only trigger is unreachable on a touch screen.
+  For an operating system picker or switch, use [Universal UI](/docs/guides/ui).
+</Callout>
+
+<Cards>
+  <Card title="Run on iOS or Android" href="/docs/guides/run-mobile" description="Try both themes on a simulator, emulator or phone." />
+  <Card title="Run on macOS or Windows" href="/docs/guides/desktop" description="Resize the native window and check the card layout." />
+  <Card title="Style the same screen" href="/docs/guides/styling-and-controls" description="Add custom fonts and safe area spacing." />
+</Cards>

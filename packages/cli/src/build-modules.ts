@@ -1,0 +1,170 @@
+import { existsSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { checkUses } from './bundle-compat.ts';
+import { greenfieldHost, greenfieldModuleFiles } from './greenfield-modules.ts';
+import { materializeAppleRuntime } from './apple-runtime.ts';
+import type { IntlLink } from './formatjs.ts';
+import {
+  ANDROID_MIN_SDK,
+  appModuleSources,
+  appViewUnit,
+  checkoutRelative,
+  FAMILY,
+  registrationFiles,
+  writeRegistration,
+} from './native-link.ts';
+import { DEPS_RULE, NativeDepsError } from './native-deps.ts';
+import { appModuleSpecs, calledSpecs, specsSchema } from './native-specs.ts';
+import { appViewModules } from './registry.ts';
+import { repo } from './toolchain.js';
+import { type ResolvedPermissions } from './permissions.ts';
+import { throwErrors } from './build-checks.ts';
+
+/**
+ * Targets `bake package` produces (`ios` XCFramework and `android` feature AAR). Each Android AAR
+ * passes through checkAar (src/aar-check.ts, `bake package check`) before it is written.
+ */
+export const PACKAGED_TARGETS = ['ios', 'android'];
+/** The BakeNative checkout (its Package.swift) when this bake runs from one, else null. */
+export function bakeNativeCheckout(): string | null {
+  return existsSync(join(repo, 'Package.swift')) ? repo : null;
+}
+
+/**
+ * <root>/.bake/native/<target>: the registration of the first-party modules `names` (unchanged
+ * files are not rewritten). Null for Apple and Windows outside an BakeNative checkout: run
+ * `bake native link --bakenative <path>` there.
+ */
+/** Runs `fn`, reporting a NativeDepsError as the build's fail-closed findings (native-deps). */
+export function withDepsFindings<T>(target: string, fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof NativeDepsError)
+      throwErrors(
+        e.findings.map((f: any) => ({ ...f, column: 1, id: DEPS_RULE })),
+        target,
+      );
+    throw e;
+  }
+}
+
+export function linkModules(
+  root: string,
+  target: string,
+  names: string[],
+  views: any[] = [],
+  androidMinSdk = ANDROID_MIN_SDK,
+  own: any[] = [],
+  appModules: { required: string[]; optional: string[] } = { required: [], optional: [] },
+  pending?: (() => void)[],
+  iosMinimumOSVersion?: string,
+  permissions?: ResolvedPermissions,
+  intl?: IntlLink,
+) {
+  const dir = join(root, '.bake/native', target);
+  const specs = appModuleSpecs(root);
+  calledSpecs(specs, appModules);
+  const bakenative = bakeNativeCheckout();
+  const app = appModuleSources(own, root, target);
+  const customViews = appModuleSources(appViewModules(root), root, target);
+  const host = greenfieldHost(root, target);
+  if (host === 'mobile' || host === 'prebuilt-ios') {
+    const registry = greenfieldModuleFiles(target, app, specs, customViews);
+    const write = () => {
+      if (host === 'prebuilt-ios' && process.platform === 'darwin') materializeAppleRuntime(root);
+      writeRegistration(join(dir, 'greenfield'), registry);
+    };
+    if (pending) pending.push(write);
+    else write();
+  }
+  if (!bakenative && (FAMILY as Record<string, string>)[target] !== 'android') return null;
+  const files = registrationFiles(target, names, {
+    desktopHost: host === 'desktop',
+    intl,
+    bakenative: bakenative ? checkoutRelative(dir, bakenative) : undefined,
+    views: views as any,
+    customViews,
+    minSdk: androidMinSdk,
+    iosMinimumOSVersion,
+    permissions,
+    app,
+    appModules,
+    specs,
+    out: dir,
+  });
+  const result: Record<string, any> = {
+    dir,
+    modules: names,
+    appModules: own.map((m) => m.module),
+    views: views.map((v) => v.name),
+  };
+  const write = () => Object.assign(result, writeRegistration(dir, files));
+  if (pending) pending.push(write);
+  else write();
+  return result;
+}
+
+/** The build units of the used views on `target`'s host family: [{ name, unit }]. */
+export function viewUnits(root: string, catalog: any[], used: string[], target: string) {
+  return used
+    .map((name) => {
+      const entry = catalog.find((v) => v.name === name);
+      return { name, signature: entry?.signature, unit: entry && appViewUnit(root, entry, target) };
+    })
+    .filter((v) => v.unit);
+}
+
+/** The app's own source files in the bundle (from its source map), sorted. */
+export function appSources(chunks: any[], root: string): string[] {
+  const files = new Set<string>();
+  for (const chunk of chunks) {
+    for (const source of chunk.map?.sources ?? []) {
+      const abs = resolve(root, 'dist', source);
+      // Inside the app, outside node_modules: by path segments, so Windows paths (backslashes,
+      // where `root + '/'` never matched and the app's native calls went unrecorded) count too.
+      const rel = relative(root, abs);
+      const parts = rel.split(/[\\/]/);
+      if (rel && parts[0] !== '..' && !isAbsolute(rel) && !parts.includes('node_modules') && existsSync(abs))
+        files.add(abs);
+    }
+  }
+  return [...files].sort();
+}
+
+/** The packaged app's member signatures, from the same live calls as target support. */
+export function packageNative(pkg: any, uses: any[], target: string) {
+  const { errors, native } = checkUses(uses, {
+    schema: pkg.schema,
+    requires: pkg.requires,
+    packageName: pkg.name,
+    owned: (pkg.specs ?? []).map((s: any) => s.name),
+  });
+  throwErrors(
+    errors.map((e: any) => ({ ...e, column: 1, id: 'native-module' })),
+    target,
+  );
+  return native;
+}
+
+/**
+ * Per-member spec signatures (`requires.native`) for the app's own modules in `native/<name>/`
+ * (including registry modules with first-party names such as Clipboard, Linking, Share, Haptics).
+ * Only calls to modules with a spec in `native/` (or dynamic `native[expr]`) are checked here;
+ * host-injected modules without a local spec stay unchecked as before.
+ */
+export function appNative(specs: Map<string, any>, uses: any[], target: string): Record<string, string> | undefined {
+  if (!specs.size) return undefined;
+  const relevant = uses.filter((u: any) => u.module === null || specs.has(u.module));
+  if (!relevant.length) return undefined;
+  const { errors, native } = checkUses(relevant, {
+    schema: specsSchema([...specs.values()]),
+    packageName: 'this app',
+    owned: specs.keys(),
+  });
+  throwErrors(
+    errors.map((e: any) => ({ ...e, column: 1, id: 'native-module' })),
+    target,
+  );
+  return Object.keys(native).length ? native : undefined;
+}

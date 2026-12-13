@@ -1,0 +1,63 @@
+import { useState } from 'octane';
+
+// crypto.randomUUID() and crypto.getRandomValues() (tests/e2e/web-crypto) on every target, as in
+// Chromium: values from the OS random source, read in an event handler (a first render may not
+// read them: the bake must stay deterministic), and the web's errors.
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const COUNT = 200;
+
+/** The error's name, or 'none' when the call did not throw. */
+function thrown(call: () => unknown): string {
+  try {
+    call();
+    return 'none';
+  } catch (e) {
+    return (e as Error).name;
+  }
+}
+
+function generate() {
+  const ids = Array.from({ length: COUNT }, () => crypto.randomUUID());
+  const words = crypto.getRandomValues(new Uint32Array(64));
+  // Only the view's bytes: the guard bytes around a subarray stay zero.
+  const guarded = new Uint8Array(12);
+  crypto.getRandomValues(guarded.subarray(2, 10));
+  return {
+    first: ids[0],
+    uuids: `${ids.filter((id) => UUID_V4.test(id)).length} v4, ${new Set(ids).size} unique`,
+    words: `${new Set(words).size} distinct words`,
+    guards: `guards ${guarded[0]}${guarded[1]}${guarded[10]}${guarded[11]}`,
+    errors: [
+      thrown(() => crypto.getRandomValues(new Uint8Array(65536))),
+      thrown(() => crypto.getRandomValues(new Uint8Array(65537))),
+      thrown(() => crypto.getRandomValues(new Float32Array(4) as unknown as Uint8Array)),
+      thrown(() => crypto.getRandomValues([1, 2] as unknown as Uint8Array)),
+    ].join(' '),
+  };
+}
+
+export function App() @{
+  const [result, setResult] = useState<ReturnType<typeof generate> | null>(null);
+
+  <>
+    <style>
+      body { margin: 0 }
+      .page { display: flex; flex-direction: column; gap: 12px; padding: 80px 16px 16px; font-family: var(--font-sans, system-ui); font-size: 15px }
+      button { padding: 12px; font-size: 16px }
+    </style>
+    <main class="page">
+      <button onClick={() => setResult(generate())}>Generate</button>
+      @if (result) {
+        <>
+          <p>{result.first}</p>
+          <p>{result.uuids}</p>
+          <p>{result.words}</p>
+          <p>{result.guards}</p>
+          <p>{result.errors}</p>
+        </>
+      } @else {
+        <p>Not generated</p>
+      }
+    </main>
+  </>
+}

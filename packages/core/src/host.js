@@ -1,0 +1,52 @@
+// Framework-agnostic host & adapter contract shared by BakeNative renderers (`@bake-native/react`,
+// `@bake-native/octane`, and future renderers), `@bake-native/router-core`, and `bake-native`.
+export { BATCH_DIGEST, createBatchWriter } from './batch-wire.js';
+export { isRtl, resolveLocale, resolveWithSaved } from './locale.js';
+export { NO_DIRECT, getStyleOverlay, setStyleOverlay } from './direct-style.js';
+export { ABSOLUTE_FILL_OBJECT, createStyleEngine, passesThrough, validateStyleProperty } from './style.js';
+export { keyboardPhaseListener, revealFieldDelta, settledKeyboardHeight } from './platform.js';
+export { isSafeAreaEdge, safeAreaEdgesGuide, safeAreaStyle } from './safe-area.js';
+export { customViewBindings } from './views.js';
+export { imageFit, imageSource } from './image-props.js';
+export { transformFunctions, unitOpacity, viewRef, viewRefCallback, writtenStyle } from './view-ref.js';
+export { virtualFirst, virtualLast, virtualPool, virtualSlotRow } from './virtual-window.js';
+export { checkElement, issue, valueChecked } from './markup-support.js';
+export {
+  BAKED_PARAM_END,
+  BAKED_PARAM_SEP,
+  BAKED_PARAM_START,
+  NOT_FOUND_SCREEN,
+  __configureScreenRouter,
+  __resetScreenForTests,
+  __resolveRegisteredScreen,
+  buildRouteParams,
+  buildRouteSearch,
+  isBakePreview,
+  normalizeScreensConfig,
+  parseRoutePath,
+  parseWebQuery,
+  queryGroupOnWeb,
+  queryScreenOnWeb,
+  resolveActiveScreen,
+  resolveRouteComponent,
+  resolveScreen,
+  routeFrameFile,
+  savedGroupOnWeb,
+} from './screen.js';
+export { createAdoptionSession } from './signal/adoption.js';
+export {
+  BAKED_MAGIC,
+  BAKED_VERSION,
+  HEADER_SIZE,
+  NODE_ROW_SIZE,
+  NO_PARENT,
+  STYLE_ROW_SIZE,
+  computeHbcIdentity,
+  encodeBaked,
+} from './signal/baked-format.js';
+export { createMockHost } from './signal/mock-host.js';
+export { composeBakeTransformMatrix, createSignalSession } from './signal/signal-driver.js';
+export * from './signal/style-keys.js';
+export * from './swift-ui/index.js';
+export { currentLocale, exposeState, installDevtools, onLocaleChange } from './devtools.js';
+export { runScenarios } from './native-scenarios.js';

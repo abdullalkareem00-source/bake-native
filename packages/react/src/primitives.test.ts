@@ -1,0 +1,331 @@
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+import { createElement as h, createRef, useLayoutEffect, useState } from 'react';
+import { readFileSync } from 'node:fs';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { transform } from '@bake-native/core';
+import { createSignalViewRefs } from '../../core/src/signal/view-ref.js';
+import { reactRenderer } from './native-reconciler.js';
+import { Pressable, Text, View } from './primitives.js';
+import { Modal, TextInput, defineCustomView } from './components.js';
+import { customViewTypeId } from '@bake-native/core';
+import { StyleSheet } from './style.js';
+
+test('a nested RN style array and Text subtree preserve spacing, inheritance and accessibility on web', () => {
+  const styles = StyleSheet.create({ card: { flex: 1, padding: 4, paddingHorizontal: 8 } });
+  const card = StyleSheet.compose(styles.card, [false, null, 0, '', { paddingRight: 12 }]);
+  assert.deepEqual(StyleSheet.flatten(card), { flex: 1, padding: 4, paddingHorizontal: 8, paddingRight: 12 });
+  const html = renderToStaticMarkup(
+    h(
+      View,
+      { nativeID: 'card', testID: 'summary', style: card },
+      h(
+        Text,
+        { accessibilityRole: 'header', style: { fontSize: 18, lineHeight: 22 } },
+        'Hello ',
+        h(Text, { style: { fontWeight: 'bold' } }, 'reader'),
+      ),
+    ),
+  );
+  assert.match(html, /id="card"/);
+  assert.match(html, /data-testid="summary"/);
+  assert.match(html, /role="heading"/);
+  for (const declaration of [
+    'flex-grow:1',
+    'flex-basis:0',
+    'padding-left:8px',
+    'padding-top:4px',
+    'padding-right:12px',
+    'font-size:1.125rem',
+    'line-height:1.375rem',
+  ]) {
+    assert.ok(html.includes(declaration), declaration);
+  }
+  assert.match(html, /Hello <span style="font-weight:bold">reader<\/span>/);
+});
+
+test('primitives.css gives View, Text and TextInput their defaults with no specificity, found by tag on native and by class on the web', () => {
+  const css = readFileSync(new URL('./primitives.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = new Map(
+    [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(([, selector, body]) => [
+      selector.trim(),
+      body
+        .split(';')
+        .map((d) => d.trim())
+        .filter(Boolean)
+        .map((d) => d.replace(/\s*:\s*/, ':'))
+        .sort(),
+    ]),
+  );
+  // :where(): a class of the app that sets the same property wins, as over a browser's defaults.
+  assert.deepEqual(
+    [...rules.keys()],
+    [
+      ':where(bake-container, .bake-view)',
+      ':where(bake-text:not(bake-text bake-text), .bake-text)',
+      ':where(.bake-textinput)',
+    ],
+  );
+  // A TextInput's box is its border box with no margin, padding or border of its own (React
+  // Native: `height: 36` is 36 tall), not a browser input's.
+  assert.deepEqual(rules.get(':where(.bake-textinput)'), [
+    'border-style:solid',
+    'border-width:0',
+    'box-sizing:border-box',
+    'margin:0',
+    'padding:0',
+  ]);
+  assert.deepEqual(rules.get(':where(bake-container, .bake-view)'), [
+    'align-content:flex-start',
+    'border-style:solid',
+    'border-width:0',
+    'box-sizing:border-box',
+    'display:flex',
+    'flex-direction:column',
+    'flex-shrink:0',
+    'min-height:0',
+    'min-width:0',
+    'position:relative',
+  ]);
+  assert.deepEqual(rules.get(':where(bake-text:not(bake-text bake-text), .bake-text)'), [
+    'border-style:solid',
+    'border-width:0',
+    'box-sizing:border-box',
+    'display:block',
+    'flex-shrink:0',
+    'font-family:system-ui',
+    'font-size:0.875rem',
+    'min-width:0',
+    'position:relative',
+    'white-space:pre-wrap',
+  ]);
+  // The web: the class the sheet selects, before the app's own, and no inline default.
+  assert.equal(renderToStaticMarkup(h(View)), '<div class="bake-view"></div>');
+  assert.equal(renderToStaticMarkup(h(View, { className: 'pin' })), '<div class="bake-view pin"></div>');
+  assert.equal(renderToStaticMarkup(h(Text, null, 'label')), '<span class="bake-text">label</span>');
+  assert.match(
+    renderToStaticMarkup(h(TextInput, { style: { height: 36 } })),
+    /^<input class="bake-textinput" style="height:36px"/,
+  );
+  // A Text inside a Text has none, on the web as in the selector.
+  assert.match(renderToStaticMarkup(h(Text, null, 'a ', h(Text, null, 'b'))), /a <span>b<\/span>/);
+});
+
+test('aria-hidden on a View hides its subtree as on a div; other values are refused', () => {
+  assert.equal(
+    renderToStaticMarkup(h(View, { 'aria-hidden': true }, h(Text, null, 'x'))),
+    '<div class="bake-view" aria-hidden="true"><span class="bake-text">x</span></div>',
+  );
+  assert.match(renderToStaticMarkup(h(View, { 'aria-hidden': 'false' })), /aria-hidden="false"/);
+  assert.throws(() => renderToStaticMarkup(h(View, { 'aria-hidden': 1 })), /aria-hidden must be a boolean/);
+  assert.throws(() => renderToStaticMarkup(h(Text, { 'aria-hidden': true })), /Unsupported Text prop "aria-hidden"/);
+});
+
+test('native activation updates the RN screen, then disabling the button removes its listener', () => {
+  const batches = [];
+  let activations = 0;
+  function Screen() {
+    const [complete, setComplete] = useState(false);
+    return h(
+      Pressable,
+      {
+        testID: 'save',
+        disabled: complete,
+        accessibilityHint: 'Saves your edits',
+        onPress(event) {
+          assert.equal(event.type, 'press');
+          activations++;
+          setComplete(true);
+        },
+      },
+      h(Text, null, complete ? 'Saved' : 'Save'),
+    );
+  }
+  const root = reactRenderer.createRoot({
+    id: 'native',
+    events: { classify: (name) => name === 'onClick' && { type: 'click', priority: 'discrete' } },
+    updates: { classify: () => 'update' },
+    prepareBatch: (_container, batch) => ({ apply: () => batches.push(batch) }),
+  });
+  root.render(Screen, {});
+  const commands = batches[0].commands;
+  const button = commands.find((c) => c.op === 'create' && c.type === 'button');
+  assert.equal(button.props['aria-description'], 'Saves your edits');
+  assert.equal(button.props['data-testid'], 'save');
+  const id = commands.find((c) => c.op === 'event' && c.id === button.id && c.type === 'click').listener.id;
+  root.dispatchEvent(id, { type: 'click' });
+  assert.ok(
+    batches[1].commands.some(
+      (c) => c.op === 'update' && c.id === button.id && c.props.disabled && c.props['aria-disabled'] === 'true',
+    ),
+  );
+  assert.ok(batches[1].commands.some((c) => c.op === 'update' && c.props.value === 'Saved'));
+  assert.ok(batches[1].commands.some((c) => c.op === 'event' && c.listener === null && c.id === button.id));
+  root.dispatchEvent(id, { type: 'click' });
+  assert.equal(activations, 1);
+  root.dispose();
+});
+
+test('unsupported runtime input fails with a supported rewrite', () => {
+  assert.throws(() => renderToStaticMarkup(h(Pressable, { onLongPress() {} })), /onLongPress.*onPress/);
+  assert.throws(() => renderToStaticMarkup(h(View, { style: [{}, { fontSize: 22 }] })), /fontSize.*Text/);
+  assert.throws(() => StyleSheet.create({ title: { fontWeight: 'heavy' } }), /fontWeight.*bold/);
+});
+
+test('View takes a CSS transform string of the functions the core draws', () => {
+  const html = renderToStaticMarkup(h(View, { style: { transform: 'translate(4px, 8px) rotate(45deg)' } }));
+  assert.match(html, /transform:translate\(4px, 8px\) rotate\(45deg\)/);
+  assert.throws(
+    () => renderToStaticMarkup(h(View, { style: { transform: 'skewX(10deg)' } })),
+    /transform.*translate\(4px, 8px\)/,
+  );
+  assert.throws(
+    () => renderToStaticMarkup(h(View, { style: { transform: [{ translateX: 4 }] } })),
+    /transform.*translate\(4px, 8px\)/,
+  );
+});
+
+test('a measured Pressable replaces the baked placeholder and stops listening when pressed', () => {
+  const batches = [];
+  const received = [];
+  function Screen() {
+    const [watch, setWatch] = useState(true);
+    const [label, setLabel] = useState('Waiting for layout');
+    const measure = (event) => {
+      received.push(event);
+      const { x, y, width, height } = event.nativeEvent.layout;
+      setLabel([x, y, width, height].join(','));
+    };
+    return h(
+      Pressable,
+      { onLayout: watch ? measure : undefined, onPress: () => setWatch(false) },
+      h(Text, null, label),
+    );
+  }
+  const root = reactRenderer.createRoot({
+    id: 'native',
+    events: { classify: (name) => ({ onParentLayout: { type: 'parentlayout' }, onClick: { type: 'click' } })[name] },
+    updates: { classify: () => 'update' },
+    prepareBatch: (_container, batch) => ({ apply: () => batches.push(batch) }),
+  });
+  try {
+    root.render(Screen, {});
+    const commands = batches[0].commands;
+    assert.ok(commands.some((c) => c.op === 'create' && c.props.value === 'Waiting for layout'));
+    const button = commands.find((c) => c.op === 'create' && c.type === 'button');
+    const listener = (type) =>
+      commands.find((c) => c.op === 'event' && c.id === button.id && c.type === type).listener.id;
+    const frame = { x: 8, y: 14, width: 96, height: 32 };
+    const payload = { type: 'layout', target: button.id, ...frame };
+    const layoutId = listener('parentlayout');
+    root.dispatchEvent(layoutId, payload);
+    assert.deepEqual(received, [{ type: 'layout', nativeEvent: { target: button.id, layout: frame } }]);
+    assert.ok(batches.at(-1).commands.some((c) => c.op === 'update' && c.props.value === '8,14,96,32'));
+    root.dispatchEvent(listener('click'), { type: 'click' });
+    assert.ok(
+      batches.at(-1).commands.some((c) => c.op === 'event' && c.type === 'parentlayout' && c.listener === null),
+    );
+    root.dispatchEvent(layoutId, { ...payload, width: 129 });
+    assert.equal(received.length, 1);
+  } finally {
+    root.dispose();
+  }
+});
+
+test('View forwards the signal ref across renders and clears object and callback refs on unmount', () => {
+  const batches = [];
+  const writes = [];
+  const handles = new Map();
+  globalThis.__bakeViewRefs = createSignalViewRefs({
+    setTransformDirect: (id, value) => writes.push([id, String(value)]),
+    setOpacityDirect: (id, value) => writes.push([id, value]),
+  });
+  const root = reactRenderer.createRoot({
+    id: 'native',
+    events: { classify: () => null },
+    updates: { classify: () => 'update' },
+    prepareBatch: (_container, batch) => ({
+      apply() {
+        batches.push(batch);
+      },
+    }),
+    getPublicInstance(_container, id) {
+      if (!handles.has(id)) handles.set(id, { id });
+      return handles.get(id);
+    },
+  });
+  const ball = createRef<any>();
+  const seen = [];
+  function Screen({ faded, shown = true }) {
+    useLayoutEffect(() => {
+      ball.current?.setTransform(transform().translate(4, 8));
+    }, []);
+    return shown
+      ? h(
+          View,
+          { ref: ball, testID: 'ball', style: { opacity: faded ? 0.2 : 1 } },
+          h(View, {
+            ref: (view) => {
+              seen.push(view);
+            },
+          }),
+        )
+      : null;
+  }
+  try {
+    root.render(Screen, { faded: false });
+    const created = batches[0].commands.find((c) => c.op === 'create' && c.props['data-testid'] === 'ball');
+    assert.equal(created.type, 'div');
+    assert.equal(created.props.style.isolation, 'isolate', 'a written View is a stacking context');
+    assert.equal(typeof ball.current.setTransform, 'function');
+    assert.equal(typeof ball.current.setOpacity, 'function');
+    assert.equal(seen.length, 1, 'a callback ref gets its ViewRef');
+    ball.current.setOpacity(0.5);
+    assert.deepEqual(writes, [
+      [created.id, 'translate(4px, 8px)'],
+      [created.id, 0.5],
+    ]);
+    const handle = ball.current;
+    root.render(Screen, { faded: true });
+    assert.equal(ball.current, handle);
+    root.render(Screen, { shown: false });
+    assert.equal(ball.current, null);
+    assert.equal(seen.at(-1), null);
+  } finally {
+    root.dispose();
+    delete globalThis.__bakeViewRefs;
+  }
+});
+
+test('only View takes a ref; the web markup of a written View isolates it', () => {
+  const ref = createRef();
+  assert.match(renderToStaticMarkup(h(View, { ref, style: { opacity: 0.5 } })), /isolation:isolate/);
+  assert.doesNotMatch(renderToStaticMarkup(h(View, { style: { opacity: 0.5 } })), /isolation/);
+  assert.throws(
+    () => renderToStaticMarkup(h(Text, { ref }, 'x')),
+    /Unsupported Text prop "ref"\. Wrap the Text in a View and put the ref on that View\./,
+  );
+  assert.throws(() => renderToStaticMarkup(h(Pressable, { ref })), /Unsupported Pressable prop "ref"/);
+  assert.throws(() => renderToStaticMarkup(h(View, { ref: 'ball' })), /ref must be a ref object or a callback/);
+});
+
+test('defineCustomView uses deterministic customViewTypeId and renders web implementation cleanly', () => {
+  const DemoView = defineCustomView({
+    name: 'EnrichedMarkdown',
+    serializePayload: (p) => ({ markdown: p.markdown }),
+    renderWeb: (p) => h('article', { 'data-testid': p.testID }, p.markdown),
+  });
+  assert.equal(DemoView.customTypeId, customViewTypeId('EnrichedMarkdown'));
+  assert.equal(DemoView.displayName, 'EnrichedMarkdown');
+  const html = renderToStaticMarkup(h(DemoView, { markdown: '# Hello', testID: 'md-web' }));
+  assert.equal(html, '<article data-testid="md-web"># Hello</article>');
+});
+
+test('Modal fills the viewport via position:fixed regardless of nesting', () => {
+  const html = renderToStaticMarkup(h(Modal, { visible: true, transparent: true }, h(View, null, 'Sheet')));
+  assert.match(html, /position:fixed/);
+  assert.match(html, /top:0/);
+  assert.match(html, /bottom:0/);
+  assert.match(html, /left:0/);
+  assert.match(html, /right:0/);
+});

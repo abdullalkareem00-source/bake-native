@@ -1,0 +1,2 @@
+/* expect: css-nth-of */
+.a:nth-child(2 of .b) { color: red; }

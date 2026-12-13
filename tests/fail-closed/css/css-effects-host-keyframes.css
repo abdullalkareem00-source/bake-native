@@ -1,0 +1,3 @@
+/* expect: css-effects-host
+   target: android */
+@keyframes glow { to { box-shadow: 0 0 0 6px rgba(34, 197, 94, 0.25); } }

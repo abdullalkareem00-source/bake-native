@@ -1,0 +1,47 @@
+/* Inner scroll fixture. Fixed px heights, flex columns: no vh, no sticky / fixed. */
+html, body { margin: 0; }
+body { background-color: #f4f5f7; color: #1d2330; font-size: 15px; line-height: 20px; }
+.page { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+.head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.title { margin: 0; font-size: 22px; line-height: 28px; font-weight: 700; }
+.status { margin: 0; color: #5b6475; }
+.list {
+  height: 220px;
+  overflow-y: auto;
+  border: 1px solid #d5d9e0;
+  border-radius: 12px;
+  background-color: #ffffff;
+  padding: 4px 0;
+}
+.row { display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 14px; border-bottom: 1px solid #eef0f3; }
+.row-n { width: 28px; color: #8a93a3; }
+.row-label { flex: 1; }
+.strip { display: flex; gap: 10px; overflow-x: auto; padding: 4px 2px; }
+.card {
+  flex: 0 0 140px;
+  height: 88px;
+  border-radius: 12px;
+  background-color: #2f6fed;
+  color: #ffffff;
+  padding: 12px;
+  box-sizing: border-box;
+  font-weight: 700;
+}
+.panel {
+  height: 200px;
+  overflow-y: auto;
+  border-radius: 12px;
+  background-color: #e8ecf3;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.panel > * { flex-shrink: 0; }
+.panel-text { margin: 0; }
+.chips { display: flex; gap: 8px; overflow-x: auto; flex: 0 0 auto; }
+.chip { flex: 0 0 auto; padding: 6px 12px; border-radius: 16px; background-color: #ffffff; }
+.field { flex: 0 0 auto; height: 36px; padding: 0 10px; border: 1px solid #b9c0cc; border-radius: 8px; background-color: #ffffff; font-size: 15px; }
+.spacer { height: 900px; border-radius: 12px; background-color: #dfe3ea; padding: 12px; box-sizing: border-box; color: #5b6475; }
+.tail { height: 120px; overflow-y: auto; border: 1px solid #d5d9e0; border-radius: 12px; background-color: #ffffff; }
+.tail-row { height: 36px; padding: 8px 14px; box-sizing: border-box; border-bottom: 1px solid #eef0f3; }

@@ -1,0 +1,674 @@
+import { test } from 'vitest';
+import assert from 'node:assert/strict';
+import React, { useRef, useState } from 'react';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  computeHbcIdentity,
+  createMockHost,
+  encodeBaked,
+  HANDLER_CHANGE,
+  HANDLER_FOCUS,
+  HANDLER_INPUT,
+  HANDLER_KEY,
+  HANDLER_SUBMIT,
+  STYLE_KEY,
+  TAG_ID,
+  UNIT_POINT,
+} from '@bake-native/core/host';
+import { createRenderer, List } from '@bake-native/react/signal';
+import {
+  ActivityIndicator,
+  CustomView,
+  Dimensions,
+  ImageBackground,
+  Modal,
+  Platform,
+  Pressable,
+  SafeAreaView,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from '../index.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(here, '../../../..');
+
+test('hydrateRoot adopts baked tree with viewsCreatedOnAdopt === 0 and dispatches press updates', async () => {
+  // Phase 1: Bake pass
+  const bakerBn = createMockHost();
+  const baker = createRenderer(bakerBn);
+
+  function CounterApp() {
+    const [n, setN] = useState(0);
+    return React.createElement(
+      View,
+      { style: [{ flex: 1 }, { paddingHorizontal: 16 }] },
+      React.createElement(
+        Pressable,
+        { onPress: () => setN((x) => x + 1), style: { height: 44 } },
+        React.createElement(Text, { style: { width: 120, height: 24 } }, `Count: ${n}`),
+      ),
+    );
+  }
+
+  baker.createRoot().render(React.createElement(CounterApp));
+  const bakedCount = bakerBn._stats.nodesCreated;
+  assert.equal(bakedCount, 3);
+
+  // Phase 2: Hydrate against the baked tree
+  const liveBn = createMockHost({ initialTree: bakerBn.root() });
+  const live = createRenderer(liveBn);
+  const res = live.hydrateRoot(React.createElement(CounterApp), { hydrationStrategy: 'load' });
+  await new Promise<void>((r) => queueMicrotask(r));
+
+  assert.equal(res.hydrated, true);
+  assert.equal(liveBn._stats.nodesCreated, 0, 'viewsCreatedOnAdopt MUST be 0');
+
+  // Phase 3: Dispatch press event -> updates text directly in place without creating nodes
+  const pressNode = bakerBn.root().children[0].children[0];
+  const txtNode = pressNode.children[0];
+  assert.equal(txtNode.text, 'Count: 0');
+  assert.equal(live.dispatch(liveBn.key(pressNode), 'press', 0), 1);
+  assert.equal(txtNode.text, 'Count: 1');
+  assert.equal(liveBn._stats.nodesCreated, 0);
+});
+
+test('hydrateRoot structural mismatch falls back cleanly via clearContainer', () => {
+  const bakerBn = createMockHost();
+  globalThis.__bn = bakerBn;
+  const baker = createRenderer(bakerBn);
+  baker.createRoot().render(React.createElement(View, null, React.createElement(Text, null, 'Old')));
+
+  const liveBn = createMockHost({ initialTree: bakerBn.root() });
+  globalThis.__bn = liveBn;
+  const live = createRenderer(liveBn);
+  live.hydrateRoot(React.createElement('div', null, React.createElement('span', null, 'New structure')), {
+    onRecoverableError() {},
+  });
+
+  assert.ok(liveBn._stats.clearCalls >= 1, 'structural mismatch must clearContainer');
+  assert.ok(liveBn._stats.nodesCreated > 0, 'fresh nodes created after fallback');
+});
+
+test('RN drop-in APIs: StyleSheet, List per-slot onBind/onUnbind, Switch, TextInput, Modal, mixed Web+RN', () => {
+  const bn = createMockHost();
+  globalThis.__bn = bn;
+  const renderer = createRenderer(bn);
+  const styles = StyleSheet.create({
+    box: { flex: 1, paddingHorizontal: 12 },
+    active: { backgroundColor: '#2563eb' },
+  });
+  assert.equal(StyleSheet.absoluteFillObject.position, 'absolute');
+  assert.ok(StyleSheet.hairlineWidth > 0 && StyleSheet.hairlineWidth <= 1);
+  assert.equal(Platform.select({ macos: 'mac', default: 'other' }), 'mac');
+  assert.ok(Dimensions.get('window').width > 0);
+
+  const items = Array.from({ length: 500 }, (_, i) => ({ id: i, label: `Row ${i}` }));
+  let lastInput = '';
+  let lastSwitch = false;
+  let lastPressed = -1;
+
+  function Screen() {
+    const [open, setOpen] = useState(true);
+    const isActive = true;
+    return React.createElement(
+      SafeAreaView,
+      { style: [styles.box, isActive && styles.active] },
+      React.createElement(
+        'div',
+        { className: 'web-card', style: { paddingVertical: 8 } },
+        React.createElement('span', null, 'Mixed Web'),
+      ),
+      React.createElement(TextInput, {
+        placeholder: 'Search',
+        onChangeText: (t) => {
+          lastInput = t;
+        },
+      }),
+      React.createElement(Switch, {
+        value: false,
+        onValueChange: (v) => {
+          lastSwitch = v;
+        },
+      }),
+      React.createElement(ActivityIndicator, { size: 'small' }),
+      React.createElement(List, {
+        data: items,
+        itemHeight: 64,
+        renderItem: ({ item }) =>
+          React.createElement(
+            TouchableOpacity,
+            {
+              onPress: () => {
+                lastPressed = item.id;
+              },
+            },
+            React.createElement(Text, null, item.label),
+          ),
+      }),
+      React.createElement(
+        Modal,
+        { visible: open, onRequestClose: () => setOpen(false) },
+        React.createElement(Text, null, 'Modal body'),
+      ),
+    );
+  }
+
+  renderer.createRoot().render(React.createElement(Screen));
+
+  const root = bn.root().children[0];
+  assert.equal(root.kind, TAG_ID.SafeAreaView);
+  assert.equal(root.styles.get(STYLE_KEY.paddingLeft).value, 12);
+  assert.equal(root.styles.get(STYLE_KEY.backgroundColor).value, 0xff2563eb);
+
+  // Web div child coexists with RN inline style
+  const webDiv = root.children[0];
+  assert.equal(webDiv.kind, TAG_ID.div);
+  assert.equal(webDiv.className, 'web-card');
+  assert.equal(webDiv.styles.get(STYLE_KEY.paddingTop).value, 8);
+
+  // TextInput & Switch events
+  const inputNode = root.children[1];
+  const switchNode = root.children[2];
+  assert.equal(renderer.dispatch(bn.key(inputNode), 'input', 0, 'bitcoin'), 1);
+  assert.equal(lastInput, 'bitcoin');
+  assert.equal(renderer.dispatch(bn.key(switchNode), 'change', 1), 1);
+  assert.equal(lastSwitch, true);
+
+  // Native list recycler: 20 pooled slots + per-slot onBind(slot 0 -> row 150) updates ONLY slot 0!
+  const listNode = root.children[4];
+  assert.equal(listNode.kind, TAG_ID.List);
+  assert.equal(listNode.styles.get(STYLE_KEY.listItemCount).value, 500);
+  assert.equal(listNode.styles.get(STYLE_KEY.listItemHeight).value, 64);
+  assert.equal(listNode.children.length, 20);
+
+  const slot0 = listNode.children[0];
+  const slot0TextBefore = slot0.children[0].children[0].text;
+  assert.equal(slot0TextBefore, 'Row 0');
+
+  const slot = 0;
+  const packedBind = slot * 16777216 + 150;
+  assert.equal(renderer.dispatch(bn.key(listNode), 'bind', packedBind), 1);
+  assert.equal(slot0.children[0].children[0].text, 'Row 150');
+  assert.equal(renderer.dispatch(bn.key(slot0.children[0]), 'press', 0), 1);
+  assert.equal(lastPressed, 150);
+
+  // Modal dismiss event hides modal
+  const modalNode = root.children[5];
+  assert.equal(modalNode.kind, TAG_ID.Modal);
+  assert.equal(modalNode.modalOpen, true);
+  assert.equal(renderer.dispatch(bn.key(modalNode), 'dismiss', 0), 1);
+});
+
+test('JS-written BN2B .baked loads on real Rust bake-core + Hermes via bake-headless with viewsCreatedOnAdopt === 0', () => {
+  const targetDir = process.env.CARGO_TARGET_DIR || join(repoRoot, 'native/rust/target');
+  const binPath = join(targetDir, 'debug', process.platform === 'win32' ? 'bake_headless.exe' : 'bake_headless');
+  if (!existsSync(binPath)) {
+    return; // skip if Rust headless binary not built yet
+  }
+  const bn = createMockHost();
+  const rootBox = bn.create(TAG_ID.View);
+  bn.style(rootBox, STYLE_KEY.flex, 1, UNIT_POINT);
+  const txt = bn.create(TAG_ID.Text);
+  bn.style(txt, STYLE_KEY.width, 140, UNIT_POINT);
+  bn.style(txt, STYLE_KEY.height, 24, UNIT_POINT);
+  bn.text(txt, 'Cross-Checked JS->Rust');
+  bn.insert(rootBox, txt, null);
+  bn.insert(bn.root(), rootBox, null);
+
+  const dir = mkdtempSync(join(tmpdir(), 'bn2-cross-'));
+  const bakedPath = join(dir, 'app.baked');
+  const bundlePath = join(dir, 'app.js');
+  const bundleSrc = `
+    var tree = __bn.takeHydrationTree();
+    if (!tree || tree.children.length !== 1) throw new Error('missing baked tree');
+    var t = tree.children[0].children[0].h;
+    __bn.text(t, 'Cross-Checked JS->Rust');
+    __bn.commit();
+  `;
+  const bundleBytes = new TextEncoder().encode(bundleSrc);
+  const hbcId = computeHbcIdentity(bundleBytes);
+  writeFileSync(bakedPath, encodeBaked(bn.root(), { refWidth: 390, refHeight: 844, hbcIdentity: hbcId }));
+  writeFileSync(bundlePath, bundleBytes);
+
+  const out = execFileSync(binPath, ['--bundle', bundlePath, '--baked', bakedPath], { encoding: 'utf8' });
+  const parsed = JSON.parse(out.trim());
+  assert.equal(parsed.bakedLoaded, true);
+  assert.equal(parsed.viewsBeforeHermes, 2);
+  assert.equal(parsed.viewsCreatedOnAdopt, 0, 'JS-encoded .baked must adopt with 0 views created on real Hermes!');
+});
+
+test('reconciler DOM event bubbling, target/currentTarget, JSON keydown, submit, input, and stopPropagation', async () => {
+  const bn = createMockHost();
+  const renderer = createRenderer(bn);
+
+  const log = [];
+  let formRefVal = null;
+  let fieldRefVal = null;
+  let stopNextKey = false;
+  let capturedPostDispatch = [];
+
+  function FormApp() {
+    const formRef = useRef(null);
+    const fieldRef = useRef(null);
+    return React.createElement(
+      'form',
+      {
+        id: 'login-form',
+        ref: (el) => {
+          formRef.current = el;
+          formRefVal = el;
+        },
+        'data-testid': 'form',
+        'data-form-role': 'primary',
+        onFocus: (e) => {
+          log.push({
+            at: 'form:focus',
+            sameTarget: e.target === fieldRef.current,
+            sameCurrent: e.currentTarget === formRef.current,
+            targetId: e.target.id,
+            currentId: e.currentTarget.id,
+            datasetRole: e.currentTarget.dataset.formRole,
+            attrTestId: e.currentTarget.getAttribute('data-testid'),
+            tagName: e.currentTarget.tagName,
+          });
+          capturedPostDispatch.push(e);
+        },
+        onKeyDown: (e: any) => {
+          log.push({
+            at: 'form:keydown',
+            sameTarget: e.target === fieldRef.current,
+            sameCurrent: e.currentTarget === formRef.current,
+            key: e.key,
+            code: e.code,
+            keyCode: e.keyCode,
+            value: e.target.value,
+          });
+        },
+        onSubmit: (e) => {
+          log.push({
+            at: 'form:submit',
+            sameCurrent: e.currentTarget === formRef.current,
+            value: e.target.value,
+          });
+        },
+      },
+      React.createElement('input', {
+        id: 'email-field',
+        type: 'email',
+        defaultValue: 'init',
+        ref: (el) => {
+          fieldRef.current = el;
+          fieldRefVal = el;
+        },
+        onFocus: (e) => {
+          log.push({
+            at: 'field:focus',
+            sameTarget: e.target === fieldRef.current,
+            sameCurrent: e.currentTarget === fieldRef.current,
+            type: e.target.type,
+            tagName: e.target.tagName,
+          });
+        },
+        onInput: (e: any) => {
+          log.push({
+            at: 'field:input',
+            sameTarget: e.target === fieldRef.current,
+            sameCurrent: e.currentTarget === fieldRef.current,
+            value: e.target.value,
+            currentValue: e.currentTarget.value,
+          });
+        },
+        onKeyDown: (e: any) => {
+          log.push({
+            at: 'field:keydown',
+            sameTarget: e.target === fieldRef.current,
+            sameCurrent: e.currentTarget === fieldRef.current,
+            key: e.key,
+            code: e.code,
+            keyCode: e.keyCode,
+            value: e.target.value,
+          });
+          if (stopNextKey) e.stopPropagation();
+        },
+        onSubmit: (e) => {
+          log.push({
+            at: 'field:submit',
+            sameTarget: e.target === fieldRef.current,
+            sameCurrent: e.currentTarget === fieldRef.current,
+            value: e.target.value,
+          });
+        },
+      }),
+      React.createElement('input', {
+        type: 'checkbox',
+        onChange: (e) => {
+          log.push({ at: 'check:change', checked: e.target.checked, currentChecked: e.currentTarget.checked });
+        },
+      }),
+    );
+  }
+
+  renderer.createRoot().render(React.createElement(FormApp));
+
+  const formNode = bn.root().children[0];
+  const fieldNode = formNode.children[0];
+  const checkNode = formNode.children[1];
+
+  // Verify handler bitmasks
+  assert.ok((formNode.handlers & HANDLER_FOCUS) !== 0, 'form registers HANDLER_FOCUS');
+  assert.ok((formNode.handlers & HANDLER_KEY) !== 0, 'form registers HANDLER_KEY');
+  assert.ok((formNode.handlers & HANDLER_SUBMIT) !== 0, 'form registers HANDLER_SUBMIT');
+  assert.ok((fieldNode.handlers & HANDLER_INPUT) !== 0, 'field registers HANDLER_INPUT');
+  assert.ok((fieldNode.handlers & HANDLER_KEY) !== 0, 'field registers HANDLER_KEY');
+  assert.ok((checkNode.handlers & HANDLER_CHANGE) !== 0, 'checkbox registers HANDLER_CHANGE');
+
+  // Verify stable DOM wrapper & defaultValue
+  assert.ok(formRefVal && fieldRefVal);
+  assert.equal(fieldRefVal.value, 'init');
+
+  // 1. Focus bubbles from field -> form with accurate target & currentTarget
+  assert.equal(renderer.dispatch(bn.key(fieldNode), 'focus', 0), 1);
+  assert.equal(log.length, 2);
+  assert.deepEqual(log[0], {
+    at: 'field:focus',
+    sameTarget: true,
+    sameCurrent: true,
+    type: 'email',
+    tagName: 'INPUT',
+  });
+  assert.deepEqual(log[1], {
+    at: 'form:focus',
+    sameTarget: true,
+    sameCurrent: true,
+    targetId: 'email-field',
+    currentId: 'login-form',
+    datasetRole: 'primary',
+    attrTestId: 'form',
+    tagName: 'FORM',
+  });
+  // currentTarget MUST be null after dispatch completes
+  assert.equal(capturedPostDispatch[0].currentTarget, null);
+
+  // 2. Input updates target.value
+  log.length = 0;
+  assert.equal(renderer.dispatch(bn.key(fieldNode), 'input', 0, 'alice@example.com'), 1);
+  assert.deepEqual(log, [
+    {
+      at: 'field:input',
+      sameTarget: true,
+      sameCurrent: true,
+      value: 'alice@example.com',
+      currentValue: 'alice@example.com',
+    },
+  ]);
+
+  // 3. Keydown JSON payload parses key/code/keyCode/value and bubbles to form
+  log.length = 0;
+  const keyJson = JSON.stringify({ key: 'Enter', code: 'Enter', keyCode: 13, value: 'alice@example.com!' });
+  assert.equal(renderer.dispatch(bn.key(fieldNode), 'keydown', 13, keyJson), 1);
+  assert.deepEqual(log, [
+    {
+      at: 'field:keydown',
+      sameTarget: true,
+      sameCurrent: true,
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      value: 'alice@example.com!',
+    },
+    {
+      at: 'form:keydown',
+      sameTarget: true,
+      sameCurrent: true,
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      value: 'alice@example.com!',
+    },
+  ]);
+
+  // 4. stopPropagation halts bubbling before form
+  log.length = 0;
+  stopNextKey = true;
+  assert.equal(
+    renderer.dispatch(bn.key(fieldNode), 'keydown', 27, JSON.stringify({ key: 'Escape', code: 'Escape', keyCode: 27 })),
+    1,
+  );
+  assert.equal(log.length, 1);
+  assert.equal(log[0].at, 'field:keydown');
+  stopNextKey = false;
+
+  // 5. Submit updates target.value and bubbles to parent form
+  log.length = 0;
+  assert.equal(renderer.dispatch(bn.key(fieldNode), 'submit', 0, 'final-text'), 1);
+  assert.deepEqual(log, [
+    { at: 'field:submit', sameTarget: true, sameCurrent: true, value: 'final-text' },
+    { at: 'form:submit', sameCurrent: true, value: 'final-text' },
+  ]);
+
+  // 6. Checkbox change updates boolean checked
+  log.length = 0;
+  assert.equal(renderer.dispatch(bn.key(checkNode), 'change', 1), 1);
+  assert.deepEqual(log, [{ at: 'check:change', checked: true, currentChecked: true }]);
+});
+
+test('reconciler onLayout flushes after commit and chains globalThis.__bnOnViewportChange', () => {
+  const prevHook = globalThis.__bnOnViewportChange;
+  let prevHookCalls = 0;
+  globalThis.__bnOnViewportChange = () => {
+    prevHookCalls++;
+  };
+
+  try {
+    const bn = createMockHost();
+    let currentRect = { x: 0, y: 0, width: 0, height: 0 };
+    bn.rect = () => currentRect;
+
+    const renderer = createRenderer(bn);
+    const layouts = [];
+
+    function Stage() {
+      return React.createElement('div', {
+        onLayout: (e: any) =>
+          layouts.push({ x: e.x, y: e.y, width: e.width, height: e.height, native: e.nativeEvent.layout }),
+      } as any);
+    }
+
+    const root = renderer.createRoot();
+    root.render(React.createElement(Stage));
+
+    // Initial 0x0 viewport should NOT fire onLayout
+    assert.equal(layouts.length, 0);
+
+    // Native finishes layoutSubviews / set_viewport -> calls __bnOnViewportChange
+    currentRect = { x: 0, y: 64, width: 390, height: 780 };
+    globalThis.__bnOnViewportChange(390, 844);
+    assert.equal(prevHookCalls, 1, 'existing __bnOnViewportChange hook must be chained');
+    assert.equal(layouts.length, 1);
+    assert.deepEqual(layouts[0], {
+      x: 0,
+      y: 64,
+      width: 390,
+      height: 780,
+      native: { x: 0, y: 64, width: 390, height: 780 },
+    });
+
+    // Unchanged rect should not re-fire
+    globalThis.__bnOnViewportChange(390, 844);
+    assert.equal(layouts.length, 1);
+
+    // Resized viewport fires again
+    currentRect = { x: 0, y: 44, width: 844, height: 346 };
+    globalThis.__bnOnViewportChange(844, 390);
+    assert.equal(layouts.length, 2);
+    assert.equal(layouts[1].width, 844);
+
+    // Unmount removes node from layoutEntries
+    root.unmount();
+    currentRect = { x: 0, y: 0, width: 100, height: 100 };
+    globalThis.__bnOnViewportChange(100, 100);
+    assert.equal(layouts.length, 2);
+  } finally {
+    globalThis.__bnOnViewportChange = prevHook;
+  }
+});
+
+test('reconciler forwards inline CSS env()/calc()/max()/min()/clamp()/var() via bn.attr(h, "style", ...)', () => {
+  const bn = createMockHost();
+  const renderer = createRenderer(bn);
+
+  function SafeScreen({ inset }) {
+    return React.createElement('div', {
+      style: inset
+        ? {
+            flex: 1,
+            paddingTop: 'env(safe-area-inset-top)',
+            paddingBottom: 'calc(env(safe-area-inset-bottom) + 8px)',
+            width: 'min(100%, 420px)',
+            color: 'var(--fg)',
+          }
+        : {
+            flex: 1,
+            paddingTop: 12,
+            color: '#111111',
+          },
+    });
+  }
+
+  const root = renderer.createRoot();
+  root.render(React.createElement(SafeScreen, { inset: true }));
+
+  const divNode = bn.root().children[0];
+  assert.equal(divNode.styles.get(STYLE_KEY.flex).value, 1);
+  assert.equal(
+    divNode.styles.has(STYLE_KEY.paddingTop),
+    false,
+    'env() paddingTop must not be encoded as numeric style',
+  );
+  assert.equal(divNode.styles.has(STYLE_KEY.color), false, 'var() color must not be encoded as transparent 0');
+  const styleAttr = divNode.attrs.get('style') || '';
+  assert.ok(
+    styleAttr.includes('padding-top:env(safe-area-inset-top);'),
+    `expected padding-top env(), got: ${styleAttr}`,
+  );
+  assert.ok(
+    styleAttr.includes('padding-bottom:calc(env(safe-area-inset-bottom) + 8px);'),
+    `expected padding-bottom calc(env()), got: ${styleAttr}`,
+  );
+  assert.ok(styleAttr.includes('width:min(100%, 420px);'), `expected width min(), got: ${styleAttr}`);
+  assert.ok(styleAttr.includes('color:var(--fg);'), `expected color var(), got: ${styleAttr}`);
+
+  // Updating back to plain numeric styles clears style attr and applies numeric styles
+  root.render(React.createElement(SafeScreen, { inset: false }));
+  assert.equal(divNode.attrs.has('style'), false, 'style attr cleared when CSS functions are removed');
+  assert.equal(divNode.styles.get(STYLE_KEY.paddingTop).value, 12);
+  assert.equal(divNode.styles.get(STYLE_KEY.color).value, 0xff111111);
+});
+
+test('resizing a textarea updates its row count without replacing the input', () => {
+  const bn = createMockHost();
+  const root = createRenderer(bn).createRoot();
+  root.render(React.createElement('textarea', { rows: 3 }));
+  const field = bn.root().children[0];
+  assert.equal(field.attrs.get('rows'), '3');
+  root.render(React.createElement('textarea', { rows: 1 }));
+  assert.equal(field.attrs.get('rows'), '1');
+});
+
+test('controlled text <input value onChange> receives keystrokes on input events without duplicate blur change', () => {
+  const bn = createMockHost();
+  const renderer = createRenderer(bn);
+  const seen = [];
+
+  function CodeForm() {
+    const [code, setCode] = React.useState('');
+    return React.createElement('input', {
+      value: code,
+      placeholder: '000000',
+      onChange: (e) => {
+        const next = e.target.value.replace(/\D/g, '').slice(0, 6);
+        seen.push(next);
+        setCode(next);
+      },
+    });
+  }
+
+  renderer.createRoot().render(React.createElement(CodeForm));
+  const inputNode = bn.root().children[0];
+  assert.ok((inputNode.handlers & HANDLER_INPUT) !== 0, 'text input with onChange must register HANDLER_INPUT');
+  assert.ok((inputNode.handlers & HANDLER_CHANGE) !== 0, 'text input with onChange must register HANDLER_CHANGE');
+
+  // Typing digits via native `input` events invokes React `onChange` and updates controlled value
+  assert.equal(renderer.dispatch(bn.key(inputNode), 'input', 0, '1'), 1);
+  assert.equal(renderer.dispatch(bn.key(inputNode), 'input', 0, '12a'), 1);
+  assert.equal(inputNode.attrs.get('value'), '12');
+  assert.deepEqual(seen, ['1', '12']);
+
+  // Blur `change` with the same value does not double-fire `onChange`
+  assert.equal(renderer.dispatch(bn.key(inputNode), 'change', 0, '12'), 1);
+  assert.deepEqual(seen, ['1', '12']);
+});
+
+test('CustomView creates customTypeId node, syncs customPayload, and delivers custom native events via onCustomEvent', () => {
+  const bn = createMockHost();
+  const prevBn = globalThis.__bn;
+  globalThis.__bn = bn;
+  try {
+    const renderer = createRenderer(bn);
+    const received: Array<{ type: string; detail: any }> = [];
+
+    function CameraHost({ active }: { active: boolean }) {
+      return React.createElement(CustomView, {
+        customTypeId: 201,
+        customPayload: { active, facing: 'back' },
+        onCustomEvent: (e: any) => received.push({ type: e.type, detail: e.detail }),
+        style: { flex: 1 },
+      });
+    }
+
+    const root = renderer.createRoot();
+    root.render(React.createElement(CameraHost, { active: true }));
+    const customNode = bn.root().children[0];
+    assert.equal(customNode.kind, TAG_ID.Custom);
+    assert.equal(customNode.customTypeId, 201);
+    assert.equal(customNode.customPayload, JSON.stringify({ active: true, facing: 'back' }));
+
+    assert.equal(
+      renderer.dispatch(
+        bn.key(customNode),
+        'barcodeScanned',
+        0,
+        JSON.stringify({ type: 'qr', data: 'codex-relay://pair?serverUrl=https://a.test' }),
+      ),
+      1,
+    );
+    assert.equal(
+      renderer.dispatch(
+        bn.key(customNode),
+        'permission',
+        0,
+        JSON.stringify({ granted: true, status: 'granted', canAskAgain: true }),
+      ),
+      1,
+    );
+    assert.deepEqual(received, [
+      { type: 'barcodeScanned', detail: { type: 'qr', data: 'codex-relay://pair?serverUrl=https://a.test' } },
+      { type: 'permission', detail: { granted: true, status: 'granted', canAskAgain: true } },
+    ]);
+
+    root.render(React.createElement(CameraHost, { active: false }));
+    assert.equal(customNode.customPayload, JSON.stringify({ active: false, facing: 'back' }));
+  } finally {
+    globalThis.__bn = prevBn;
+  }
+});

@@ -1,0 +1,173 @@
+---
+title: Images and video
+description: Share images and layout across five platforms. Play video on iOS, Android and the web.
+---
+
+<Availability scope="renderer" />
+
+## Choose Image or img [#images]
+
+Both React and Octane support `<Image>`, `<ImageBackground>` and `<img>` on phones, desktops and the web.
+Use `Image` for `source` and `resizeMode`, or `img` for `src` and CSS sizing.
+
+Save a picture as `src/cover.png`. Both examples show that picture twice and load an avatar from an HTTPS URL you supply.
+
+<FrameworkTabs label="Images">
+<FrameworkTab value="React">
+
+```tsx title="src/AlbumArt.tsx"
+import { Image } from '@bake-native/react';
+import cover from './cover.png';
+
+export function AlbumArt({ avatarUrl }: { avatarUrl: string }) {
+  return (
+    <>
+      <Image source={cover} resizeMode="contain" alt="Album cover" style={{ width: 96, height: 96 }} />
+      <Image source={{ uri: avatarUrl }} resizeMode="cover" alt="Artist" style={{ width: 48, height: 48 }} />
+      <img src={cover} width={320} height={180} alt="Album cover" style={{ objectFit: 'cover', borderRadius: 12 }} />
+    </>
+  );
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/AlbumArt.tsrx"
+import { Image } from '@bake-native/octane';
+import cover from './cover.png';
+
+export function AlbumArt(props) @{
+  <article>
+    <Image source={cover} resizeMode="contain" alt="Album cover" style={{ width: 96, height: 96 }} />
+    <Image source={{ uri: props.avatarUrl }} resizeMode="cover" alt="Artist" style={{ width: 48, height: 48 }} />
+    <img src={cover} width="320" height="180" alt="Album cover" loading="lazy"
+      style={{ objectFit: "cover", borderRadius: "12px" }} />
+  </article>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+Import `AlbumArt` in your root component. Render `<AlbumArt avatarUrl={avatarUrl} />` with an HTTPS image URL.
+[Launch the screen](/docs/quick-start#run-the-counter) to compare the cover and avatar on your platforms.
+
+| Feature | Behavior |
+|---|---|
+| **Sources & formats** | Local `./path` (content-hashed into `assets/`), `https://`, `data:image/…`; PNG, JPEG, WebP, GIF (frame 1), SVG (`image-format`/`image-missing`/`image-outside` fail builds) |
+| **Sizing & clipping** | Give remote images `width`/`height` or `aspect-ratio`; supports `resizeMode` (`cover`/`contain`/`stretch`/`center`), `object-fit`, `object-position`, `border-radius`, single-layer `background-image` |
+| **Loading & callbacks** | `loading` (`eager`/`lazy`) and `decoding` (`async`/`auto`/`sync`) accepted on `<img>` (honored on web; native decodes off-thread); `onLoad` / `onError` fire on `<img>`; React first screens still need visible text/foreground |
+
+### Network images on Android [#network-images-on-android]
+
+Android fetches images via `HttpURLConnection` (`INTERNET` declared automatically) and blocks cleartext `http://` by default.
+To permit a local dev host (such as `10.0.2.2`) in **debug builds only**, add `app/src/debug/res/xml/network_security_config.xml`:
+
+```xml title="app/src/debug/res/xml/network_security_config.xml"
+<network-security-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="false">10.0.2.2</domain>
+  </domain-config>
+</network-security-config>
+```
+
+Reference it from `app/src/debug/AndroidManifest.xml` with `android:networkSecurityConfig="@xml/network_security_config"`.
+
+## Play a video [#video]
+
+<Availability scope="renderer" targets="ios android web" />
+
+`<video>` plays local MP4/M4V/MOV (H.264/HEVC + AAC) and remote `https:` streams via **`AVPlayer`** (iOS), **`MediaPlayer`** (Android), and browser `<video>` (web).
+Desktop reserves space without playing the video. Save `intro.mp4` and `intro.png` in `src/media/` for this example.
+
+<FrameworkTabs label="Video">
+<FrameworkTab value="React">
+
+```tsx title="src/Clip.tsx"
+import { useRef, useState } from 'react';
+import intro from './media/intro.mp4';
+import poster from './media/intro.png';
+
+export function Clip() {
+  const video = useRef<HTMLVideoElement>(null);
+  const [time, setTime] = useState(0);
+  return (
+    <>
+      <video
+        ref={video} src={intro} poster={poster}
+        muted playsInline preload="metadata"
+        style={{ width: '100%', aspectRatio: '16 / 9', objectFit: 'cover', borderRadius: 12 }}
+        onTimeUpdate={(e) => setTime((e.target as HTMLVideoElement).currentTime)}
+        onEnded={() => console.log('done')}
+      />
+      <button onClick={() => video.current?.play()}>Play</button>
+      <button onClick={() => video.current?.pause()}>Pause</button>
+      <p>{`${time.toFixed(1)} s`}</p>
+    </>
+  );
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/Clip.tsrx"
+import { useRef, useState } from 'octane';
+import intro from './media/intro.mp4';
+import poster from './media/intro.png';
+
+export function Clip() @{
+  const video = useRef(null);
+  const [time, setTime] = useState(0);
+  <>
+    <video
+      ref={video} src={intro} poster={poster}
+      style={{ width: '100%', aspectRatio: '16 / 9', objectFit: 'cover', borderRadius: '12px' }}
+      muted playsInline preload="metadata"
+      onTimeUpdate={(e) => setTime(e.target.currentTime)}
+      onEnded={() => console.log('done')}
+    />
+    <button onClick={() => video.current.play()}>{'Play'}</button>
+    <button onClick={() => video.current.pause()}>{'Pause'}</button>
+    <p>{time.toFixed(1) + ' s'}</p>
+  </>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+Import `Clip` in your root component and render `<Clip />`. On iOS, Android or web, press **Play**, then **Pause**. The elapsed time should stop changing.
+
+This web preview uses the [BakeNative demo video](/videos/bakenative-every-platform.mp4).
+
+![Video example paused in Chromium at 1.5 seconds with Play and Pause buttons](/images/media-web.jpg)
+
+| Surface | Supported `<video>` APIs |
+|---|---|
+| **Attributes** | `src`, `poster`, `width`, `height`, `autoplay`, `muted`, `loop`, `playsInline`, `preload` (`auto`, `metadata`, `none`) |
+| **Events** | `onLoadedMetadata`, `onPlay`, `onPause`, `onEnded`, `onTimeUpdate` (≤ 250 ms), `onError` (`pause` fires before `ended`) |
+| **Ref & `event.target`** | `play()` (Promise), `pause()`, `currentTime` (read/seek), `duration`, `paused`, `ended`, `videoWidth`, `videoHeight`, `error` |
+| **Build errors** | `controls` (`attribute-controls`), `<source>`/`<track>` (`element-source`/`element-track`), `<audio>` (`element-audio`), WebM/Ogg (`video-format`), legacy `Video` (`view-video-removed`) |
+
+<Accordions type="single">
+<Accordion title="How are posters sized and which formats are unsupported?">
+
+- **Video sizing & hydration:** Uses CSS/HTML dimensions, else video natural size after `loadedmetadata` (or poster size before), else `300 × 150`. On cold start, `frame.baked` paints `poster` first; `BakeVideoView` attaches media and starts `autoplay` only after zero-view adoption completes.
+- **Not yet supported:** `srcset`/`<picture>`, multiple CSS background layers, `background-repeat: space|round`, `image-set()`, animated GIF/WebP playback, video PiP/fullscreen, and desktop `<video>` playback.
+
+</Accordion>
+</Accordions>
+
+## See the platforms in action
+
+<TeaserVideo video="platforms" />
+
+## Next steps
+
+<Cards>
+  <Card title="Styling, controls & refs" href="/docs/guides/styling-and-controls" description="CSS layout, inline SVG, custom fonts, and safe area" />
+  <Card title="Web APIs & networking" href="/docs/guides/web-apis#networking" description="Platform HTTP transports and fetch error semantics" />
+  <Card title="Instant first frame" href="/docs/concepts/instant-first-frame" description="How frame 0 paints before Hermes boots without recreating views" />
+</Cards>

@@ -1,0 +1,186 @@
+---
+title: Embed a screen or card
+description: Keep your native navigation, share data with an embedded screen and measure its startup cost.
+---
+
+<Availability scope="core" targets="ios android" />
+
+Embed the same React or Octane screen you use on desktop and web in an existing iOS or Android app. This is called **brownfield integration**.
+
+The host owns navigation, the app icon and the splash screen. Each `BakeNativeRootView` loads a bundle and has its own event handlers and modules.
+
+<Callout title="Sharing a project with a standalone app?">
+  Keep [`app`](/docs/reference/config#app) in `bake.config.ts` for standalone builds. An embedded screen leaves the host's branding unchanged.
+  Check the [feature ID](/docs/guides/binary-distribution#feature-identity) before exporting a package.
+</Callout>
+
+<Cards>
+  <Card title="Add a screen to iOS" href="/docs/guides/ios" description="Load your bundle from UIKit or SwiftUI." />
+  <Card title="Add a screen to Android" href="/docs/guides/android" description="Load assets from an activity or Jetpack Compose." />
+  <Card title="Give a feature to another team" href="/docs/guides/binary-distribution" description="Export a Swift package or an Android AAR." />
+  <Card title="Measure the cost" href="#embedding-cost" description="Compare startup and memory on real devices." />
+</Cards>
+
+## Send data in both directions [#example-an-order-screen]
+
+Start with a working screen from the iOS or Android guide. Set `root.initialProps` before loading for values available at launch.
+
+The saved first screen shows the default label. After mounting, read `host.props` in an effect.
+With `user` set to `"ada"`, the button should then show **ada**.
+
+For later changes, the host can send events. To call back into the host, declare a module.
+
+```ts title="native/order-screen/OrderScreen.native.ts"
+import type { Int, NativeModule } from '@bake-native/core';
+
+export interface OrderScreen extends NativeModule {
+  setTip(dollars: Int): void;
+}
+```
+
+Replace your root with the example below. Import only the interface and [check for the module](/docs/modules/system#optional) on each tap.
+The type import works without generating declarations.
+
+<FrameworkTabs label="Order screen">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+import { useEffect, useState } from 'react';
+import { host, NativeModuleRegistry } from '@bake-native/core';
+import type { OrderScreen } from '../native/order-screen/OrderScreen.native';
+
+export function App() {
+  const [speed, setSpeed] = useState('Standard');
+  const [user, setUser] = useState('Guest');
+  useEffect(() => { setUser(String(host.props.user ?? 'Guest')); }, []);
+  useEffect(() => host.on('speed', (value: unknown) => setSpeed(String(value))), []);
+  function tip() {
+    NativeModuleRegistry.get<OrderScreen>('OrderScreen')?.setTip(2);
+  }
+  return <button onClick={tip}>{user} · {speed} delivery · Tip $2</button>;
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+import { useEffect, useState } from 'octane';
+import { host, NativeModuleRegistry } from '@bake-native/core';
+import type { OrderScreen } from '../native/order-screen/OrderScreen.native';
+
+export function App() @{
+  const [speed, setSpeed] = useState('Standard');
+  const [user, setUser] = useState('Guest');
+  useEffect(() => { setUser(String(host.props.user ?? 'Guest')); }, []);
+  useEffect(() => host.on('speed', (value: unknown) => setSpeed(String(value))), []);
+  const tip = () => {
+    NativeModuleRegistry.get<OrderScreen>('OrderScreen')?.setTip(2);
+  };
+
+  <button onClick={tip}>{user} · {speed} delivery · Tip $2</button>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+Rebuild and recopy the bundle. Register the handler before loading it.
+Send the event from a native control after the embedded screen opens.
+
+<Tabs items={['iOS', 'Android']}>
+<Tab value="iOS">
+
+```swift
+root.registerModule("OrderScreen") { method, args in
+  if method == "setTip" { print("Tip", args) }
+  return nil
+}
+
+// In the native control's action
+root.sendEvent("speed", payload: "Express")
+```
+
+</Tab>
+<Tab value="Android">
+
+```kotlin
+root.registerModule("OrderScreen") { method, args ->
+    if (method == "setTip") android.util.Log.i("Order", "Tip $args")
+    null
+}
+
+// In the native control's click listener
+root.sendEvent("speed", "Express")
+```
+
+</Tab>
+</Tabs>
+
+Check that the button changes to **Express delivery**. Tap it and look for the tip amount in the host log.
+Use `registerAsyncModule` for slow operations and `registerModuleConstants` for read-only values.
+
+## Fit a card inside a scrolling page [#embedded-views-height-from-content]
+
+Set `fitsContent` before loading the bundle. Give the card a starting width and height.
+Use the callback to resize the container whenever its content changes.
+
+<Tabs items={['UIKit', 'Android Views']}>
+<Tab value="UIKit">
+
+```swift
+root.fitsContent = true
+root.onContentHeight = { [weak heightConstraint] points in
+  heightConstraint?.constant = points
+}
+```
+
+Use the container's height constraint. In SwiftUI, update a height binding in points instead.
+
+</Tab>
+<Tab value="Android Views">
+
+```kotlin
+root.fitsContent = true
+root.onContentHeight = { dp ->
+    root.post {
+        val pixels = (dp * root.resources.displayMetrics.density).toInt()
+        if (root.layoutParams.height != pixels) {
+            root.layoutParams = root.layoutParams.apply { height = pixels }
+        }
+    }
+}
+```
+
+In Compose, store the reported height in dp and apply it with `Modifier.height`.
+
+</Tab>
+</Tabs>
+
+Let the parent scroll. Avoid viewport-relative heights, fixed positioning and scroll listeners inside the card.
+
+## Measure embedding cost [#embedding-cost]
+
+Compare release builds on the same device with and without the embedded screen. Time the same host action until the first visible frame in each build and subtract the baseline. In the embedded build, `firstCommitMs` measures the snapshot commit alone.
+
+The charts show whole app measurements for a sample storefront. Your app's added cost depends on what it already loads.
+
+<Tabs items={['iPhone 12', 'Galaxy A18']}>
+<Tab value="iPhone 12">
+
+<ColdStartChart device="iphone12" />
+
+Check `root.onHydrated` for `firstCommitMs` and measure the memory footprint with Instruments.
+
+</Tab>
+<Tab value="Galaxy A18">
+
+<ColdStartChart device="galaxyA18" />
+
+Check `root.onMetricsUpdated` for `firstCommitMs` and use `adb shell dumpsys meminfo` with your package name to inspect memory.
+
+</Tab>
+</Tabs>
+
+Check `bakedLoaded` and `viewsCreatedOnAdopt` after hydration. A loaded snapshot with zero new views means the app reused the first screen.
+See [full benchmarks](/docs/concepts/comparison) for list performance, desktop checks and test conditions.

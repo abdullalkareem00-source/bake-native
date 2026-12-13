@@ -1,0 +1,171 @@
+---
+title: Installation
+description: Set up a shared React or Octane project and install the tools for the platforms you want to run.
+---
+
+All five platforms use **Node.js 22.22.2 or newer** for the build. Choose npm, pnpm, Yarn or Bun.
+
+The starter includes the `bake` command and Vite 8. You can skip a global CLI install and a separate Vite setup.
+
+```sh
+node --version
+```
+
+For a phone or desktop app, [set up native build tools](#native-tools) before [creating the project](/docs/quick-start).
+If you already have a native app, start with [embedding a screen](/docs/guides/brownfield).
+
+## Which tools do I need to run my app?
+
+| Target | Tools |
+| --- | --- |
+| iOS | On an Apple silicon Mac, install Xcode with Swift 6, an iOS Simulator runtime and XcodeGen. |
+| Android | Install JDK 17, Android SDK Platform 37, platform tools and an emulator or connect a phone. |
+| macOS | Use macOS 14 or newer on Apple silicon with Xcode and Rust. |
+| Windows | Use Windows 10 or 11 on x64 with DirectX 11, MSVC and Rust. |
+| Web | Use a browser to open the URL printed by the development server. |
+
+For Android, [configure a Maven repository](/docs/guides/binary-distribution#android-aar) or build the runtime locally.
+See [desktop setup](/docs/guides/desktop) for the generated host and the checkout required to build it.
+
+## Set up native build tools [#native-tools]
+
+Native builds use `bake-css-lint` to check CSS. Install [Rust and Cargo](https://rustup.rs/) if you need to compile it.
+In a [source checkout](#build-from-source), the CLI builds it automatically.
+
+Native bundles also need the Hermes compiler (`hermesc`). For source builds, follow the local build instructions below for your host.
+If you already have a compatible compiler, set `BAKE_HERMESC` to its path.
+
+<Accordions type="single">
+<Accordion title="Using registry packages for a native build">
+
+The current toolchain packages include `hermesc` but omit the CSS checker.
+Build it in a matching BakeNative checkout, then set `BAKE_CSS_LINT` to the absolute path of the executable.
+
+```sh
+cd native/rust
+cargo build --release -p bake-css-lint
+```
+
+By default, look in `native/rust/target/release/` for `bake-css-lint` or `bake-css-lint.exe` on Windows.
+Return to the app directory before running the CLI.
+
+</Accordion>
+</Accordions>
+
+## Check a mobile setup
+
+Run the check for your platform **inside the app you created**. Fix any missing tools it reports before launching.
+
+<Tabs items={['iOS', 'Android']}>
+<Tab value="iOS">
+
+```npm
+npx bake doctor ios
+```
+
+Install XcodeGen with `brew install xcodegen` if the check reports it missing.
+
+</Tab>
+<Tab value="Android">
+
+```npm
+npx bake doctor android
+```
+
+Use Android Studio's SDK Manager to install missing SDK tools.
+
+</Tab>
+</Tabs>
+
+## Build from source [#build-from-source]
+
+Use this path to compile native tools or test changes to BakeNative itself.
+The BakeNative repository uses **Git and pnpm 10**. Run these commands from the directory where you keep projects.
+
+```sh
+git clone https://github.com/gronxb/bake-native.git bakenative
+cd bakenative
+pnpm install
+```
+
+For native builds, prepare Hermes and any required runtime using the instructions below.
+Continue with [Quick start](/docs/quick-start#source-starter) from the checkout's parent directory.
+
+<Accordions type="single">
+<Accordion title="Build Hermes and native runtimes locally">
+
+Install [Rust and Cargo](https://rustup.rs/) and CMake first.
+Run the commands for your host from the `bakenative` directory.
+
+<Tabs items={['Apple', 'Android', 'Windows']}>
+<Tab value="Apple">
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin
+pnpm hermes -- --no-android
+sh tools/build-rust-apple.sh
+```
+
+</Tab>
+<Tab value="Android">
+
+Install NDK 28.2.13676358 and CMake 3.22.1 in SDK Manager. Add `cargo-ndk` and the two default Rust targets.
+
+```sh
+cargo install cargo-ndk
+rustup target add aarch64-linux-android x86_64-linux-android
+```
+
+On macOS, build the host compiler with `pnpm hermes -- --no-android`.
+On Windows, follow the Windows tab first and install Git for Windows.
+Then build the runtime and local Maven repository.
+
+```sh
+pnpm hermes -- --android --static
+pnpm android:aar
+```
+
+On Linux, install Python 3 and add Ninja to `PATH`. After installing the Rust targets, use this sequence in place of the two commands above.
+
+```sh
+node tools/build-hermes/hermesc.ts --out native/hermes/artifacts/bin
+bash tools/build-hermes/android.sh --static
+pnpm android:aar
+```
+
+</Tab>
+<Tab value="Windows">
+
+Install Visual Studio with MSVC and the Windows SDK, Ninja and Python 3.
+
+```powershell
+pnpm hermes:windows
+```
+
+</Tab>
+</Tabs>
+</Accordion>
+</Accordions>
+
+## Add BakeNative to an existing JavaScript project
+
+Create a [blank starter](/docs/quick-start) with your framework.
+Merge its dependencies and development dependencies into your `package.json`, keeping the renderer and `bake-native` CLI versions together.
+
+<Callout title="Check the dependency versions">
+  Use published versions in your app. Keep local dependencies confined to [source builds](#build-from-source), which require pnpm and the original checkout.
+
+  With Yarn 2 or newer, set `nodeLinker: node-modules` in `.yarnrc.yml` before installing so BakeNative can find your renderer.
+</Callout>
+
+Copy `bake.config.ts`, `src/styles.css` and the root component into the same locations.
+Use `src/App.tsx` for React or `src/App.tsrx` for Octane. Export `App` by name or as the default export.
+
+```npm
+npm install
+npx bake check
+```
+
+This checks every [configured target](/docs/reference/config#targets).
+For native platforms, also copy the corresponding host directories and update the app ID.
+See [Vite options](/docs/guides/vite) for aliases and plugins.

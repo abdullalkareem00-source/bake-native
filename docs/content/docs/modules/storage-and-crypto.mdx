@@ -1,0 +1,151 @@
+---
+title: Storage and crypto
+description: Save a preference, keep a token in the OS credential store, query a SQLite database, or hash a string.
+---
+
+| Need | Choose | Web |
+| --- | --- | --- |
+| Persistent settings and caches | [KvStorage](#keyvalue-storage) | Uses localStorage |
+| Small private credentials | [SecureStorage](#secure-storage) | Unavailable |
+| Queries and transactions | [Sqlite](#sqlite) | Unavailable |
+| Hashes, signatures or random bytes | [Crypto](#crypto) | Uses browser crypto APIs |
+
+<Callout title="Read after the screen loads">
+  Run these functions inside effects or event handlers. The initial screen is built without access to device storage.
+  The examples assume a file directly under `src/`.
+</Callout>
+
+Use nonempty keys for `KvStorage` and `SecureStorage`. Empty keys raise `E_ARGUMENT`.
+
+## Save a preference [#keyvalue-storage]
+
+<Availability module="kv-storage" />
+
+```npm
+npx bake add kv-storage
+```
+
+```ts
+import { KvStorage } from '../native/kv-storage/KvStorage.native';
+
+export function saveTheme(theme: string) {
+  KvStorage.set('theme', theme);
+  return KvStorage.getString('theme');
+}
+```
+
+Call `saveTheme('dark')` and read `KvStorage.getString('theme')` after restarting. You should get `dark`.
+
+Missing keys return `null`. This store is for non-sensitive strings.
+
+| Task | KvStorage method |
+| --- | --- |
+| Keep caches separate | `set('etag', 'v1', { id: 'cache' })` and `getString('etag', { id: 'cache' })` |
+| Check for a key | `contains('theme')` |
+| List sorted keys | `getAllKeys()` |
+| Remove one or all keys in a store | `delete('theme')` or `clearAll()` |
+
+Store IDs accept 1–64 letters, digits, dots, underscores or hyphens. The default ID is `default`.
+
+## Store a token [#secure-storage]
+
+<Availability module="secure-storage" />
+
+```npm
+npx bake add secure-storage
+```
+
+```ts
+import { SecureStorage } from '../native/secure-storage/SecureStorage.native';
+
+export async function saveSession(token: string) {
+  await SecureStorage.setItem('session', token);
+}
+```
+
+Read it with `await SecureStorage.getItem('session')` and delete it with `await SecureStorage.deleteItem('session')` on sign-out.
+
+Missing keys return `null`. Use `getItemSync` only after the first render.
+
+| Platform | Storage and limits |
+| --- | --- |
+| iOS and macOS | Keychain. Use `accessible` to set when data can be read and `accessGroup` for entitled extensions. |
+| Android | Android Keystore protects the key for encrypted preferences. |
+| Windows | Credential Manager limits values to 2,560 bytes. |
+| Web | Calls fail with `E_UNAVAILABLE`. Choose a separate web session strategy. |
+
+<Accordions type="single">
+<Accordion title="Android backups and restoring existing sessions">
+
+Exclude `bakenative.secure-storage.xml` from Android Auto Backup using `android:dataExtractionRules` and `android:fullBackupContent`.
+The encryption key does not survive a restore. Exclude `SecureStore.xml` too if reading Expo entries.
+
+</Accordion>
+<Accordion title="Migrating from expo-secure-store on iOS and Android">
+
+```ts
+const token = await SecureStorage.getItem('session', {
+  format: 'expo-secure-store',
+  service: 'auth',
+});
+```
+
+Match `service` to the old `keychainService`. Omit it if the app used the default.
+Entries requiring authentication and legacy Android hybrid entries return `null`.
+
+</Accordion>
+</Accordions>
+
+## Query a database [#sqlite]
+
+<Availability module="sqlite" />
+
+```npm
+npx bake add sqlite
+```
+
+```ts
+import { Sqlite } from '../native/sqlite/Sqlite.native';
+
+export async function addNote(body: string) {
+  const db = await Sqlite.open('app.db');
+  try {
+    await Sqlite.execute(db, 'CREATE TABLE IF NOT EXISTS notes (body TEXT)');
+    await Sqlite.execute(db, 'INSERT INTO notes (body) VALUES (?)', [body]);
+    return await Sqlite.query(db, 'SELECT body FROM notes');
+  } finally {
+    await Sqlite.close(db);
+  }
+}
+```
+
+Each row in `rows` follows the order of `columns`. BLOBs are Base64 strings.
+Writes return `changes` and `lastInsertRowId`.
+
+Use `executeBatch(db, statements)` for a transaction that rolls back if a statement fails.
+
+Invalid handles, empty SQL or unsupported parameters raise `E_ARGUMENT` on queries and writes.
+
+Open `':memory:'` for a temporary database. On the web, this module rejects with `E_UNAVAILABLE`.
+
+## Hash data or generate random bytes [#crypto]
+
+<Availability module="crypto" />
+
+```npm
+npx bake add crypto
+```
+
+```ts
+import { Crypto } from '../native/crypto/Crypto.native';
+
+export function digest(text: string) {
+  return Crypto.digestString('SHA-256', text);
+}
+```
+
+The default encoding is `hex`. Pass `'base64'` as the third argument for Base64 output.
+Use `hmac({ algorithm, key, data })` for a keyed signature or `randomBytes(32, 'hex')` for 32 random bytes.
+
+Use a nonempty HMAC key. The byte count must be between 1 and 1,048,576 inclusive.
+An empty key or out-of-range count raises `E_ARGUMENT`.

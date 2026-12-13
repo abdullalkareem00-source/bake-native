@@ -1,0 +1,2 @@
+/* expect: css-display-ruby */
+.a { display: ruby; }

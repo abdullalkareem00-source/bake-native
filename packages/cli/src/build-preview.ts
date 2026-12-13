@@ -1,0 +1,291 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import { firstScreenErrors, rootPropErrors, stackFrames } from './first-screen-report.ts';
+import { pageListIssues } from './list-layout.ts';
+import { rootPropParams } from './fail-closed.ts';
+import type { BuildTools } from './build-bundle.ts';
+import { devOnlyRead, sourceLookups } from './build-hmr.ts';
+import type { NativeSources } from './build-sources.ts';
+import { createContext, runInContext } from 'node:vm';
+import { createMockHost } from '@bake-native/core/host';
+import { type BuildFinding, failClosed, throwErrors, firstScreenBakeError, lintCSS } from './build-checks.ts';
+import { bakePreludeSource } from './build-hermes.ts';
+
+// Evaluate the initial native bundle in Node VM with the Signal Engine mock host (`__bn`),
+// capturing the exact first-screen node tree + scoped CSS stylesheets for BN2B `frame.baked`.
+export function previewCommit(
+  code: string,
+  file: string,
+  css: string,
+  target: string,
+  baking: boolean,
+  viewport: number[] = [393, 852],
+  screenName?: string,
+  strong = false,
+  lazyChunkCode?: Map<string, string>,
+) {
+  const context = createContext(Object.create(null), {
+    codeGeneration: { strings: false, wasm: false },
+    microtaskMode: 'afterEvaluate',
+  });
+  const mockBn = createMockHost({
+    platform: target,
+    evalChunk: lazyChunkCode
+      ? (chunkId: string) => {
+          const chunkSrc = lazyChunkCode.get(chunkId);
+          if (chunkSrc === undefined) {
+            throw new Error(`chunk not found: ${chunkId}`);
+          }
+          runInContext(chunkSrc, context, { timeout: 5000, filename: chunkId });
+        }
+      : undefined,
+  });
+  context.__bn = mockBn;
+  context.__bnPlatform = target;
+  context.__bnViewport = { width: viewport[0], height: viewport[1] };
+  context.__bakeAppCss = css || '';
+  if (screenName !== undefined) context.__bnScreen = screenName;
+  if (baking) {
+    context.__bakeBakePreview = true;
+    // The bake's traps (bake-prelude.js): every value the first render reads that a baked first
+    // screen cannot know (time, randomness, Intl, dialogs, the host's props) is recorded, and the
+    // render fails with all of them (FirstScreenReads). Strong also traps module initialization.
+    context.__bakeBaking = true;
+    if (strong) context.__bakeStrictBake = true;
+  }
+  runInContext(
+    `
+    const posts = [];
+    globalThis.console = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
+    globalThis.performance = { now: () => 0, mark() {} };
+    globalThis.setTimeout = () => 0;
+    globalThis.clearTimeout = () => {};
+    globalThis.setInterval = () => 0;
+    globalThis.clearInterval = () => {};
+    globalThis.requestAnimationFrame = () => 0;
+    globalThis.cancelAnimationFrame = () => {};
+    globalThis.queueMicrotask = (callback) => {
+      if (typeof callback !== 'function') throw new TypeError('expected a microtask callback');
+      Promise.resolve().then(callback).catch(() => {});
+    };
+    globalThis.__host = { post(channel, json) {
+      if (channel === 'batch' || channel === 'styles' || channel === 'firstScreenProps') posts.push([String(channel), String(json)]);
+    } };
+  `,
+    context,
+  );
+  if (baking) runInContext(readFileSync(bakePreludeSource, 'utf8'), context, { filename: 'bake-prelude.js' });
+  let loadError: string | undefined, stack: string | undefined, hostErrors: BuildFinding[] | undefined;
+  let reads: { what: string; stack: string }[] | undefined;
+  try {
+    runInContext(code, context, { timeout: 5000, filename: 'app.js' });
+  } catch (error: any) {
+    loadError = 'could not evaluate the initial native bundle for the layout check';
+    let reason = '';
+    try {
+      reason = String(error?.message ?? error).split('\n')[0];
+      stack = String(error?.stack ?? '');
+    } catch {}
+    if (reason) loadError += `: ${reason}`;
+    try {
+      hostErrors = JSON.parse(JSON.stringify(error?.bakeHostErrors ?? null))?.map(hostError);
+    } catch {}
+    try {
+      if (error?.name === 'FirstScreenReads') reads = JSON.parse(JSON.stringify(error.reads ?? []));
+    } catch {}
+  }
+  const posts: [string, string][] = JSON.parse(runInContext('JSON.stringify(posts)', context, { timeout: 5000 }));
+  const registeredScreens: {
+    names: string[];
+    defaultScreen: string;
+    files?: Record<string, string>;
+    defaultGroup?: string;
+    groups?: Record<string, { default: string }>;
+    screenGroups?: Record<string, string>;
+    hasNotFound?: boolean;
+    unbaked?: string[];
+    params?: Record<string, string[]>;
+    search?: Record<string, string[]>;
+  } | null = JSON.parse(
+    runInContext('JSON.stringify(globalThis.__bnRegisteredScreens ?? null)', context, { timeout: 5000 }),
+  );
+  return {
+    file,
+    css,
+    target,
+    posts,
+    mockBn,
+    registeredScreens,
+    hasCommit: mockBn._stats.commits > 0 || mockBn._root.children.length > 0 || posts.some(([ch]) => ch === 'batch'),
+    loadError,
+    stack,
+    hostErrors,
+    reads,
+    // The root's prop reads in the first render (bake-prelude.js bakeProps), checked against its
+    // parameter defaults.
+    propReads: posts
+      .filter(([channel]) => channel === 'firstScreenProps')
+      .flatMap(([, json]) => JSON.parse(json) as { key: string; stack: string }[]),
+  };
+}
+
+function hostError({ at, id, message }: { at: unknown; id: unknown; message: unknown }): BuildFinding {
+  const place = /^(.*):(\d+):(\d+)$/.exec(String(at));
+  return {
+    id: String(id),
+    file: place?.[1] ?? String(at),
+    line: Number(place?.[2] ?? 1),
+    column: Number(place?.[3] ?? 1),
+    message: String(message),
+  };
+}
+
+interface PreviewOptions {
+  root: string;
+  baked: boolean;
+  verifyAdoption?: boolean;
+  strictPreview?: boolean;
+  viewport?: string;
+  screens?: {
+    names: string[];
+    defaultScreen: string;
+    entries: { name: string; entry?: string; default: boolean; bake?: boolean }[];
+    allHaveEntries: boolean;
+  };
+}
+
+export type NativePreviews = ReturnType<typeof previewScreens>;
+
+export function previewScreens(
+  opts: PreviewOptions,
+  target: string,
+  { react, parseAst, postcss }: BuildTools,
+  { js, css, split, chunks, dev, lintTarget, bundle }: NativeSources,
+) {
+  const lazyChunkCode = split?.lazyChunkCode;
+  // Keep the static findings so failClosed can suppress duplicate first-commit findings.
+  const errors = [...bundle.errors];
+  // The first commit (cascade, user-agent styles, live markup): once the sources are clean.
+  // An app the build bakes is previewed as the bake renders it: prepared, no refs or effects.
+  const { baked } = opts;
+  const source = react ? 'src/App.tsx' : 'src/App.tsrx';
+  const vpParts = String(opts.viewport || '800x600')
+    .split('x')
+    .map(Number);
+  const vp = [vpParts[0] || 800, vpParts[1] || 600];
+  let declaredScreens = opts.screens?.entries?.length ? opts.screens : null;
+  const screenPreviews = new Map<string, ReturnType<typeof previewCommit>>();
+  let notFoundPreview: ReturnType<typeof previewCommit> | null = null;
+  let preview: ReturnType<typeof previewCommit>;
+  // Strong (compiler.strong, verifyAdoption, strictPreview) also traps module initialization and the
+  // presence or enumeration of the host's props.
+  const strong = opts.strictPreview === true || opts.verifyAdoption === true;
+  let lookups: ReturnType<typeof sourceLookups> | undefined;
+  /** A baked preview's failures, in order: host errors, the values its first render read that a
+   *  baked first screen cannot know (one error per place, first-screen-report.ts), then a render
+   *  that failed or committed nothing. `label`: the screen, or '' for the app's one. */
+  const checkBake = (p: ReturnType<typeof previewCommit>, entry: string, label: string) => {
+    if (p.hasCommit) errors.push(...pageListIssues(p, postcss));
+    if (!baked) return;
+    if (p.hostErrors?.length) throwErrors(p.hostErrors, target);
+    // The root component is the screen's own entry module (screens: { name: { entry } }), else
+    // src/App.tsx / src/App.tsrx.
+    const rootFile = relative(opts.root, resolve(opts.root, entry)).replaceAll('\\', '/');
+    lookups = dev ? sourceLookups(chunks, opts.root, dev, rootFile) : (lookups ??= sourceLookups(chunks, opts.root));
+    // A bake dev bundle has React's development build, which reads the clock (its profiler) and
+    // freezes the props of every element. Those are not the app's reads: no build that ships has them.
+    const reads = dev ? p.reads?.filter((r) => !devOnlyRead(r.stack, lookups!)) : p.reads;
+    const loadError = p.reads && !reads!.length ? undefined : p.loadError;
+    const params = react
+      ? existsSync(join(opts.root, rootFile))
+        ? react.reactRootParams(join(opts.root, rootFile), rootFile)
+        : null
+      : lookups.chunk
+        ? rootPropParams(parseAst(lookups.chunk.code), (start: number) => lookups!.at(start)?.file === rootFile)
+        : null;
+    throwErrors(
+      [
+        ...rootPropErrors(
+          react ? params?.params : params,
+          [{ locale: null, reads: p.propReads }],
+          react && params?.at ? { ...lookups, at: params.at } : lookups,
+          strong,
+        ),
+        ...firstScreenErrors(
+          reads?.length ? [{ locale: null, text: `FirstScreenReads: ${JSON.stringify(reads)}` }] : [],
+          lookups.where,
+          lookups.lineOf,
+          strong,
+          react ? params?.location : undefined,
+        ),
+      ],
+      target,
+    );
+    if (loadError || !p.hasCommit) {
+      const at = stackFrames(p.stack)
+        .map((f: any) => lookups!.where(f.line, f.column))
+        .find((pos: any) => pos?.file.startsWith('src/'));
+      const what = label === '__notFound' ? 'The notFound screen' : label ? 'The screen' : 'The app';
+      throw firstScreenBakeError(
+        target,
+        `${label === '__notFound' ? 'notFound screen: ' : label ? `screen "${label}": ` : ''}${at?.file ?? entry}:${at?.line ?? 1}:${at?.column ?? 1}: ${loadError ?? `${what} produced no first commit.`}`,
+      );
+    }
+  };
+  if (declaredScreens) {
+    for (const s of declaredScreens.entries) {
+      if (s.bake === false) continue;
+      const entrySource = s.entry ?? source;
+      const p = previewCommit(js, entrySource, css, target, baked, vp, s.name, strong, lazyChunkCode);
+      checkBake(p, entrySource, s.name);
+      errors.push(...lintCSS({ sources: [], ...lintTarget, preview: p }));
+      screenPreviews.set(s.name, p);
+    }
+    preview =
+      screenPreviews.get(declaredScreens.defaultScreen) ??
+      [...screenPreviews.values()][0] ??
+      previewCommit(js, source, css, target, false, vp, undefined, false, lazyChunkCode);
+  } else {
+    preview = previewCommit(js, source, css, target, baked, vp, undefined, strong, lazyChunkCode);
+    const defaultUnbaked = Boolean(
+      preview.registeredScreens?.unbaked?.includes(preview.registeredScreens.defaultScreen),
+    );
+    if (!defaultUnbaked) {
+      checkBake(preview, source, '');
+      errors.push(...lintCSS({ sources: [], ...lintTarget, preview }));
+    }
+    if (preview.registeredScreens?.names?.length) {
+      const reg = preview.registeredScreens;
+      const unbakedSet = new Set(reg.unbaked ?? []);
+      declaredScreens = {
+        names: reg.names,
+        defaultScreen: reg.defaultScreen,
+        entries: reg.names.map((name) => ({
+          name,
+          default: name === reg.defaultScreen,
+          ...(unbakedSet.has(name) ? { bake: false } : {}),
+        })),
+        allHaveEntries: false,
+      };
+      for (const s of declaredScreens.entries) {
+        if (s.bake === false) continue;
+        if (s.name === declaredScreens.defaultScreen) {
+          screenPreviews.set(s.name, preview);
+          continue;
+        }
+        const p = previewCommit(js, source, css, target, baked, vp, s.name, strong, lazyChunkCode);
+        checkBake(p, source, s.name);
+        errors.push(...lintCSS({ sources: [], ...lintTarget, preview: p }));
+        screenPreviews.set(s.name, p);
+      }
+      if (reg.hasNotFound) {
+        const nfp = previewCommit(js, source, css, target, baked, vp, '__notFound', strong, lazyChunkCode);
+        checkBake(nfp, source, '__notFound');
+        errors.push(...lintCSS({ sources: [], ...lintTarget, preview: nfp }));
+        notFoundPreview = nfp;
+      }
+    }
+  }
+  throwErrors(failClosed(errors, opts.root), target);
+  return { preview, declaredScreens, screenPreviews, notFoundPreview, vp };
+}

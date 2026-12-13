@@ -1,0 +1,436 @@
+// Unified React Native-style components and hooks for `@bake-native/react` (1:1 parity with
+// `@bake-native/octane`). All components share `@bake-native/core/host` (`hostStyle`) and
+// strict fail-closed prop validation (`primitives.contract.js`) across web and native targets.
+
+import { createElement, forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { customViewBindings } from '@bake-native/core/host';
+import { customViewTypeId, Dimensions, Keyboard } from '@bake-native/core';
+import { checked } from './checked.js';
+import { Image, Pressable, View, applyA11yProps } from './primitives.js';
+import { validatePrimitiveProp } from './primitives.contract.js';
+import { StyleSheet, hostStyle, styleKind } from './style.js';
+
+const native = typeof __BAKE_TARGET__ !== 'undefined' && __BAKE_TARGET__ !== 'web';
+
+function isNativeHost() {
+  return native || typeof globalThis.__bn !== 'undefined';
+}
+
+const scrollKind = styleKind('ScrollView', undefined);
+const textInputKind = styleKind('Text', undefined);
+const switchKind = styleKind('Switch', undefined);
+const spinnerKind = styleKind('ActivityIndicator', undefined);
+const modalKind = styleKind('Modal', undefined);
+const customKind = styleKind('View', undefined);
+
+function validateComponentProps(name, props) {
+  if (!checked || !props) return;
+  const keys = Object.keys(props);
+  for (let i = 0; i < keys.length; i++) {
+    validatePrimitiveProp(name, keys[i], props[keys[i]]);
+  }
+}
+
+function buildHostProps(name, kind, props, ref, { marker, extraStyle } = {}) {
+  const out = {};
+  if (ref) out.ref = ref;
+  const cls = typeof props.className === 'string' ? props.className : '';
+  if (marker && !isNativeHost()) {
+    out.className = cls ? `${marker} ${cls}` : marker;
+  } else if (cls) {
+    out.className = cls;
+  }
+  applyA11yProps(out, props);
+  const combined = extraStyle ? [extraStyle, props.style] : props.style;
+  const resolved = hostStyle(kind, combined);
+  if (resolved !== undefined) out.style = resolved;
+  return out;
+}
+
+export const ImageBackground = forwardRef(function ImageBackground(props, ref) {
+  validateComponentProps('ImageBackground', props);
+  const { source, resizeMode = 'cover', imageStyle, alt, style, children, onLoad, onError, ...rest } = props;
+  return createElement(
+    View,
+    { ...rest, ref, style },
+    createElement(Image, {
+      source,
+      resizeMode,
+      alt,
+      onLoad,
+      onError,
+      style: [StyleSheet.absoluteFillObject, imageStyle],
+    }),
+    children,
+  );
+});
+
+export const TouchableOpacity = forwardRef(function TouchableOpacity(props, ref) {
+  validateComponentProps('TouchableOpacity', props);
+  const { activeOpacity = 0.2, style, disabled, onPress, children, ...rest } = props;
+  return createElement(
+    Pressable,
+    {
+      ...rest,
+      disabled,
+      onPress: disabled ? undefined : onPress,
+      style: ({ pressed }) => [style, pressed && !disabled ? { opacity: activeOpacity } : null],
+    },
+    children,
+  );
+});
+
+export const TouchableHighlight = forwardRef(function TouchableHighlight(props, ref) {
+  validateComponentProps('TouchableHighlight', props);
+  const { underlayColor = '#e5e7eb', style, disabled, onPress, children, ...rest } = props;
+  return createElement(
+    Pressable,
+    {
+      ...rest,
+      disabled,
+      onPress: disabled ? undefined : onPress,
+      style: ({ pressed }) => [style, pressed && !disabled ? { backgroundColor: underlayColor } : null],
+    },
+    children,
+  );
+});
+
+export const ScrollView = forwardRef(function ScrollView(props, ref) {
+  validateComponentProps('ScrollView', props);
+  const { contentContainerStyle, horizontal, children, onScroll } = props;
+  const innerRef = useRef(null);
+  useImperativeHandle(
+    ref,
+    () => ({
+      scrollTo(options) {
+        const node = innerRef.current;
+        if (!node || typeof node.scrollTo !== 'function') return;
+        const left = typeof options?.x === 'number' ? options.x : 0;
+        const top = typeof options?.y === 'number' ? options.y : 0;
+        const behavior = options?.animated === false ? 'auto' : 'smooth';
+        node.scrollTo({ left, top, behavior });
+      },
+      scrollToEnd(options) {
+        const node = innerRef.current;
+        if (!node || typeof node.scrollTo !== 'function') return;
+        const behavior = options?.animated === false ? 'auto' : 'smooth';
+        const left = horizontal ? (typeof node.scrollWidth === 'number' ? node.scrollWidth : 1e6) : 0;
+        const top = horizontal ? 0 : (typeof node.scrollHeight === 'number' ? node.scrollHeight : 1e6);
+        node.scrollTo({ left, top, behavior });
+      },
+      getScrollableNode() {
+        return innerRef.current;
+      },
+    }),
+    [horizontal],
+  );
+  const tag = isNativeHost() ? 'bake-scroll' : 'div';
+  const hostProps = buildHostProps('ScrollView', scrollKind, props, innerRef, {
+    marker: 'bake-view',
+    extraStyle: { flex: 1, overflow: 'scroll', flexDirection: horizontal ? 'row' : 'column' },
+  });
+  if (onScroll) hostProps.onScroll = onScroll;
+  if (contentContainerStyle) {
+    return createElement(
+      tag,
+      hostProps,
+      createElement(
+        View,
+        { style: [{ flexDirection: horizontal ? 'row' : 'column' }, contentContainerStyle] },
+        children,
+      ),
+    );
+  }
+  return createElement(tag, hostProps, children);
+});
+
+export const TextInput = forwardRef(function TextInput(props, ref) {
+  validateComponentProps('TextInput', props);
+  const {
+    editable = true,
+    multiline = false,
+    value,
+    defaultValue,
+    placeholder,
+    placeholderTextColor,
+    onChangeText,
+    onChange,
+    onFocus,
+    onBlur,
+    onKeyDown,
+    onSubmitEditing,
+    secureTextEntry,
+    maxLength,
+    keyboardType,
+    returnKeyType,
+    numberOfLines,
+    autoFocus,
+    readOnly,
+  } = props;
+  const isNative = isNativeHost();
+  const tag = multiline ? 'textarea' : isNative ? 'bake-textinput' : 'input';
+  const hostProps = buildHostProps('TextInput', textInputKind, props, ref, { marker: 'bake-textinput' });
+  if (value !== undefined) hostProps.value = value;
+  if (defaultValue !== undefined) hostProps.defaultValue = defaultValue;
+  if (placeholder !== undefined) hostProps.placeholder = placeholder;
+  if (!editable) hostProps.disabled = true;
+  if (readOnly) hostProps.readOnly = true;
+  if (secureTextEntry && !multiline) hostProps.type = 'password';
+  if (maxLength !== undefined) hostProps.maxLength = maxLength;
+  if (autoFocus) hostProps.autoFocus = true;
+  if (onFocus) hostProps.onFocus = onFocus;
+  if (onBlur) hostProps.onBlur = onBlur;
+  if (isNative) {
+    if (placeholderTextColor !== undefined) hostProps.placeholderTextColor = placeholderTextColor;
+    if (keyboardType !== undefined) hostProps.keyboardType = keyboardType;
+    if (returnKeyType !== undefined) hostProps.returnKeyType = returnKeyType;
+    if (numberOfLines !== undefined) hostProps.numberOfLines = numberOfLines;
+    if (onChangeText) hostProps.onInput = (e) => onChangeText(e?.target?.value ?? e?.nativeEvent?.text ?? '');
+    if (onChange) hostProps.onChange = onChange;
+    if (onKeyDown) hostProps.onKeyDown = onKeyDown;
+    if (onSubmitEditing) {
+      hostProps.onSubmit = (e) => onSubmitEditing({ nativeEvent: { text: e?.target?.value ?? e?.nativeEvent?.text ?? '' } });
+    }
+  } else {
+    if (onChangeText) hostProps.onChange = (e) => onChangeText(e.target.value);
+    else if (onChange) hostProps.onChange = onChange;
+    if (onKeyDown || onSubmitEditing) {
+      hostProps.onKeyDown = (e) => {
+        if (onKeyDown) onKeyDown(e);
+        if (onSubmitEditing && !e.defaultPrevented && e.key === 'Enter' && !multiline) {
+          onSubmitEditing({ nativeEvent: { text: e.currentTarget.value } });
+        }
+      };
+    }
+  }
+  return createElement(tag, hostProps);
+});
+
+export const ActivityIndicator = forwardRef(function ActivityIndicator(props, ref) {
+  validateComponentProps('ActivityIndicator', props);
+  const { animating = true, size = 'small', color = '#6b7280' } = props;
+  if (!animating) return null;
+  const dim = typeof size === 'number' ? size : size === 'large' ? 36 : 20;
+  const tag = isNativeHost() ? 'bake-spinner' : 'span';
+  const hostProps = buildHostProps('ActivityIndicator', spinnerKind, props, ref, {
+    extraStyle: { width: dim, height: dim },
+  });
+  hostProps.role = hostProps.role ?? 'progressbar';
+  if (hostProps.style) hostProps.style = { ...hostProps.style, color };
+  else hostProps.style = { color };
+  return createElement(tag, hostProps);
+});
+
+export const Switch = forwardRef(function Switch(props, ref) {
+  validateComponentProps('Switch', props);
+  const { value = false, onValueChange, disabled = false } = props;
+  const isNative = isNativeHost();
+  const tag = isNative ? 'bake-switch' : 'input';
+  const hostProps = buildHostProps('Switch', switchKind, props, ref);
+  if (disabled) hostProps.disabled = true;
+  if (isNative) {
+    const checked = Boolean(value);
+    hostProps.value = checked;
+    hostProps.checked = checked;
+    if (onValueChange) {
+      hostProps.onChange = (e) => onValueChange(Boolean(e?.target?.checked ?? e?.nativeEvent?.checked ?? !checked));
+    }
+  } else {
+    hostProps.type = 'checkbox';
+    hostProps.role = hostProps.role ?? 'switch';
+    hostProps.checked = Boolean(value);
+    if (onValueChange) hostProps.onChange = (e) => onValueChange(Boolean(e.target.checked));
+    else hostProps.onChange = () => {};
+  }
+  return createElement(tag, hostProps);
+});
+
+export const Modal = forwardRef(function Modal(props, ref) {
+  validateComponentProps('Modal', props);
+  const { visible = false, transparent = false, onRequestClose, onKeyDown, children } = props;
+  if (!visible) return null;
+  const isNative = isNativeHost();
+  const tag = isNative ? 'bake-modal' : 'div';
+  const hostProps = buildHostProps('Modal', modalKind, props, ref, {
+    marker: 'bake-view',
+    extraStyle: [
+      transparent ? { backgroundColor: 'transparent' } : { backgroundColor: '#ffffff' },
+    ],
+  });
+  hostProps.style = {
+    ...hostProps.style,
+    display: 'flex',
+    flexDirection: 'column',
+    boxSizing: 'border-box',
+    position: 'fixed',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    width: isNative ? '100vw' : '100%',
+    height: isNative ? '100dvh' : '100%',
+    maxWidth: 'none',
+    maxHeight: 'none',
+    margin: 0,
+    padding: 0,
+    zIndex: hostProps.style?.zIndex ?? 1000,
+  };
+  if (onKeyDown) hostProps.onKeyDown = onKeyDown;
+  if (isNative) {
+    hostProps.visible = true;
+    hostProps.open = true;
+    if (onRequestClose) hostProps.onRequestClose = onRequestClose;
+  }
+  return createElement(tag, hostProps, children);
+});
+
+export const Chart = forwardRef(function Chart(props, ref) {
+  const isNative = isNativeHost();
+  const tag = isNative ? 'bake-chart' : 'div';
+  const hostProps = buildHostProps('View', customKind, props, ref, { marker: 'bake-view' });
+  return createElement(tag, { ...props, ...hostProps });
+});
+
+export const CustomView = forwardRef(function CustomView(props, ref) {
+  const isNative = isNativeHost();
+  const tag = isNative ? 'bake-custom' : 'div';
+  const hostProps = buildHostProps('View', customKind, props, ref, { marker: 'bake-view' });
+  if (isNative) {
+    return createElement(tag, { ...props, ...hostProps });
+  }
+  const { customTypeId: _t, customPayload: _p, onCustomEvent: _e, points: _pts, ...webRest } = props;
+  return createElement(tag, { ...webRest, ...hostProps });
+});
+
+/**
+ * Define a high-level, typed React component backed by a native `BakeNativeCustomView`
+ * (`BakeNativeCustomViewRegistry.register(name:)`) and an optional web renderer.
+ * Eliminates raw `customTypeId`, `customPayload`, `onCustomEvent`, and `BAKE_TARGET` boilerplate.
+ */
+export function defineCustomView(spec) {
+  if (!spec || typeof spec.name !== 'string' || !spec.name) {
+    throw new Error('defineCustomView: spec.name must be a non-empty string');
+  }
+  const resolvedTypeId =
+    typeof spec.typeId === 'number' && Number.isFinite(spec.typeId) ? spec.typeId : customViewTypeId(spec.name);
+  const bindings = customViewBindings(spec);
+  const DefinedCustomView = forwardRef(function DefinedCustomView(props, ref) {
+    const isNative = isNativeHost();
+    if (!isNative && typeof spec.renderWeb === 'function') {
+      return spec.renderWeb(props, ref);
+    }
+    const nextProps = {
+      style: props.style,
+      className: props.className ?? props.class,
+      testID: props.testID,
+      nativeID: props.nativeID,
+      accessible: props.accessible,
+      accessibilityLabel: props.accessibilityLabel,
+      accessibilityHint: props.accessibilityHint,
+      accessibilityRole: props.accessibilityRole,
+      accessibilityState: props.accessibilityState,
+      onLayout: props.onLayout,
+      customTypeId: resolvedTypeId,
+      ...bindings(props),
+      ref,
+    };
+    return createElement(CustomView, nextProps, props.children);
+  });
+  DefinedCustomView.displayName = spec.name;
+  DefinedCustomView.customTypeId = resolvedTypeId;
+  return DefinedCustomView;
+}
+
+export function useWindowDimensions() {
+  const [dims, setDims] = useState(() => Dimensions.get('window'));
+  useEffect(() => {
+    const sub = Dimensions.addEventListener('change', ({ window: w }) => setDims(w));
+    return () => sub.remove();
+  }, []);
+  return dims;
+}
+
+export function useKeyboardState() {
+  const [kb, setKb] = useState(() => Keyboard.getState());
+  useEffect(() => {
+    setKb(Keyboard.getState());
+    const sub = Keyboard.addListener('change', () => setKb(Keyboard.getState()));
+    return () => sub.remove();
+  }, []);
+  return kb;
+}
+
+function readBasePaddingBottom(style) {
+  const flat = StyleSheet.flatten(style);
+  if (!flat || typeof flat !== 'object') return 0;
+  if (typeof flat.paddingBottom === 'number' && Number.isFinite(flat.paddingBottom)) return flat.paddingBottom;
+  if (typeof flat.paddingVertical === 'number' && Number.isFinite(flat.paddingVertical)) return flat.paddingVertical;
+  if (typeof flat.padding === 'number' && Number.isFinite(flat.padding)) return flat.padding;
+  return 0;
+}
+
+export const KeyboardAvoidingView = forwardRef(function KeyboardAvoidingView(
+  {
+    behavior = 'padding',
+    keyboardVerticalOffset = 0,
+    enabled = true,
+    contentContainerStyle,
+    style,
+    children,
+    ...rest
+  },
+  ref,
+) {
+  const kb = useKeyboardState();
+  useEffect(() => {
+    if (!enabled) return;
+    return Keyboard._acquireManualAvoidance();
+  }, [enabled]);
+
+  const offset = typeof keyboardVerticalOffset === 'number' && Number.isFinite(keyboardVerticalOffset)
+    ? keyboardVerticalOffset
+    : 0;
+  const pad = enabled ? Math.max(0, Math.round((kb.height - offset) * 100) / 100) : 0;
+
+  if (behavior === 'position') {
+    const innerStyle = pad > 0
+      ? [contentContainerStyle, { transform: `translateY(${-pad}px)` }]
+      : contentContainerStyle;
+    return createElement(
+      View,
+      { ...rest, ref, style },
+      createElement(View, { style: innerStyle }, children),
+    );
+  }
+
+  let mergedStyle = style;
+  if (pad > 0) {
+    if (behavior === 'height') {
+      const winH = Dimensions.get('window').height;
+      const nextH = Math.max(0, Math.round((winH - pad) * 100) / 100);
+      mergedStyle = [style, { height: nextH, maxHeight: nextH }];
+    } else {
+      mergedStyle = [style, { paddingBottom: readBasePaddingBottom(style) + pad }];
+    }
+  }
+  return createElement(View, { ...rest, ref, style: mergedStyle }, children);
+});
+
+export const KeyboardStickyView = forwardRef(function KeyboardStickyView(
+  { offset, enabled = true, style, children, ...rest },
+  ref,
+) {
+  const kb = useKeyboardState();
+  useEffect(() => {
+    if (!enabled) return;
+    return Keyboard._acquireManualAvoidance();
+  }, [enabled]);
+
+  const closed = typeof offset?.closed === 'number' && Number.isFinite(offset.closed) ? offset.closed : 0;
+  const opened = typeof offset?.opened === 'number' && Number.isFinite(offset.opened) ? offset.opened : 0;
+  const translateY = enabled
+    ? Math.round((-(kb.height - opened * kb.progress) + closed * (1 - kb.progress)) * 100) / 100
+    : 0;
+  const mergedStyle = translateY !== 0 ? [style, { transform: `translateY(${translateY}px)` }] : style;
+  return createElement(View, { ...rest, ref, style: mergedStyle }, children);
+});

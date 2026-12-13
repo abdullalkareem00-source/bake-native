@@ -1,0 +1,3 @@
+/* expect: css-property
+   container-type stays unsupported (container queries are not evaluated on native). */
+.a { container-type: inline-size; }

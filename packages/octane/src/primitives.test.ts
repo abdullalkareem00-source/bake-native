@@ -1,0 +1,381 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'vitest';
+import { parseSync } from 'bake-native/compiler';
+import { compile } from 'octane/compiler';
+import { createMockHost, STYLE_KEY, TAG_ID } from '@bake-native/core/host';
+import { StyleSheet, mapRole, octaneStyle, wrapNativeLayoutHandler, wrapPressHandler } from './style.js';
+import { Alert, AppState, Dimensions, Linking, PixelRatio, Platform, Share } from '@bake-native/core';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = resolve(here, '../../..');
+const bake = join(repo, 'packages/cli/dist/bake.js');
+
+function collectExportNames(file: string, seen = new Set<string>()): string[] {
+  if (seen.has(file)) return [];
+  seen.add(file);
+  const parsed = parseSync(file, readFileSync(file, 'utf8'));
+  assert.equal(parsed.errors.length, 0, `${file} failed to parse`);
+  const names = new Set<string>();
+  for (const { entries } of parsed.module.staticExports) {
+    for (const entry of entries) {
+      if (entry.exportName.kind === 'Name') names.add(entry.exportName.name);
+      if (entry.importName.kind === 'AllButDefault') {
+        const spec = entry.moduleRequest.value;
+        if (spec === '@bake-native/core') {
+          const coreFile = file.endsWith('.d.ts')
+            ? join(repo, 'packages/core/src/index.d.ts')
+            : join(repo, 'packages/core/src/index.js');
+          for (const n of collectExportNames(coreFile, seen)) names.add(n);
+        }
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+test('React and Octane export the exact same root component, hook, API, and type surface with no ./rn subpath', () => {
+  const reactPkg = JSON.parse(readFileSync(join(repo, 'packages/react/package.json'), 'utf8'));
+  const octanePkg = JSON.parse(readFileSync(join(repo, 'packages/octane/package.json'), 'utf8'));
+
+  assert.equal(reactPkg.exports['./rn'], undefined, '@bake-native/react must not expose ./rn subpath');
+  assert.equal(octanePkg.exports['./rn'], undefined, '@bake-native/octane must not expose ./rn subpath');
+
+  const reactRuntime = collectExportNames(join(repo, 'packages/react/src/index.js'));
+  const octaneRuntime = collectExportNames(join(repo, 'packages/octane/src/index.js'));
+  assert.deepEqual(octaneRuntime, reactRuntime, '@bake-native/octane and @bake-native/react runtime roots must match');
+
+  const reactTypes = collectExportNames(join(repo, 'packages/react/src/index.d.ts'));
+  const octaneTypes = collectExportNames(join(repo, 'packages/octane/src/index.d.ts'));
+  assert.deepEqual(octaneTypes, reactTypes, '@bake-native/octane and @bake-native/react type roots must match');
+
+  assert.deepEqual(reactRuntime.filter((name) => name.endsWith('List')).sort(), ['List']);
+
+  for (const name of [
+    'View',
+    'SafeAreaView',
+    'Text',
+    'Image',
+    'ImageBackground',
+    'Pressable',
+    'TouchableOpacity',
+    'TouchableHighlight',
+    'ScrollView',
+    'List',
+    'TextInput',
+    'Switch',
+    'ActivityIndicator',
+    'Modal',
+    'Chart',
+    'CustomView',
+    'StyleSheet',
+    'Platform',
+    'Dimensions',
+    'PixelRatio',
+    'useWindowDimensions',
+    'Linking',
+    'Share',
+    'Alert',
+    'AppState',
+  ]) {
+    assert.ok(octaneRuntime.includes(name), `missing ${name} from @bake-native/octane root`);
+    assert.ok(reactRuntime.includes(name), `missing ${name} from @bake-native/react root`);
+  }
+});
+
+test('Octane StyleSheet and octaneStyle support RN style objects, conditional arrays, shorthands, and CSS passthrough', () => {
+  const styles = StyleSheet.create({
+    card: {
+      flex: 1,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: '#e5e7eb',
+    },
+    title: {
+      fontSize: 18,
+      lineHeight: 24,
+      fontFamily: 'System',
+      textAlign: 'auto',
+      textDecorationLine: 'underline',
+    },
+    active: {
+      backgroundColor: '#111827',
+    },
+  });
+
+  assert.ok(Object.isFrozen(styles.card));
+  assert.equal(StyleSheet.absoluteFillObject.position, 'absolute');
+  assert.ok(StyleSheet.hairlineWidth > 0 && StyleSheet.hairlineWidth <= 1);
+
+  const flat = StyleSheet.flatten([styles.card, false, null, styles.active]);
+  assert.equal(flat.paddingHorizontal, 16);
+  assert.equal(flat.backgroundColor, '#111827');
+
+  const normalized = octaneStyle([styles.card, false, null, styles.active]);
+  assert.equal(normalized.flexGrow, 1);
+  assert.equal(normalized.flexShrink, 1);
+  assert.equal(normalized.flexBasis, 0);
+  assert.equal(normalized.paddingLeft, 16);
+  assert.equal(normalized.paddingRight, 16);
+  assert.equal(normalized.paddingTop, 12);
+  assert.equal(normalized.paddingBottom, 12);
+  assert.equal(normalized.backgroundColor, '#111827');
+
+  const normalizedText = octaneStyle(styles.title);
+  assert.equal(normalizedText.fontSize, '1.125rem');
+  assert.equal(normalizedText.lineHeight, '1.5rem');
+  assert.equal(normalizedText.fontFamily, 'system-ui');
+  assert.equal(normalizedText.textAlign, 'start');
+  assert.equal(normalizedText.textDecoration, 'underline');
+
+  // Existing Octane CSS objects (e.g. `background`, `'40px'`) pass through untouched
+  const cssObj = { width: '40px', background: '#ef4444' };
+  assert.equal(octaneStyle(cssObj), cssObj);
+  assert.equal(octaneStyle('color: red'), 'color: red');
+
+  // Helper checks
+  assert.equal(mapRole('header'), 'heading');
+  assert.equal(mapRole('button'), 'button');
+  let pressed = 0;
+  const pressFn = wrapPressHandler((e) => {
+    assert.equal(e.type, 'press');
+    pressed++;
+  }, false);
+  pressFn?.({ offsetX: 4, offsetY: 8 });
+  assert.equal(pressed, 1);
+  assert.equal(
+    wrapPressHandler(() => {}, true),
+    undefined,
+  );
+
+  let layout = null;
+  const layoutFn = wrapNativeLayoutHandler((e) => {
+    layout = e;
+  });
+  layoutFn?.({ x: 10, y: 20, width: 300, height: 120, target: 7 });
+  assert.deepEqual(layout, {
+    type: 'layout',
+    nativeEvent: { layout: { x: 10, y: 20, width: 300, height: 120 }, target: 7 },
+  });
+
+  // Shared RN platform APIs
+  assert.ok(['ios', 'android', 'macos', 'windows', 'web'].includes(Platform.OS));
+  assert.ok(Dimensions.get('window').width > 0);
+  assert.ok(PixelRatio.get() > 0);
+  assert.equal(Share.sharedAction, 'sharedAction');
+  assert.equal(AppState.currentState, 'active');
+  assert.equal(typeof Linking.openURL, 'function');
+  assert.equal(typeof Alert.alert, 'function');
+});
+
+test('Octane screen importing RN primitives from @bake-native/octane builds cleanly for web', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bake-octane-primitives-'));
+  try {
+    symlinkSync(join(repo, 'node_modules'), join(dir, 'node_modules'), 'junction');
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'octane-primitives', private: true, type: 'module' }),
+    );
+    writeFileSync(
+      join(dir, 'src/App.tsrx'),
+      `import { useState } from 'octane';
+import {
+  ActivityIndicator,
+  Chart,
+  CustomView,
+  Dimensions,
+  Image,
+  ImageBackground,
+  List,
+  Modal,
+  Platform,
+  Pressable,
+  SafeAreaView,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableHighlight,
+  TouchableOpacity,
+  View,
+  useWindowDimensions,
+} from '@bake-native/octane';
+
+const ITEMS = [{ id: '1', label: 'BTC' }, { id: '2', label: 'ETH' }];
+
+const styles = StyleSheet.create({
+  root: { flex: 1, paddingHorizontal: 16, paddingVertical: 12, backgroundColor: '#ffffff' },
+  title: { fontSize: 18, fontWeight: '700', color: '#111827' },
+  btn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: '#111827' },
+  btnPressed: { opacity: 0.7 },
+});
+
+export function App() @{
+  const [count, setCount] = useState(0);
+  const [query, setQuery] = useState('');
+  const [enabled, setEnabled] = useState(true);
+  const [open, setOpen] = useState(false);
+  const [boxWidth, setBoxWidth] = useState(0);
+  const dims = useWindowDimensions();
+
+  <SafeAreaView style={styles.root}>
+    <View style={[styles.root, boxWidth > 0 && { opacity: 1 }]} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)}>
+      <Text style={styles.title} numberOfLines={1}>Octane RN ({Platform.OS}, {Math.round(dims.width)}dp, {Dimensions.get('window').height})</Text>
+      <ImageBackground source={{ uri: 'https://example.com/bg.png' }} style={{ height: 60 }}>
+        <Text>Overlay</Text>
+      </ImageBackground>
+      <Image source={{ uri: 'https://example.com/icon.png' }} resizeMode="contain" style={{ width: 24, height: 24 }} />
+      <Pressable style={({ pressed }) => [styles.btn, pressed && styles.btnPressed]} onPress={() => setCount(count + 1)}>
+        <Text>{'Count: ' + count}</Text>
+      </Pressable>
+      <TouchableOpacity onPress={() => setOpen(true)}><Text>Open</Text></TouchableOpacity>
+      <TouchableHighlight onPress={() => setOpen(false)}><Text>Close</Text></TouchableHighlight>
+      <TextInput value={query} onChangeText={setQuery} placeholder="Search" />
+      <Switch value={enabled} onValueChange={setEnabled} />
+      <ActivityIndicator size="small" />
+      <ScrollView horizontal contentContainerStyle={{ gap: 8 }}>
+        <Chart points={[1, 2, 3]} lineColor="#16a34a" style={{ width: 80, height: 24 }} />
+        <CustomView style={{ width: 20, height: 20 }} />
+      </ScrollView>
+      <List data={ITEMS} itemHeight={40} renderItem={({ item }) => <Text>{item.label}</Text>} />
+      <Modal visible={open} transparent onRequestClose={() => setOpen(false)}>
+        <Text>Modal</Text>
+      </Modal>
+    </View>
+  </SafeAreaView>
+}
+`,
+    );
+    let out = '';
+    try {
+      out = execFileSync(process.execPath, [bake, 'build', '--root', dir, '--target', 'web', '--json'], {
+        encoding: 'utf8',
+      });
+    } catch (e: any) {
+      assert.fail(`bake build failed:\nSTDOUT:\n${e.stdout}\nSTDERR:\n${e.stderr}`);
+    }
+    const result = JSON.parse(out);
+    assert.equal(result.targets.web.ok, true, out);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('importing removed @bake-native/react/rn subpath fails closed with a migration message', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bake-removed-rn-subpath-'));
+  try {
+    symlinkSync(join(repo, 'node_modules'), join(dir, 'node_modules'), 'junction');
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'removed-rn', private: true, type: 'module' }));
+    writeFileSync(
+      join(dir, 'src/App.tsx'),
+      `import { Text, View } from '@bake-native/react/rn';
+export function App() {
+  return <View><Text>Hi</Text></View>;
+}
+`,
+    );
+    let stderr = '';
+    let stdout = '';
+    try {
+      execFileSync(process.execPath, [bake, 'build', '--root', dir, '--target', 'web', '--json'], {
+        encoding: 'utf8',
+      });
+      assert.fail('expected build to fail on @bake-native/react/rn import');
+    } catch (e: any) {
+      stdout = String(e.stdout ?? '');
+      stderr = String(e.stderr ?? '');
+    }
+    const combined = stdout + stderr;
+    assert.match(combined, /react-rn-subpath-removed/);
+    assert.match(combined, /@bake-native\/react/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Octane RN components mount directly onto Signal Engine native host tags (bake-scroll, bake-spinner, bake-switch, bake-modal, Pressable, onLayout)', async () => {
+  for (const flag of [
+    'DIALOGS',
+    'DIRECT',
+    'ELEMENT_API',
+    'HOST_TEMPLATES',
+    'CANVAS',
+    'MEDIA',
+    'PAGE_ELEMENTS',
+    'PHASE_TIMINGS',
+    'POPOVER',
+    'VIEW_REF',
+    'VISIBILITY',
+    'VISUAL_VIEWPORT',
+    'WEB_CRYPTO',
+    'WEB_FETCH',
+  ]) {
+    globalThis[`__BAKE_${flag}__`] = false;
+  }
+  const bn = (globalThis.__bn = createMockHost());
+  const { mount } = await import('./renderer.js');
+
+  const source = `import { useState } from 'octane';
+    export const events = [];
+    export function App() @{
+      const [count, setCount] = useState(0);
+      <bake-container style={{ flexGrow: 1, paddingLeft: 16 }} onParentLayout={(e) => events.push(['layout', e.width])}>
+        <bake-scroll style={{ flexGrow: 1 }}>
+          <button type="button" onClick={() => { events.push(['press', count]); setCount(count + 1); }}>
+            <bake-text>{'Count:' + count}</bake-text>
+          </button>
+          <bake-spinner role="progressbar" style={{ width: 20, height: 20 }} />
+          <bake-switch value={true} checked={true} />
+          <bake-textinput placeholder="Search" />
+          <bake-modal open={true} visible={true}><bake-text>Dialog</bake-text></bake-modal>
+        </bake-scroll>
+      </bake-container>
+    }`;
+  const { code } = compile(source, 'octane-native.tsrx', {
+    mode: 'client',
+    hmr: false,
+    renderer: {
+      id: 'native',
+      target: 'universal',
+      text: 'host',
+      module: 'bake:renderer',
+      capabilities: ['scoped-styles', 'visibility', 'class-name-alias', 'signal-bindings'],
+    },
+  });
+  const linked = code
+    .replaceAll("'bake:renderer'", JSON.stringify(import.meta.resolve('octane/universal/native')))
+    .replaceAll("'octane'", JSON.stringify(import.meta.resolve('octane/universal/native')));
+  const { App, events } = await import('data:text/javascript,' + encodeURIComponent(linked));
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  mount(App);
+  await flush();
+
+  const root = bn._root.children[0];
+  assert.equal(root.kind, TAG_ID.View);
+  assert.equal(root.styles.get(STYLE_KEY.paddingLeft).value, 16);
+
+  const scroll = root.children[0];
+  assert.equal(scroll.kind, TAG_ID.ScrollView);
+  const [btn, spinner, sw, input, modal] = scroll.children;
+  assert.equal(btn.kind, TAG_ID.button);
+  assert.equal(spinner.kind, TAG_ID.ActivityIndicator);
+  assert.equal(sw.kind, TAG_ID.Switch);
+  assert.equal(input.kind, TAG_ID.TextInput);
+  assert.equal(modal.kind, TAG_ID.Modal);
+  assert.equal(modal.modalOpen, true);
+
+  // Press updates count text in place
+  globalThis.__bnDispatch(bn.key(btn), 'press', 0);
+  await flush();
+  assert.deepEqual(events[0], ['press', 0]);
+  assert.equal(btn.children[0].text, 'Count:1');
+});

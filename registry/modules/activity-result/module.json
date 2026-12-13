@@ -1,0 +1,9 @@
+{
+  "name": "activity-result",
+  "version": "1.1.1",
+  "description": "Typed native presentation primitives for media pickers, camera capture, document pickers, in-app browsers and OAuth sessions.",
+  "bake": ">=0.0.1",
+  "dependencies": [
+    "permissions"
+  ]
+}

@@ -1,0 +1,178 @@
+---
+title: Permissions, files and app state
+description: Request access, pick a photo or document, prepare a file for upload, and refresh your screen when the app returns.
+---
+
+```npm
+npx bake add activity-result file-system
+```
+
+`activity-result` installs `permissions` automatically. For a file picker, start with a button handler that returns the selected file.
+
+## Connect Android callbacks [#android-callbacks]
+
+<Accordions type="single">
+<Accordion title="Forward results from an Android activity">
+
+If your activity uses the default launchers, forward each result to the installed modules.
+Otherwise a picker or permission request can wait indefinitely.
+
+Import `ActivityResultModule` from `bakenative.app.activityresult` and `PermissionsModule` from `bakenative.app.permissions`.
+Add the matching methods to your activity, or merge them into your existing overrides.
+
+```kotlin
+override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    ActivityResultModule.onActivityResult(requestCode, resultCode, data)
+}
+
+override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+    super.onRequestPermissionsResult(code, permissions, results)
+    PermissionsModule.onRequestPermissionsResult(code, permissions, results)
+}
+
+override fun onNewIntent(intent: android.content.Intent) {
+    super.onNewIntent(intent)
+    ActivityResultModule.onAuthRedirect(intent.dataString)
+}
+```
+
+For sign-in, configure the activity to receive the redirect URL.
+Call `ActivityResultModule.onAuthDismissed()` if the browser closes without a redirect.
+
+</Accordion>
+</Accordions>
+
+## Pick a photo or document [#activity-result]
+
+<Availability module="activity-result" />
+
+<Callout title="Connect the Apple pickers first">
+  On iOS, supply `ActivityResultModule.Handlers` for media and document pickers, camera capture and authentication.
+  [See the iOS photo picker registration](https://github.com/gronxb/bake-native/blob/main/examples/ios-brownfield/Modules/RegistryModules.swift).
+
+  macOS needs handlers for capture and authentication. Missing handlers for these operations raise `E_UNAVAILABLE`.
+</Callout>
+
+```ts title="src/attachment.ts"
+import { ActivityResult } from '../native/activity-result/ActivityResult.native';
+import { FileSystem } from '../native/file-system/FileSystem.native';
+
+export async function pickPhoto() {
+  const result = await ActivityResult.pickMedia({ kind: 'images' });
+  const asset = result.assets[0];
+  if (result.canceled || !asset) return null;
+  return FileSystem.toTempFile(asset.uri);
+}
+```
+
+Select a photo to get a temporary file with a local `uri`. Cancel the picker to get `null`.
+This also handles Android `content://` URIs before upload.
+
+| Task | ActivityResult method |
+| --- | --- |
+| Pick a PDF | `pickDocument({ mimeTypes: ['application/pdf'], copyToCache: true })` |
+| Select several photos | `pickMedia({ kind: 'images', multiple: true, selectionLimit: 5 })` |
+| Take a photo with permission | `captureMedia({ kind: 'photo', camera: 'back', quality: 0.85 })` |
+| Open a web page | `openBrowser('https://bake-native.com')` |
+| Sign in | `openAuthSession(authUrl, redirectUrl)`. Read `url` only when `type` is `success`. |
+
+<Callout title="Check platform support">
+  Windows supports the file picker. Camera capture and the default auth session reject with `E_UNAVAILABLE` there.
+  For a live camera preview, use [CameraView](/docs/modules/views#camera-view).
+</Callout>
+
+## Request camera access [#permissions]
+
+<Availability module="permissions" />
+
+The platform list covers permission checks. For capture, [configure the Apple handlers](#activity-result) on iOS and macOS.
+
+Windows cannot capture a photo through this API even with permission. Use the file picker there.
+
+Add the following entry to [permissions in your config](/docs/reference/config#permissions) and rebuild the native app.
+
+```ts title="bake.config.ts"
+permissions: {
+  camera: 'Take a photo to attach to a report.',
+},
+```
+
+```ts title="src/camera.ts"
+import { Permissions } from '../native/permissions/Permissions.native';
+import { ActivityResult } from '../native/activity-result/ActivityResult.native';
+
+export async function takePhoto() {
+  let state = await Permissions.status('camera');
+  if (state === 'undetermined') state = await Permissions.request('camera');
+  if (state !== 'granted') return null;
+  return ActivityResult.captureMedia({ kind: 'photo' });
+}
+```
+
+If `canAskAgain('camera')` returns `false` after denial, offer a button to [open app settings](/docs/modules/system#linking).
+Treat `limited` and `restricted` as distinct from full access.
+
+<Accordions type="single">
+<Accordion title="Other permission names and platform differences">
+
+Use `photos`, `microphone`, `location`, `locationAlways`, `notifications`, `biometrics`, `contacts`, `calendars` or `bluetooth` as needed.
+
+- On Android, request foreground location before background access. A user may allow only selected photos.
+- On iOS, describe why you need access in the permission string.
+- Windows reports the existing permission state. `canAskAgain` returns `false`.
+- Browser support depends on the permission and browser.
+
+</Accordion>
+</Accordions>
+
+## Read and write files [#file-system]
+
+<Availability module="file-system" />
+
+```ts title="src/notes.ts"
+import { FileSystem } from '../native/file-system/FileSystem.native';
+
+export async function saveNote(body: string) {
+  const path = FileSystem.documentDirectory + 'note.txt';
+  await FileSystem.writeAsString(path, body);
+  return FileSystem.readAsString(path);
+}
+```
+
+Call `saveNote('Hello')` from an event handler. The result should be `Hello`.
+On the web, files live in memory for the current page.
+
+| Task | FileSystem API |
+| --- | --- |
+| Pick a directory | `documentDirectory`, `cacheDirectory` or `tempDirectory` |
+| Check file size and MIME type | `getInfo(uri)` |
+| Read or write binary data | Pass `{ encoding: 'base64' }` to `readAsString` or `writeAsString` |
+| Manage files | `copy(from, to)`, `move(from, to)`, `delete(uri)` |
+| Manage folders | `makeDirectory(uri, { intermediates: true })`, `readDirectory(uri)` |
+| Save an HTTP response | `downloadFile(url, to)` returns `uri`, `status` and `headers` |
+
+## Refresh when the app returns [#lifecycle]
+
+<Availability module="lifecycle" />
+
+On Windows, the host must call `LifecycleModule::set_state` when the window changes state.
+Without that integration, the module stays active and subscribers receive no transitions.
+
+```npm
+npx bake add lifecycle
+```
+
+```ts title="src/foreground.ts"
+import { Lifecycle } from '../native/lifecycle/Lifecycle.native';
+
+export function onForeground(refresh: () => void) {
+  return Lifecycle.onStateChange((state) => {
+    if (state === 'active') refresh();
+  });
+}
+```
+
+Read `Lifecycle.getState()` inside an effect for the current state. Return the unsubscribe function from the effect to stop listening on unmount.
+
+[Install and update a module](/docs/modules/registry) or [explore device APIs](/docs/modules/device).

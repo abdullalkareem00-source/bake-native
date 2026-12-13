@@ -1,0 +1,193 @@
+import type { JSX } from 'octane/jsx-runtime';
+import type { StyleProp, TextStyle, ViewStyle } from '@bake-native/core';
+import type { ViewProps } from './view.js';
+
+type OctaneStyle<T> = StyleProp<T> | JSX.IntrinsicElements['div']['style'];
+
+export interface ImageBackgroundProps extends ViewProps {
+  source?: string | { uri: string } | null;
+  resizeMode?: 'cover' | 'contain' | 'stretch' | 'center';
+  imageStyle?: OctaneStyle<ViewStyle>;
+  alt?: string;
+}
+
+export interface PressEvent {
+  readonly type: 'press';
+  readonly nativeEvent: {
+    readonly locationX?: number;
+    readonly locationY?: number;
+    readonly pageX?: number;
+    readonly pageY?: number;
+    readonly timestamp?: number;
+  };
+}
+
+export interface PressableStateCallbackType {
+  readonly pressed: boolean;
+}
+
+export interface PressableProps extends Omit<ViewProps, 'ref' | 'aria-hidden' | 'style' | 'children'> {
+  style?: OctaneStyle<ViewStyle> | ((state: PressableStateCallbackType) => OctaneStyle<ViewStyle>);
+  children?: JSX.IntrinsicElements['div']['children'] | ((state: PressableStateCallbackType) => unknown);
+  onPress?: (event: PressEvent) => void;
+  onPressIn?: (event: unknown) => void;
+  onPressOut?: (event: unknown) => void;
+  disabled?: boolean;
+}
+
+export interface TouchableOpacityProps extends Omit<PressableProps, 'style' | 'children'> {
+  style?: OctaneStyle<ViewStyle>;
+  children?: JSX.IntrinsicElements['div']['children'];
+  activeOpacity?: number;
+}
+
+export interface TouchableHighlightProps extends Omit<PressableProps, 'style' | 'children'> {
+  style?: OctaneStyle<ViewStyle>;
+  children?: JSX.IntrinsicElements['div']['children'];
+  underlayColor?: string;
+}
+
+export interface ScrollViewHandle {
+  scrollTo(options?: { x?: number; y?: number; animated?: boolean }): void;
+  scrollToEnd(options?: { animated?: boolean }): void;
+  getScrollableNode(): unknown;
+}
+
+export interface ScrollViewProps extends ViewProps {
+  horizontal?: boolean;
+  contentContainerStyle?: OctaneStyle<ViewStyle>;
+  onScroll?: (event: unknown) => void;
+  showsHorizontalScrollIndicator?: boolean;
+  showsVerticalScrollIndicator?: boolean;
+}
+
+interface KeyboardEventLike {
+  readonly key?: string;
+  readonly code?: string;
+  readonly shiftKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly altKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly isComposing?: boolean;
+  readonly defaultPrevented?: boolean;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+}
+
+export interface TextInputHandle {
+  focus(): void;
+  blur(): void;
+}
+
+export interface TextInputProps extends Omit<ViewProps, 'children' | 'ref' | 'aria-hidden' | 'style'> {
+  style?: OctaneStyle<TextStyle>;
+  value?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  placeholderTextColor?: string;
+  editable?: boolean;
+  readOnly?: boolean;
+  autoFocus?: boolean;
+  multiline?: boolean;
+  numberOfLines?: number;
+  secureTextEntry?: boolean;
+  keyboardType?: string;
+  returnKeyType?: string;
+  maxLength?: number;
+  onChangeText?: (text: string) => void;
+  onChange?: (event: unknown) => void;
+  onKeyDown?: (event: KeyboardEventLike) => void;
+  onSubmitEditing?: (event: unknown) => void;
+  onFocus?: (event: unknown) => void;
+  onBlur?: (event: unknown) => void;
+}
+
+export interface SwitchProps extends Omit<ViewProps, 'children' | 'ref' | 'aria-hidden'> {
+  value?: boolean;
+  onValueChange?: (value: boolean) => void;
+  disabled?: boolean;
+}
+
+export interface ActivityIndicatorProps extends Omit<ViewProps, 'children' | 'ref' | 'aria-hidden'> {
+  animating?: boolean;
+  size?: 'small' | 'large' | number;
+  color?: string;
+}
+
+export interface ModalProps extends Omit<ViewProps, 'ref' | 'aria-hidden'> {
+  visible?: boolean;
+  transparent?: boolean;
+  onRequestClose?: () => void;
+  onKeyDown?: (event: KeyboardEventLike) => void;
+}
+
+export interface ChartProps extends ViewProps {
+  points?: Float32Array | readonly number[];
+  lineColor?: string;
+}
+
+export interface CustomViewEvent<Detail = unknown> {
+  readonly type: string;
+  readonly detail: Detail;
+  readonly nativeEvent: unknown;
+}
+
+export interface CustomViewProps extends ViewProps {
+  customTypeId?: number | string;
+  customPayload?: unknown;
+  onCustomEvent?: (event: CustomViewEvent) => void;
+  [key: string]: unknown;
+}
+
+type CustomEventName<Key> = Key extends `on${infer Name}` ? Uncapitalize<Name> : never;
+
+export interface DefineCustomViewSpec<Props extends ViewProps = ViewProps> {
+  readonly name: string;
+  readonly typeId?: number;
+  /** Props copied to the native payload unless serializePayload is provided. */
+  readonly props?: readonly (keyof Props & string)[];
+  /** Native event names. For example, select calls onSelect(detail) unless onEvent is provided. */
+  readonly events?: readonly CustomEventName<keyof Props>[];
+  readonly serializePayload?: (props: Props) => unknown;
+  readonly onEvent?: (event: CustomViewEvent<Record<string, unknown> | null>, props: Props) => void;
+  readonly renderWeb?: (props: Props, ref: unknown) => JSX.Element | string | null;
+}
+
+export type DefinedCustomViewComponent<Props extends ViewProps = ViewProps> = ((props: Props) => JSX.Element | null) & {
+  displayName?: string;
+  readonly customTypeId: number;
+};
+
+export interface KeyboardAvoidingViewProps extends ViewProps {
+  behavior?: 'height' | 'position' | 'padding';
+  keyboardVerticalOffset?: number;
+  enabled?: boolean;
+  contentContainerStyle?: OctaneStyle<ViewStyle>;
+}
+
+export interface KeyboardStickyViewOffset {
+  closed?: number;
+  opened?: number;
+}
+
+export interface KeyboardStickyViewProps extends ViewProps {
+  offset?: KeyboardStickyViewOffset;
+  enabled?: boolean;
+}
+
+export function ImageBackground(props: ImageBackgroundProps): JSX.Element;
+export function KeyboardAvoidingView(props: KeyboardAvoidingViewProps): JSX.Element;
+export function KeyboardStickyView(props: KeyboardStickyViewProps): JSX.Element;
+export function Pressable(props: PressableProps): JSX.Element;
+export function TouchableOpacity(props: TouchableOpacityProps): JSX.Element;
+export function TouchableHighlight(props: TouchableHighlightProps): JSX.Element;
+export function ScrollView(props: ScrollViewProps): JSX.Element;
+export function TextInput(props: TextInputProps): JSX.Element;
+export function Switch(props: SwitchProps): JSX.Element;
+export function ActivityIndicator(props: ActivityIndicatorProps): JSX.Element;
+export function Modal(props: ModalProps): JSX.Element;
+export function Chart(props: ChartProps): JSX.Element;
+export function CustomView(props: CustomViewProps): JSX.Element;
+export function defineCustomView<Props extends ViewProps = ViewProps>(
+  spec: DefineCustomViewSpec<Props>,
+): DefinedCustomViewComponent<Props>;

@@ -1,0 +1,116 @@
+---
+title: Run on macOS or Windows
+description: Preview your app in a native window and build a standalone desktop app.
+---
+
+<Availability scope="cli" targets="mac windows" />
+
+Choose **macOS** or **Windows** during [Quick start](/docs/quick-start). The desktop host uses the same components and styles as your mobile and web builds.
+
+Run the commands from the project folder on the same operating system as your target.
+
+## Run the desktop app
+
+Install the [native build tools](/docs/installation#native-tools), including Rust and the Hermes libraries for your host.
+The starter includes a Rust project in `macos/` or `windows/` and an [app ID](/docs/reference/config#app).
+
+The CLI needs the [BakeNative source](/docs/installation#build-from-source) to compile the desktop host. Pass the path recorded in the generated `Cargo.toml`. The default is `../bakenative` relative to your app.
+
+<Tabs items={['macOS', 'Windows']}>
+<Tab value="macOS">
+
+```npm
+npx bake run mac --bakenative ../bakenative
+```
+
+Use macOS 14 or newer on Apple silicon. The CLI also accepts `macos` as the platform name.
+
+</Tab>
+<Tab value="Windows">
+
+```npm
+npx bake run windows --bakenative ../bakenative
+```
+
+Use Windows 10 or 11 x64 with DirectX 11. Install MSVC and the Windows SDK.
+
+</Tab>
+</Tabs>
+
+The CLI builds the generated host and opens a native window. If you run the CLI from its own source checkout, you can omit `--bakenative`.
+
+Edit a label in the shared screen and save. The window should show the new label.
+
+<Accordions type="single">
+<Accordion title="Compare the shadcn desktop and browser builds">
+
+[Create the shadcn starter](/docs/guides/shadcn), then run the desktop app and `bake run web` in separate terminals.
+Press **Increment** in each window. Both counters should show **1**.
+
+</Accordion>
+<Accordion title="Launch once or use an existing host">
+
+Add `--no-dev` to launch once or `--release` to run a release build.
+For live development with an existing executable, pass its path with `--host`. Omit `--release` and `--no-dev` in this case.
+
+The generic preview host only knows its built-in modules. For app-specific modules, use the generated host above.
+
+</Accordion>
+<Accordion title="Find or compile the generic preview host">
+
+Look for `bin/bakenative-app` in `@bake-native/toolchain-darwin-arm64` or `bin/bakenative-app.exe` in `@bake-native/toolchain-win32-x64`.
+To compile it locally, run the following from your [BakeNative checkout](/docs/installation#build-from-source) after building Hermes.
+
+```sh
+cd native/rust
+cargo build --release -p bake-host-gpui --bin bakenative-app
+```
+
+The executable is in `native/rust/target/release/` by default.
+On Windows, add the checkout's `native/hermes/artifacts/windows/x64` folder to `PATH` so the host can load its DLLs.
+
+For `bake dev`, you can set `BAKE_MAC_HOST` or `BAKE_WINDOWS_HOST` to the executable path.
+
+</Accordion>
+</Accordions>
+
+## Build a standalone app [#desktop-standalone]
+
+Standalone builds compile the generated Rust project in `macos/` or `windows/`.
+Follow [Build from source](/docs/installation#build-from-source) first.
+These commands assume the BakeNative checkout is next to your app in `../bakenative`.
+
+<Tabs items={['macOS', 'Windows']}>
+<Tab value="macOS">
+
+```npm
+npx bake package desktop --target mac --bakenative ../bakenative
+```
+
+Open the `.app` in `dist/standalone/`. The default minimum macOS version is 14.
+The app includes its bundle under `Contents/Resources/Bundle/`.
+
+</Tab>
+<Tab value="Windows">
+
+```npm
+npx bake package desktop --target windows --bakenative ../bakenative
+```
+
+Run the `.exe` in `dist/standalone/windows/`.
+Distribute that whole folder so the executable can load its DLLs and the files in `bundle/`.
+
+</Tab>
+</Tabs>
+
+Close the dev server and reopen the packaged app. It should still show the screen you built.
+
+<Callout type="info" title="Using your own Rust window?">
+  Start from the generated `src/main.rs` in the target folder.
+  Pass `bundle_dir` to `DesktopAppConfig` so `run_desktop_window` can resolve the stylesheet, fonts and local images.
+</Callout>
+
+<Cards>
+  <Card title="Test your app" href="/docs/testing" description="Compare interactions in the desktop and web builds." />
+  <Card title="Prepare a release" href="/docs/guides/packaging" description="Review output files and include license notices." />
+</Cards>

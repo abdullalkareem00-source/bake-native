@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { afterEach, test } from 'vitest';
+import {
+  FocusedInput,
+  Keyboard,
+  KeyboardController,
+  keyboardPhaseListener,
+  revealFieldDelta,
+  settledKeyboardHeight,
+  type KeyboardState,
+} from './platform.js';
+
+afterEach(() => {
+  Keyboard._resetForTest();
+  FocusedInput._resetForTest();
+  delete (globalThis as Record<string, unknown>).__bakeTextFields;
+  delete (globalThis as Record<string, unknown>).__bakeHostListeners;
+  delete (globalThis as Record<string, unknown>).native;
+  delete (globalThis as Record<string, unknown>).__bnViewport;
+});
+
+test('adjustResize reports a new keyboard top when switching layouts with zero overlap', () => {
+  const host = new Map<string, Set<(payload: unknown) => void>>();
+  const env = globalThis as Record<string, unknown>;
+  env.__bakeHostListeners = host;
+  const tops: number[] = [];
+  Keyboard.addListener('keyboardDidShow', (event) => tops.push(event.endCoordinates.screenY));
+  // Android consumes the keyboard in the window size. The numeric keyboard is
+  // shorter than the text keyboard, but neither overlaps the resized viewport.
+  for (const height of [540, 540, 496, 496, 540]) {
+    env.__bnViewport = { width: 412, height, scale: 2.625 };
+    for (const emit of host.get('__bakeKeyboard')!) {
+      emit({ state: 'didShow', height: 0, visible: true, progress: 1 });
+    }
+  }
+  assert.deepEqual(tops, [540, 496, 540]);
+});
+
+test('Keyboard receives __bakeKeyboard host events and updates state + endCoordinates', () => {
+  (globalThis as Record<string, unknown>).__bnViewport = { width: 390, height: 844, scale: 3 };
+  const hostMap = new Map<string, Set<(p: unknown) => void>>();
+  (globalThis as Record<string, unknown>).__bakeHostListeners = hostMap;
+
+  const seen: Array<[string, number, number, number, boolean]> = [];
+  const subWillShow = Keyboard.addListener('keyboardWillShow', (e) => {
+    seen.push(['willShow', e.height, e.targetHeight, e.progress, e.visible]);
+  });
+  const subMove = Keyboard.addListener('keyboardMove', (e) => {
+    seen.push(['move', e.height, e.endCoordinates.screenY, e.progress, e.visible]);
+  });
+  const subDidShow = Keyboard.addListener('keyboardDidShow', (e) => {
+    seen.push(['didShow', e.height, e.bottomInset, e.progress, e.visible]);
+  });
+  const subDidHide = Keyboard.addListener('keyboardDidHide', (e) => {
+    seen.push(['didHide', e.height, e.endCoordinates.screenY, e.progress, e.visible]);
+  });
+
+  const emit = (payload: unknown) => {
+    for (const fn of [...(hostMap.get('__bakeKeyboard') ?? [])]) fn(payload);
+  };
+
+  assert.equal(Keyboard.isVisible(), false);
+  assert.equal(Keyboard.getHeight(), 0);
+
+  emit({ state: 'willShow', height: 0, targetHeight: 336, bottomInset: 34, progress: 0, duration: 250, visible: true });
+  emit({ state: 'move', height: 168, targetHeight: 336, bottomInset: 34, progress: 0.5, duration: 250, visible: true });
+  emit({ state: 'didShow', height: 336, targetHeight: 336, bottomInset: 34, progress: 1, duration: 0, visible: true });
+
+  assert.equal(Keyboard.isVisible(), true);
+  assert.equal(Keyboard.getHeight(), 336);
+  assert.equal(Keyboard.getState().bottomInset, 34);
+  assert.equal(Keyboard.getState().progress, 1);
+
+  emit({ state: 'didHide', height: 0, targetHeight: 0, bottomInset: 34, progress: 0, duration: 0, visible: false });
+
+  assert.equal(Keyboard.isVisible(), false);
+  assert.equal(Keyboard.getHeight(), 0);
+  assert.deepEqual(seen, [
+    ['willShow', 0, 336, 0, true],
+    ['move', 168, 676, 0.5, true],
+    ['didShow', 336, 34, 1, true],
+    ['didHide', 0, 844, 0, false],
+  ]);
+
+  subWillShow.remove();
+  subMove.remove();
+  subDidShow.remove();
+  subDidHide.remove();
+});
+
+test('Keyboard ref-counted manual avoidance toggles native setAvoidanceMode cleanly and dismiss calls host', () => {
+  const calls: Array<[string, unknown?]> = [];
+  (globalThis as Record<string, unknown>).native = {
+    Keyboard: {
+      dismiss: () => calls.push(['dismiss']),
+      setAvoidanceMode: (mode: string) => calls.push(['setAvoidanceMode', mode]),
+    },
+  };
+
+  const release1 = Keyboard._acquireManualAvoidance();
+  const release2 = Keyboard._acquireManualAvoidance();
+  assert.deepEqual(calls, [['setAvoidanceMode', 'manual']]);
+
+  release1();
+  // Second holder is still mounted — must remain manual.
+  assert.deepEqual(calls, [['setAvoidanceMode', 'manual']]);
+
+  release2();
+  assert.deepEqual(calls, [
+    ['setAvoidanceMode', 'manual'],
+    ['setAvoidanceMode', 'auto'],
+  ]);
+
+  // Idempotent double release does not emit extra calls.
+  release2();
+  assert.equal(calls.length, 2);
+
+  Keyboard.dismiss();
+  assert.deepEqual(calls[2], ['dismiss']);
+});
+
+/** A native runtime's text-field bridge (host-runtime.js __bakeTextFields) over plain handles. */
+function fakeTextFields(ids: number[]) {
+  const handles = new Map(ids.map((id) => [id, { id, focus() {}, blur() {} }]));
+  const watchers = new Set<(el: unknown) => void>();
+  let active: number | null = null;
+  const focused: number[] = [];
+  const bridge = {
+    order: () => ids.map((id) => handles.get(id)),
+    active: () => (active == null ? null : handles.get(active)),
+    isTextField: (el: { id: number } | null) => el != null && handles.has(el.id),
+    focus: (el: { id: number }) => {
+      focused.push(el.id);
+      move(el.id);
+    },
+    watch(fn: (el: unknown) => void) {
+      watchers.add(fn);
+      return () => watchers.delete(fn);
+    },
+  };
+  /** The host reports focus on `id` (null: blur), as signal-driver's focus change listener does. */
+  function move(id: number | null) {
+    active = id;
+    for (const fn of [...watchers]) fn(id == null ? { id: 999 } : handles.get(id));
+  }
+  (globalThis as Record<string, unknown>).__bakeTextFields = bridge;
+  return { handles, move, focused };
+}
+
+test('KeyboardController.setFocusTo walks text fields in tree order and refocuses the last one', () => {
+  const { handles, move, focused } = fakeTextFields([10, 20, 30]);
+  const seen: unknown[] = [];
+  const sub = FocusedInput.addListener((el) => seen.push(el && (el as { id: number }).id));
+  move(20);
+  assert.equal(FocusedInput.current(), handles.get(20));
+  assert.equal(KeyboardController.canFocus('prev'), true);
+  assert.equal(KeyboardController.setFocusTo('next'), true);
+  assert.equal(FocusedInput.current(), handles.get(30));
+  // The last field has no next one.
+  assert.equal(KeyboardController.canFocus('next'), false);
+  assert.equal(KeyboardController.setFocusTo('next'), false);
+  assert.equal(KeyboardController.setFocusTo('prev'), true);
+  // Focus on a non-text element (a toolbar button): no field is focused, the last one is kept.
+  move(null);
+  assert.equal(FocusedInput.current(), null);
+  assert.equal(KeyboardController.setFocusTo('current'), true);
+  assert.deepEqual(focused, [30, 20, 20]);
+  assert.deepEqual(seen, [20, 30, 20, null, 20]);
+  assert.throws(() => KeyboardController.setFocusTo('down' as never), TypeError);
+  sub.remove();
+});
+
+test('keyboardPhaseListener runs start, each move, then end, and synthesizes start for end-only platforms', () => {
+  const log: string[] = [];
+  const listen = keyboardPhaseListener(() => ({
+    onStart: (e) => log.push(`start ${e.height} ${e.progress}`),
+    onMove: (e) => log.push(`move ${e.height} ${e.progress}`),
+    onEnd: (e) => log.push(`end ${e.height} ${e.progress}`),
+  }));
+  const ev = (state: string, height: number, targetHeight: number, progress: number, visible: boolean) =>
+    listen({ state, height, targetHeight, progress, visible, duration: 250, bottomInset: 0 } as never);
+  ev('willShow', 0, 300, 0, true);
+  ev('move', 150, 300, 0.5, true);
+  ev('didShow', 300, 300, 1, true);
+  ev('willHide', 300, 0, 1, false);
+  ev('didHide', 0, 0, 0, false);
+  // The web reports only the end.
+  ev('didShow', 280, 280, 1, true);
+  assert.deepEqual(log, [
+    'start 300 1',
+    'move 150 0.5',
+    'end 300 1',
+    'start 0 0',
+    'end 0 0',
+    'start 280 1',
+    'end 280 1',
+  ]);
+  assert.equal(settledKeyboardHeight({ visible: true, height: 120, targetHeight: 300 } as never), 300);
+  assert.equal(settledKeyboardHeight({ visible: false, height: 120, targetHeight: 0 } as never), 0);
+});
+
+test('revealFieldDelta scrolls a field below the keyboard up by bottomOffset, and one above the scroller down', () => {
+  (globalThis as Record<string, unknown>).__bnViewport = { width: 400, height: 800, scale: 2 };
+  const rect = (top: number, bottom: number) => ({ getBoundingClientRect: () => ({ top, bottom }) });
+  const field = rect(560, 600);
+  const scroller = { ...rect(100, 800), contains: (el: unknown) => el === field || el === upper };
+  const upper = rect(40, 80);
+  // Keyboard 300 tall: its top is at 500; the field's bottom (600) + 16 must clear it by 116.
+  assert.equal(revealFieldDelta(scroller, field as never, 300, 16), 116);
+  assert.equal(revealFieldDelta(scroller, rect(200, 240) as never, 300, 16), 0, 'already visible');
+  assert.equal(revealFieldDelta(scroller, upper as never, 300, 0), -60, 'above the scroller: scroll up');
+  assert.equal(revealFieldDelta(scroller, field as never, 0, 16), 0, 'no keyboard');
+  assert.equal(revealFieldDelta(scroller, rect(560, 600) as never, 300, 16), 0, 'not inside the scroller');
+  // Android adjustResize: the window already shrank, so the keyboard overlaps nothing (height 0) but
+  // the scroller now ends at 500 and the field still has to move into it.
+  const resized = { ...rect(100, 500), contains: (el: unknown) => el === field };
+  assert.equal(revealFieldDelta(resized, field as never, 0, 16), 116, 'resized window, no overlap');
+});
+
+test('keyboard scroll follows the animation in both directions and restores the original scroll position', () => {
+  (globalThis as Record<string, unknown>).__bnViewport = { width: 400, height: 800, scale: 2 };
+  const scroller = {
+    contains: (el: unknown) => el === field,
+    getBoundingClientRect: () => ({ top: 100, bottom: 800 }),
+    scrollTop: 40,
+    scrollTo({ top }: { top: number }) {
+      this.scrollTop = top;
+    },
+  };
+  const field = { getBoundingClientRect: () => ({ top: 740 - scroller.scrollTop, bottom: 780 - scroller.scrollTop }) };
+  const session = {};
+  const frame = (state: KeyboardState['state'], height: number, targetHeight: number, progress: number) => {
+    Keyboard._syncScroll(
+      session,
+      scroller,
+      field as never,
+      {
+        state,
+        height,
+        targetHeight,
+        progress,
+        visible: state !== 'didHide',
+        duration: 250,
+        bottomInset: 0,
+      },
+      60,
+      false,
+    );
+    return scroller.scrollTop;
+  };
+  assert.equal(frame('willShow', 0, 300, 0), 40);
+  assert.equal(frame('move', 150, 300, 0.5), 190);
+  assert.equal(frame('didShow', 300, 300, 1), 340);
+  scroller.scrollTop += 20; // User scrolls before dismissing.
+  assert.equal(frame('willHide', 300, 0, 1), 360);
+  assert.equal(frame('move', 150, 0, 0.5), 200);
+  assert.equal(frame('didHide', 0, 0, 0), 40);
+});

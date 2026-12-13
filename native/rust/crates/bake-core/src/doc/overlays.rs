@@ -1,0 +1,281 @@
+use super::*;
+
+impl Doc {
+    pub fn modal_viewport(&self) -> Option<(f32, f32)> {
+        self.overlays.modal_viewport().map(|vp| vp.size)
+    }
+
+    /// Set a separate window viewport and safe-area insets for top-layer modal overlays
+    /// (so modals can fill the full window with window safe-area insets without reflowing the page).
+    pub fn set_modal_viewport(
+        &mut self,
+        w: f32,
+        h: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        left: f32,
+    ) {
+        self.update_modal_viewport(Some(ModalViewport {
+            size: (w, h),
+            insets: [top, right, bottom, left],
+        }));
+    }
+
+    /// Clear the modal viewport and safe-area override so modal overlays fall back to the page viewport.
+    pub fn clear_modal_viewport(&mut self) {
+        self.update_modal_viewport(None);
+    }
+
+    fn update_modal_viewport(&mut self, next: Option<ModalViewport>) {
+        if self.overlays.set_modal_viewport(next) {
+            self.css.invalidate_modal_resolver();
+            unsafe { self.mark_modal_overlays_dirty() };
+        }
+    }
+
+    unsafe fn mark_subtree_dirty_for_modal(&mut self, node: *mut Node) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        const BITS: u16 = DIRTY_STYLE | DIRTY_INHERIT | DIRTY_LAYOUT | DIRTY_VISUAL | DIRTY_TEXT | DIRTY_A11Y;
+        unsafe fn walk(n: *mut Node, layout: &mut TaffyLayout) {
+            if n.is_null() || (*n).removed {
+                return;
+            }
+            (*n).css_computed = None;
+            (*n).dirty |= BITS;
+            layout.mark_dirty((*n).layout_id);
+            for &c in &(*n).children {
+                walk(c, layout);
+            }
+        }
+        walk(node, &mut self.layout);
+        mark_dirty(node, BITS);
+        self.layout_state.invalidate();
+    }
+
+    unsafe fn mark_modal_overlays_dirty(&mut self) {
+        let modals: Vec<*mut Node> = self
+            .overlays
+            .entries
+            .iter()
+            .filter(|e| e.is_modal && !e.node.is_null() && !(*e.node).removed)
+            .map(|e| e.node)
+            .collect();
+        for node in modals {
+            self.mark_subtree_dirty_for_modal(node);
+        }
+    }
+
+    pub(super) unsafe fn is_in_modal_subtree(&self, mut node: *const Node) -> bool {
+        while !node.is_null() {
+            if self.overlays.is_modal(node) {
+                return true;
+            }
+            node = (*node).parent;
+        }
+        false
+    }
+
+    /// Measure intrinsic content height of the document's root tree (for Brownfield `fitsContent`).
+
+    pub unsafe fn show_popover(&mut self, node: *mut Node, light_dismiss: bool) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        let prev = self.input.focused;
+        self.overlays.show_popover(node, light_dismiss, prev);
+        (*node).element_state = (*node).element_state.union(bake_css::ElementState::POPOVER_OPEN);
+        self.layout_state.invalidate();
+        mark_dirty(node, DIRTY_STYLE | DIRTY_LAYOUT | DIRTY_VISUAL | DIRTY_A11Y);
+    }
+
+    pub unsafe fn show_modal(&mut self, node: *mut Node) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        let prev = self.input.focused;
+        self.overlays.show_modal(node, prev);
+        (*node).element_state = (*node).element_state.union(bake_css::ElementState::MODAL);
+        self.mark_subtree_dirty_for_modal(node);
+    }
+
+    pub unsafe fn hide_overlay(&mut self, node: *mut Node) {
+        if node.is_null() {
+            return;
+        }
+        let was_modal = self.overlays.is_modal(node);
+        if let Some(prev_focus) = self.overlays.hide(node) {
+            if !prev_focus.is_null() && !(*prev_focus).removed {
+                self.focus_node(prev_focus, false);
+            }
+        }
+        self.layout_state.invalidate();
+        if !(*node).removed {
+            (*node).element_state = (*node)
+                .element_state
+                .without(bake_css::ElementState::POPOVER_OPEN)
+                .without(bake_css::ElementState::MODAL);
+            if was_modal {
+                self.mark_subtree_dirty_for_modal(node);
+            } else {
+                mark_dirty(node, DIRTY_STYLE | DIRTY_LAYOUT | DIRTY_VISUAL | DIRTY_A11Y);
+            }
+        }
+    }
+
+    pub unsafe fn request_close(&mut self) -> CloseAction {
+        let was_modal = self.overlays.entries.last().is_some_and(|e| e.is_modal);
+        let action = self.overlays.request_close();
+        if let CloseAction::DismissNode { node, restore_focus } = action {
+            self.layout_state.invalidate();
+            if !node.is_null() && !(*node).removed {
+                (*node).element_state = (*node)
+                    .element_state
+                    .without(bake_css::ElementState::POPOVER_OPEN)
+                    .without(bake_css::ElementState::MODAL);
+                if was_modal {
+                    self.mark_subtree_dirty_for_modal(node);
+                } else {
+                    mark_dirty(node, DIRTY_STYLE | DIRTY_LAYOUT | DIRTY_VISUAL | DIRTY_A11Y);
+                }
+            }
+            if !restore_focus.is_null() && !(*restore_focus).removed {
+                self.focus_node(restore_focus, false);
+            }
+        }
+        action
+    }
+
+    /// Resolved document root / `body` / `html` background color (ARGB, or 0 if transparent/unset).
+    pub unsafe fn root_bg_argb(&self) -> u32 {
+        if !self.root.is_null() {
+            let bg = (*self.root).computed.background_color;
+            if (bg >> 24) != 0 {
+                return bg;
+            }
+        }
+        self.css.root_background_argb()
+    }
+
+    /// What the page paints behind everything (ARGB, opaque), as Chromium: the root's own
+    /// background, else html's or body's, else the `Canvas` color for the root's color-scheme
+    /// (white unless the page opts into dark). Hosts paint this behind the page, never a system
+    /// color of their own.
+    pub unsafe fn canvas_argb(&self) -> u32 {
+        match self.root_bg_argb() {
+            0 => self.css.canvas_argb(),
+            bg => bg,
+        }
+    }
+
+    /// True when the root scrollport should be locked (root `overflow-y: hidden` or open modal overlay).
+    pub unsafe fn root_scroll_locked(&self) -> bool {
+        if self.overlays.has_modal() {
+            return true;
+        }
+        !self.root.is_null() && (*self.root).computed.overflow_y == 1
+    }
+
+    /// Resolved `::backdrop` ARGB color for the top open overlay (0 if none).
+    pub unsafe fn overlay_backdrop_argb(&self) -> u32 {
+        match self.overlays.entries.last() {
+            Some(entry) => self.backdrop_argb(entry.node, entry.is_modal),
+            None => 0,
+        }
+    }
+
+    /// `::backdrop` ARGB color of a top-layer `node`: the author/UA `::backdrop` rule, else
+    /// nothing. Only an HTML `<dialog>` gets Chromium's UA `dialog:modal::backdrop`
+    /// (`rgba(0,0,0,0.1)`), through the UA stylesheet or, with no stylesheet loaded, this
+    /// fallback; an RN `<Modal>` draws no backdrop, like React Native and the web build.
+    pub unsafe fn backdrop_argb(&self, node: *mut Node, is_modal: bool) -> u32 {
+        if node.is_null() || (*node).removed {
+            return 0;
+        }
+        if let Some(bg) = self.css.resolve_pseudo_bg_argb(node, bake_css::PseudoElement::Backdrop) {
+            return bg;
+        }
+        if is_modal && (*node).kind == Tag::Dialog {
+            0x1A00_0000
+        } else {
+            0
+        }
+    }
+
+    /// True if any modal overlay is currently open in the top layer.
+    pub fn has_modal(&self) -> bool {
+        self.overlays.has_modal()
+    }
+
+    /// Host view pointer of the topmost open modal overlay, or NULL if none.
+    pub fn top_modal_view(&self) -> *mut c_void {
+        let Some(node) = self.overlays.top_modal() else {
+            return std::ptr::null_mut();
+        };
+        unsafe {
+            if node.is_null() || (*node).removed {
+                return std::ptr::null_mut();
+            }
+            (*node).view
+        }
+    }
+
+    /// True if the topmost overlay entry in the top layer is modal.
+    pub fn top_overlay_is_modal(&self) -> bool {
+        self.overlays
+            .entries
+            .last()
+            .is_some_and(|e| e.is_modal && !e.node.is_null() && unsafe { !(*e.node).removed })
+    }
+
+    /// Host view pointer of the topmost/last connected non-modal `<dialog open>` sheet, or NULL if none.
+    pub fn open_sheet_view(&self) -> *mut c_void {
+        if self.root.is_null() {
+            return std::ptr::null_mut();
+        }
+        unsafe fn walk(n: *const Node, out: &mut *mut c_void) {
+            if n.is_null() || (*n).removed || (*n).computed.is_hidden() {
+                return;
+            }
+            let node = &*n;
+            if node.kind == Tag::Dialog
+                && node.get_attr("open").is_some()
+                && !node.element_state.contains(bake_css::ElementState::MODAL)
+                && !node.view.is_null()
+            {
+                *out = node.view;
+            }
+            for &c in &node.children {
+                walk(c, out);
+            }
+        }
+        let mut found = std::ptr::null_mut();
+        unsafe { walk(self.root, &mut found) };
+        found
+    }
+
+    /// Host view pointer of the top open overlay, or NULL if none.
+    pub unsafe fn top_overlay_view(&self) -> *mut c_void {
+        let Some(entry) = self.overlays.entries.last().copied() else {
+            return std::ptr::null_mut();
+        };
+        if entry.node.is_null() || (*entry.node).removed {
+            return std::ptr::null_mut();
+        }
+        (*entry.node).view
+    }
+
+    /// Dismiss the top open overlay if it is light-dismissable or modal. Returns `true` if dismissed.
+    pub unsafe fn dismiss_top_overlay(&mut self) -> bool {
+        let Some(top) = self.overlays.entries.last().copied() else {
+            return false;
+        };
+        if !top.light_dismiss && !top.is_modal {
+            return false;
+        }
+        self.hide_overlay(top.node);
+        true
+    }
+}

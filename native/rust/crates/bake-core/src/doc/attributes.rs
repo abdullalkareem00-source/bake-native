@@ -1,0 +1,338 @@
+use super::*;
+
+impl Doc {
+    pub unsafe fn set_attr(&mut self, node: *mut Node, name: &str, value: Option<&str>) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        if name.eq_ignore_ascii_case("id") {
+            let next = value.map(|s| s.to_owned());
+            if (*node).id != next {
+                (*node).id = next;
+                self.labels_dirty = true;
+                self.layout_state.invalidate();
+                mark_dirty(node, DIRTY_STYLE | DIRTY_LAYOUT | DIRTY_VISUAL | DIRTY_A11Y);
+            }
+            return;
+        }
+        if name.eq_ignore_ascii_case("class") || name.eq_ignore_ascii_case("classname") {
+            self.set_class_list(node, value.unwrap_or(""));
+            return;
+        }
+        if (*node).kind == Tag::Label && (name.eq_ignore_ascii_case("for") || name.eq_ignore_ascii_case("htmlFor")) {
+            self.labels_dirty = true;
+        }
+        if name.eq_ignore_ascii_case("tabindex") {
+            (*node).tab_index = value.and_then(|v| v.parse::<i32>().ok());
+        }
+        if name.eq_ignore_ascii_case("role") || name.eq_ignore_ascii_case("accessibilityrole") {
+            let next = value.and_then(AxRole::from_aria_role);
+            if (*node).a11y.role_override != next {
+                (*node).a11y.role_override = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+            if matches!(value, Some("status") | Some("log")) && (*node).a11y.live_region == 0 {
+                (*node).a11y.live_region = 1;
+                mark_dirty(node, DIRTY_A11Y);
+            } else if matches!(value, Some("alert")) && (*node).a11y.live_region == 0 {
+                (*node).a11y.live_region = 2;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-live") {
+            let next = match value {
+                Some(v) if v.eq_ignore_ascii_case("assertive") => 2,
+                Some(v) if v.eq_ignore_ascii_case("polite") => 1,
+                _ => 0,
+            };
+            if (*node).a11y.live_region != next {
+                (*node).a11y.live_region = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-description")
+            || name.eq_ignore_ascii_case("accessibilityhint")
+        {
+            let next: Option<Box<str>> = value.filter(|s| !s.is_empty()).map(|s| s.into());
+            if (*node).a11y.hint != next {
+                (*node).a11y.hint = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-describedby") {
+            let next: Option<Box<str>> = value.filter(|s| !s.is_empty()).map(|s| s.into());
+            if (*node).a11y.described_by != next {
+                (*node).a11y.described_by = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-labelledby") {
+            let next: Option<Box<str>> = value.filter(|s| !s.is_empty()).map(|s| s.into());
+            if (*node).a11y.labelled_by != next {
+                (*node).a11y.labelled_by = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-label")
+            || name.eq_ignore_ascii_case("accessibilitylabel")
+        {
+            let next: Option<Box<str>> = value.map(|s| s.into()).or_else(|| {
+                if matches!((*node).kind, Tag::Img | Tag::Image) {
+                    (*node)
+                        .get_attr("alt")
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.into())
+                } else {
+                    None
+                }
+            });
+            if (*node).a11y.label != next {
+                (*node).a11y.label = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("alt")
+            && matches!((*node).kind, Tag::Img | Tag::Image)
+        {
+            let has_explicit_aria = (*node).get_attr("aria-label").is_some()
+                || (*node).get_attr("accessibilitylabel").is_some();
+            if !has_explicit_aria {
+                let next: Option<Box<str>> = value.filter(|s| !s.is_empty()).map(|s| s.into());
+                if (*node).a11y.label != next {
+                    (*node).a11y.label = next;
+                    mark_dirty(node, DIRTY_A11Y);
+                }
+            }
+        } else if name.eq_ignore_ascii_case("aria-hidden") {
+            let next = matches!(value, Some("true") | Some("1"));
+            if (*node).a11y.hidden != next {
+                (*node).a11y.hidden = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-disabled") {
+            let dis = matches!(value, Some("true") | Some("1") | Some(""));
+            if (*node).a11y.disabled != dis {
+                (*node).a11y.disabled = dis;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+            if let Some(ctrl) = &mut (*node).control {
+                if ctrl.disabled != dis {
+                    ctrl.disabled = dis;
+                    mark_dirty(node, DIRTY_CONTROL | DIRTY_A11Y);
+                }
+            }
+        } else if name.eq_ignore_ascii_case("aria-checked") {
+            let mixed = matches!(value, Some("mixed"));
+            let next = value.map(|v| v != "false" && v != "0");
+            if (*node).a11y.checked != next || (*node).a11y.checked_mixed != mixed {
+                (*node).a11y.checked = next;
+                (*node).a11y.checked_mixed = mixed;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+            if let Some(ctrl) = &mut (*node).control {
+                let chk = next.unwrap_or(false);
+                if ctrl.checked != chk {
+                    ctrl.checked = chk;
+                    mark_dirty(node, DIRTY_CONTROL | DIRTY_A11Y);
+                }
+            }
+        } else if name.eq_ignore_ascii_case("aria-pressed") {
+            let next = value.and_then(TriState::from_aria);
+            if (*node).a11y.pressed != next {
+                (*node).a11y.pressed = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-busy") {
+            let next = matches!(value, Some("true") | Some("1"));
+            if (*node).a11y.busy != next {
+                (*node).a11y.busy = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-invalid") {
+            let next = value.is_some_and(|v| !v.is_empty() && v != "false" && v != "0");
+            if (*node).a11y.invalid != next {
+                (*node).a11y.invalid = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-required") || name.eq_ignore_ascii_case("required") {
+            let next = value.is_some_and(|v| v != "false" && v != "0");
+            if (*node).a11y.required != next {
+                (*node).a11y.required = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-haspopup") {
+            let next: Option<Box<str>> = value
+                .filter(|v| !v.is_empty() && *v != "false")
+                .map(|v| if v == "true" { "menu" } else { v }.into());
+            if (*node).a11y.has_popup != next {
+                (*node).a11y.has_popup = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-valuemin") {
+            let next = value.and_then(|v| v.parse::<f64>().ok());
+            if (*node).a11y.range_min != next {
+                (*node).a11y.range_min = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-valuemax") {
+            let next = value.and_then(|v| v.parse::<f64>().ok());
+            if (*node).a11y.range_max != next {
+                (*node).a11y.range_max = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-selected") || name.eq_ignore_ascii_case("selected")
+        {
+            let next = matches!(value, Some("true") | Some("1") | Some(""));
+            if (*node).a11y.selected != next {
+                (*node).a11y.selected = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-expanded") {
+            let next = value.map(|v| v == "true" || v == "1");
+            if (*node).a11y.expanded != next {
+                (*node).a11y.expanded = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-modal") {
+            let next = matches!(value, Some("true") | Some("1"));
+            if (*node).a11y.modal != next {
+                (*node).a11y.modal = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-level") {
+            let next = value.and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+            if (*node).a11y.heading_level != next {
+                (*node).a11y.heading_level = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-valuenow") {
+            let next: Option<Box<str>> = value.map(|s| s.into());
+            let num = value.and_then(|v| v.parse::<f64>().ok());
+            if (*node).a11y.value != next || (*node).a11y.range_now != num {
+                (*node).a11y.value = next;
+                (*node).a11y.range_now = num;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("aria-valuetext") {
+            let next: Option<Box<str>> = value.map(|s| s.into());
+            if (*node).a11y.value_text != next || (*node).a11y.value != next {
+                (*node).a11y.value_text = next.clone();
+                (*node).a11y.value = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("data-testid") || name.eq_ignore_ascii_case("testid") {
+            let next: Option<Box<str>> = value.map(|s| s.into());
+            if (*node).a11y.test_id != next {
+                (*node).a11y.test_id = next;
+                mark_dirty(node, DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("disabled") {
+            let dis = value.is_some() && value != Some("false");
+            (*node).a11y.disabled = dis;
+            mark_dirty(node, DIRTY_A11Y);
+            if let Some(ctrl) = &mut (*node).control {
+                ctrl.disabled = dis;
+                mark_dirty(node, DIRTY_CONTROL | DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("checked") {
+            let chk = value.is_some() && value != Some("false");
+            (*node).a11y.checked = Some(chk);
+            mark_dirty(node, DIRTY_A11Y);
+            if let Some(ctrl) = &mut (*node).control {
+                ctrl.checked = chk;
+                mark_dirty(node, DIRTY_CONTROL | DIRTY_A11Y);
+            }
+        } else if name.eq_ignore_ascii_case("value") {
+            if let Some(ctrl) = &mut (*node).control {
+                let v = value.unwrap_or("");
+                if ctrl.value != v {
+                    ctrl.value.clear();
+                    ctrl.value.push_str(v);
+                    if let Ok(num) = v.parse::<f64>() {
+                        ctrl.numeric_value = num;
+                    }
+                    mark_dirty(node, DIRTY_CONTROL | DIRTY_A11Y);
+                    if (*node).computed.field_sizing_content {
+                        mark_dirty(node, DIRTY_LAYOUT);
+                        self.layout.mark_dirty((*node).layout_id);
+                        self.layout_state.invalidate();
+                    }
+                }
+            }
+        } else if name.eq_ignore_ascii_case("placeholder") {
+            if let Some(ctrl) = &mut (*node).control {
+                let p = value.unwrap_or("");
+                if ctrl.placeholder != p {
+                    ctrl.placeholder = p.to_owned();
+                    mark_dirty(node, DIRTY_CONTROL);
+                    if (*node).computed.field_sizing_content {
+                        mark_dirty(node, DIRTY_LAYOUT);
+                        self.layout.mark_dirty((*node).layout_id);
+                        self.layout_state.invalidate();
+                    }
+                }
+            }
+        } else if name.eq_ignore_ascii_case("min") {
+            if let Some(ctrl) = &mut (*node).control {
+                ctrl.min = value.and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                mark_dirty(node, DIRTY_CONTROL);
+            }
+        } else if name.eq_ignore_ascii_case("max") {
+            if let Some(ctrl) = &mut (*node).control {
+                ctrl.max = value.and_then(|v| v.parse::<f64>().ok()).unwrap_or(100.0);
+                mark_dirty(node, DIRTY_CONTROL);
+            }
+        } else if name.eq_ignore_ascii_case("step") {
+            if let Some(ctrl) = &mut (*node).control {
+                ctrl.step = value.and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
+                mark_dirty(node, DIRTY_CONTROL);
+            }
+        } else if name.eq_ignore_ascii_case("type") && (*node).kind == Tag::Input {
+            let kind = ControlKind::from_input_type(value.unwrap_or("text"));
+            let ctrl = (*node).control.get_or_insert_with(ControlState::default);
+            ctrl.kind = kind;
+            ctrl.secure = value == Some("password");
+            mark_dirty(node, DIRTY_CONTROL | DIRTY_LAYOUT | DIRTY_A11Y);
+            self.layout_state.invalidate();
+        } else if name.eq_ignore_ascii_case("securetextentry") {
+            let sec = matches!(value, Some("true") | Some("1"));
+            let ctrl = (*node).control.get_or_insert_with(ControlState::default);
+            ctrl.secure = sec;
+            mark_dirty(node, DIRTY_CONTROL);
+        } else if name.eq_ignore_ascii_case("maxlength") {
+            let ml = value.and_then(|v| v.parse::<u32>().ok());
+            let ctrl = (*node).control.get_or_insert_with(ControlState::default);
+            ctrl.max_length = ml;
+            mark_dirty(node, DIRTY_CONTROL);
+        } else if name.eq_ignore_ascii_case("style") {
+            if value.is_some_and(|s| !s.trim().is_empty()) {
+                self.css.observe_inline_style();
+            }
+            if (*node).set_attr(name, value) {
+                self.layout_state.invalidate();
+                mark_dirty(
+                    node,
+                    DIRTY_STYLE | DIRTY_LAYOUT | DIRTY_VISUAL | DIRTY_TEXT | DIRTY_TRANSFORM | DIRTY_A11Y,
+                );
+            }
+            return;
+        }
+
+        let spans = matches!((*node).kind, Tag::Td | Tag::Th)
+            && (name.eq_ignore_ascii_case("colspan") || name.eq_ignore_ascii_case("rowspan"));
+        if (*node).set_attr(name, value)
+            && (!self.css.is_empty()
+                || (matches!((*node).kind, Tag::Svg | Tag::Canvas | Tag::Img | Tag::Image)
+                    && (name.eq_ignore_ascii_case("width") || name.eq_ignore_ascii_case("height")))
+                || spans)
+        {
+            self.layout_state.invalidate();
+            mark_dirty(node, DIRTY_STYLE | DIRTY_LAYOUT | DIRTY_VISUAL);
+        }
+    }
+
+    pub unsafe fn set_handlers(&mut self, node: *mut Node, mask: u32) {
+        if node.is_null() || (*node).removed {
+            return;
+        }
+        if (*node).handlers == mask {
+            return;
+        }
+        (*node).handlers = mask;
+        mark_dirty(node, DIRTY_HANDLERS);
+    }
+}

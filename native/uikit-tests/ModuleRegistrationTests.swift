@@ -1,0 +1,46 @@
+#if canImport(UIKit)
+import BakeNativeKit
+import UIKit
+import XCTest
+
+final class ModuleRegistrationTests: XCTestCase {
+  private final class Catalog: BakeNativeModule {
+    static let name = "Catalog"
+    let client: () -> String
+
+    init(client: @escaping () -> String) { self.client = client }
+
+    var bakeNativeMembers: [BakeNativeMember] {
+      [
+        BakeNativeGenerated.constant("currency", returns: "string") { "USD" },
+        BakeNativeGenerated.function("current", [], returns: "string") { _ in self.client() },
+        BakeNativeGenerated.asyncFunction("lookup", [.init("id", "string")], returns: "string") { args in
+          let id: String = try BakeNativeGenerated.argument(args, 0)
+          return { self.client() + "/" + id }
+        },
+      ]
+    }
+  }
+
+  @MainActor
+  func testRegisteredInstanceHandlesSyncAndAsyncCallsAndRejectsBadArguments() {
+    let root = BakeNativeRootView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    defer { root.destroy() }
+    root.registerModule(Catalog { "host" })
+    let success = expectation(description: "same client handles both methods")
+    let rejected = expectation(description: "invalid argument rejects the promise")
+    root.onJsLog = { _, message in
+      if message == "USD:host:host/monthly" { success.fulfill() }
+      if message == "E_ARGUMENT" { rejected.fulfill() }
+    }
+    let js = """
+      var catalog = native.Catalog;
+      var prefix = catalog.currency + ":" + catalog.current();
+      catalog.lookup("monthly").then(function(value) { console.log(prefix + ":" + value); });
+      catalog.lookup(42).catch(function(error) { console.log(error.code); });
+    """
+    root.loadBundle(baked: nil, bundle: Data(js.utf8), initialSize: root.bounds.size, deferHermes: false)
+    wait(for: [success, rejected], timeout: 3)
+  }
+}
+#endif

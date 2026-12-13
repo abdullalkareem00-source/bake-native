@@ -1,0 +1,83 @@
+---
+title: Resumability
+description: Load code only when the user touches it—shrinking boot app.hbc to a few kilobytes, queuing early taps, and resuming local .hbc chunks on demand.
+---
+
+Painting `frame.baked` eliminates the white screen, but evaluating a monolithic `app.hbc` on a large app still leaves a **cold-start dead-zone** before the first tap responds.
+**BakeNative Resumability** shrinks startup `app.hbc` to 2.5–6.1 KiB (6.5 KiB with Octane idle) and loads local `.hbc` chunks on demand.
+
+<ResumabilityTimelineDiagram />
+
+## Enable resumability
+
+Use the same [config](/docs/reference/config#resumable) for React and Octane. Add `resumable` to your existing settings and keep your app ID and targets.
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['web', 'ios', 'android'],
+  resumable: true,
+});
+```
+
+Set `resumable: { idleMs: 50 }` to start the full runtime after 50 ms unless it has already started.
+You can also pass `--resumable` or `--resumable-idle 50` to `bake build`.
+Web targets keep standard Vite code splitting.
+
+## Why Octane goes further than React
+
+React cannot run hooks, Context, or `useEffect` without booting the React reconciler (`vendor`) and hydrating the active screen.
+So React resumability stops at **screen-level lazy loading**: a 3.5 KiB shell skips 19 unvisited screens, then pre-wakes the active screen (`593.2 KiB`).
+
+Octane's compiler breaks past that hydration ceiling, inspired by [Qwik's resumability](https://qwik.dev/docs/concepts/resumable/).
+It extracts pure state, patchers, and handlers into one `~1 KiB` QRL chunk per screen.
+The first tap runs with **0-hydration** (`7.1 KiB` total—**84× less bytecode than React**) while `vendor` and `app-main` stay unloaded.
+
+| Aspect | React (`resumable: { idleMs: 50 }`) | Octane (`resumable: true`, Per-Screen QRL) |
+|---|---|---|
+| **Boot shell (`app.hbc`)** | 2.5–3.5 KiB | 3.8–6.1 KiB |
+| **Loaded by first tap (20 screens)** | **593.2 KiB (26.3%)** — hydrates React + active screen; skips 19 screens | **7.1 KiB (0.32%)** — 1 QRL chunk, 0-hydration (`vendor` & `app-main` unloaded) |
+| **Idle hydration cost** | **6.49 ms** pre-wake after `idleMs` (earlier tap cancels timer) | **0 ms** — stays 0-hydration until `@if`, `@for`, effects, or navigation |
+| **Guarantee** | 100% standard React (`useEffect`, Context, `React.lazy`, `<Suspense>`) | Compiler-verified pure extraction; auto-escalates to `wake()` when needed |
+
+<Callout type="info" title="Why Octane emits 1 QRL chunk per screen">
+  Splitting every button into its own `.hbc` file multiplies `evalChunk` overhead. Octane consolidates a screen's eligible state, patchers, and handlers into one ~1 KiB `chunks/qrl-screen[-<slug>]-<hash8>.hbc` file.
+</Callout>
+
+## How early taps are queued
+
+Users can tap Frame 0 immediately while Hermes is still booting.
+On iOS and Android, `BakeNativeRootView` wakes Hermes at once (`startHermesIfNeeded()`).
+It queues up to 64 interactive events (`press`, `click`, `input`, `change`, `keydown`, `submit`, and 5 more).
+
+Once adoption finishes, queued events replay in FIFO order whenever each target's live node binding is still intact.
+
+## Zero-cascade Delta OTA
+
+<DeltaOtaDiagram />
+
+- **Reproducible builds:** `hermesc` compiles with relative paths and canonical `sourceURL`s; `manifest.json` keeps deterministic key order with sorted `files` keys and `chunks` entries.
+- **Fail-closed compatibility:** `manifest.json` declares `requires.globals` (`lazy-chunks`, `resumable-qrl`), verified by `bake release check` on `.hbc`-only bundles so older binaries reject incompatible updates ([OTA updates](/docs/guides/updates#zero-cascade-delta-ota)).
+
+## Measured 20-screen benchmark
+
+<ResumabilityChart />
+
+## How BakeNative adapts Qwik for native
+
+| Dimension | [Qwik Resumability](https://qwik.dev/docs/concepts/resumable/) (Web) | BakeNative (Native) |
+|---|---|---|
+| **Serialized Frame 0** | HTML + `<script type="qwik/json">` | Build-time binary `frame.baked` laid out by Rust + Taffy before Hermes starts |
+| **Event bootstrap** | Global `qwikloader.js` on DOM | Native FIFO tap queue in `BakeNativeRootView` + tiny `app.hbc` boot shell |
+| **Lazy code unit** | Network-fetched JS modules | Local AOT Hermes bytecode (`chunks/*.hbc`) loaded synchronously via `__bn.evalChunk` |
+| **React support** | Qwik React islands | Native `resumable: { idleMs: 50 }` boot shell + lazy route chunks with full React 19 semantics |
+
+## Next steps
+
+<Cards>
+  <Card title="Configure resumable builds" href="/docs/guides/hydration#resumable-boot-shells-and-lazy-hbc-chunks" description="Step-by-step setup for React and Octane apps" />
+  <Card title="Instant first frame" href="/docs/concepts/instant-first-frame" description="How frame.baked paints before Hermes boots and adopts views in place" />
+  <Card title="One engine, native views" href="/docs/concepts/one-engine" description="Shared Rust layout & CSS engine, zero bridge, and fail-closed builds" />
+  <Card title="Performance comparison" href="/docs/concepts/comparison" description="Full physical-device benchmark suite and Perfetto traces" />
+</Cards>

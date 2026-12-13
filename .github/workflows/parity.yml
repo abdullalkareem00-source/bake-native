@@ -1,0 +1,131 @@
+name: CI
+
+# The regression gate (`pnpm check`, tools/check.ts) on a macOS runner.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # main: let every push finish (its caches are the ones PRs restore); PRs: newest wins.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # Caches that grow with every run (cargo target, SwiftPM .build) are saved by main and by manual
+  # runs only; a PR restores main's and does not spend the repository's cache quota.
+  SAVE_CACHES: ${{ github.event_name != 'pull_request' }}
+
+jobs:
+  # Hermes VM + hermesc (and the static VM bake-jsi links), built from the commit pinned in the
+  # build-hermes plugin. Built once per pin and plugin change; the other jobs restore it.
+  hermes:
+    name: Hermes (macOS)
+    runs-on: macos-15
+    timeout-minutes: 90
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache key (pinned SHA + plugin)
+        id: key
+        run: |
+          sha=$(sed -n 's/.*pinnedSHA = "\([0-9a-f]*\)".*/\1/p' tools/build-hermes/Plugins/BuildHermes/plugin.swift)
+          test -n "$sha" || { echo "::error::no pinnedSHA in the build-hermes plugin"; exit 1; }
+          echo "key=hermes-$sha-${{ hashFiles('tools/build-hermes/Package.swift', 'tools/build-hermes/Plugins/**') }}-macosx-static-${{ runner.os }}-${{ runner.arch }}" >> "$GITHUB_OUTPUT"
+      - name: Look up the cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: native/hermes/artifacts
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Build Hermes (macOS slice, static VM)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          swift package --package-path tools/build-hermes --allow-writing-to-package-directory \
+            --allow-writing-to-directory "$PWD" --allow-network-connections all build-hermes --platforms macosx --static
+          for f in native/hermes/artifacts/static/macosx/libhermes.a native/hermes/artifacts/bin/hermesc \
+                   native/hermes/artifacts/hermesvm.xcframework/macos-arm64; do
+            test -e "$f" || { echo "::error::missing $f (build-hermes --platforms macosx --static)"; exit 1; }
+          done
+      - name: Save the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: native/hermes/artifacts
+          key: ${{ steps.key.outputs.key }}
+
+  check:
+    name: pnpm check (macOS)
+    needs: hermes
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      # tools/check.ts builds the Rust core for the Swift hosts
+      # (native/rust/artifacts/BakeNativeRust.xcframework, tools/build-rust-apple.sh) when it is missing
+      # or the Rust sources changed: the macOS slice is the only one this runner uses, and the
+      # runner's rustup has no iOS targets.
+      BAKE_RUST_SLICES: macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Restore Hermes
+        uses: actions/cache/restore@v4
+        with:
+          path: native/hermes/artifacts
+          key: ${{ needs.hermes.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/rust -> target
+          shared-key: check
+          cache-on-failure: true
+          save-if: ${{ env.SAVE_CACHES == 'true' }}
+      # SwiftPM's .build for the root package (Apple host tests).
+      # tools/check.ts cleans it itself when a C header changes.
+      - name: Restore SwiftPM builds
+        id: swiftpm
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+
+      # WebKit for the List scrolling check.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-webkit-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm --filter @bake-native/parity-tests exec playwright install webkit
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-37 build-tools;37.0.0'
+      - name: pnpm check
+        run: pnpm check
+
+      - name: Save SwiftPM builds
+        if: always() && env.SAVE_CACHES == 'true' && steps.swiftpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}

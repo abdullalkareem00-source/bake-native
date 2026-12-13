@@ -1,0 +1,8 @@
+{
+  "extends": "@bake-native/core/tsconfig.native.json",
+  "compilerOptions": {
+    "types": [
+      "@bake-native/octane/native-globals"
+    ]
+  }
+}

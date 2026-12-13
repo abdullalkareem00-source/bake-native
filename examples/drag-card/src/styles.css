@@ -1,0 +1,18 @@
+body { margin: 0; font-family: var(--font-sans, system-ui, sans-serif); background: #f1f5f9; color: #0f172a; }
+.page { display: flex; flex-direction: column; align-items: center; padding: 24px 16px; gap: 16px; }
+.deck { width: 280px; height: 360px; position: relative; }
+.card {
+  position: absolute; left: 0; top: 0; width: 280px; height: 360px; border-radius: 20px;
+  display: flex; flex-direction: column; justify-content: flex-end; padding: 20px; box-sizing: border-box;
+  color: #ffffff; font-size: 28px; font-weight: 700;
+  touch-action: none;
+  transition: transform 260ms ease-out;
+}
+.card.dragging { transition: none; }
+.card:active { opacity: 0.96; }
+.under { transform: scale(0.94) translateY(14px); }
+.hint { color: #475569; font-size: 14px; }
+.log { font-size: 13px; color: #334155; }
+.reset { padding: 8px 14px; border-radius: 10px; border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; font-size: 14px; }
+.reset:hover { background: #e2e8f0; }
+.reset:focus-visible { border-color: #2563eb; }

@@ -1,0 +1,325 @@
+#if canImport(UIKit)
+@testable import BakeNativeKit
+import CBakeNativeRust
+import Foundation
+import UIKit
+import XCTest
+
+/// `background-clip`: with `padding-box` the background (colour and gradient) stops at the inner
+/// edge of the border, so a transparent border shows what is behind the view; with `border-box`
+/// (the initial value) it runs under the border. Chromium paints both this way.
+@MainActor
+final class BackgroundClipTests: XCTestCase {
+  private let red: UInt32 = 0xFFFF_0000
+  private let blue: UInt32 = 0xFF00_00FF
+
+  private func visual(clip: UInt8, border: Float = 4, borderArgb: UInt32 = 0x0000_0000, radius: Float = 0) -> bake_applied_visual {
+    var v = bake_applied_visual()
+    v.bg_argb = red
+    v.opacity = 1
+    v.border_width = border
+    v.border_argb = borderArgb
+    v.border_style = border > 0 ? 0x0F << 4 : 0
+    v.radius_tl = radius
+    v.radius_tr = radius
+    v.radius_br = radius
+    v.radius_bl = radius
+    v.background_clip = clip
+    v.border_widths = (border, border, border, border)
+    return v
+  }
+
+  /// RGBA of each pixel of `view` drawn at 1x over white.
+  private func render(_ view: UIView) throws -> (Int, Int, [UInt8]) {
+    view.layoutIfNeeded()
+    let w = Int(view.bounds.width)
+    let h = Int(view.bounds.height)
+    var pixels = [UInt8](repeating: 0, count: w * h * 4)
+    let ctx = try XCTUnwrap(
+      CGContext(
+        data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )
+    )
+    ctx.setFillColor(UIColor.white.cgColor)
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    ctx.translateBy(x: 0, y: CGFloat(h))
+    ctx.scaleBy(x: 1, y: -1)
+    view.layer.render(in: ctx)
+    return (w, h, pixels)
+  }
+
+  private func pixel(_ img: (Int, Int, [UInt8]), _ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8) {
+    let i = (y * img.0 + x) * 4
+    return (img.2[i], img.2[i + 1], img.2[i + 2])
+  }
+
+  private func isWhite(_ p: (UInt8, UInt8, UInt8)) -> Bool { p.0 > 240 && p.1 > 240 && p.2 > 240 }
+  private func isRed(_ p: (UInt8, UInt8, UInt8)) -> Bool { p.0 > 240 && p.1 < 15 && p.2 < 15 }
+  /// A CAGradientLayer's red after Core Animation's colour matching (about 255, 38, 0).
+  private func isGradientRed(_ p: (UInt8, UInt8, UInt8)) -> Bool { p.0 > 240 && p.1 < 60 && p.2 < 15 }
+
+  func testPaddingBoxLeavesATransparentBorderUnpainted() throws {
+    let view = BakeView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+    view.applyVisual(visual(clip: 1))
+    let img = try render(view)
+    for (x, y) in [(1, 1), (2, 20), (20, 3), (38, 20), (20, 37)] {
+      XCTAssertTrue(isWhite(pixel(img, x, y)), "border pixel (\(x),\(y)) is \(pixel(img, x, y))")
+    }
+    for (x, y) in [(4, 4), (20, 20), (35, 35), (4, 35)] {
+      XCTAssertTrue(isRed(pixel(img, x, y)), "padding pixel (\(x),\(y)) is \(pixel(img, x, y))")
+    }
+  }
+
+  /// Calibration: border-box (and padding-box set back to border-box) paints under the border.
+  func testBorderBoxPaintsUnderTheBorderAndPaddingBoxCanBeTurnedOff() throws {
+    let view = BakeView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+    view.applyVisual(visual(clip: 1))
+    view.applyVisual(visual(clip: 0))
+    let img = try render(view)
+    for (x, y) in [(1, 1), (2, 20), (20, 37), (20, 20)] {
+      XCTAssertTrue(isRed(pixel(img, x, y)), "pixel (\(x),\(y)) is \(pixel(img, x, y))")
+    }
+    XCTAssertNil(bakePaddingBoxBackground(of: view))
+  }
+
+  func testPaddingBoxFollowsAResizeAndABackgroundChange() throws {
+    let view = BakeView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+    view.applyVisual(visual(clip: 1))
+    view.applyFrame(CGRect(x: 0, y: 0, width: 60, height: 30))
+    var v = visual(clip: 1)
+    v.bg_argb = blue
+    view.applyVisual(v)
+    let img = try render(view)
+    XCTAssertTrue(isWhite(pixel(img, 57, 15)), "\(pixel(img, 57, 15))")
+    XCTAssertTrue(isWhite(pixel(img, 30, 28)), "\(pixel(img, 30, 28))")
+    let inner = pixel(img, 55, 25)
+    XCTAssertTrue(inner.2 > 240 && inner.0 < 15, "\(inner)")
+  }
+
+  func testPaddingBoxClipsAGradientToThePaddingBox() throws {
+    let view = BakeView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+    var v = visual(clip: 1)
+    v.gradient.stop_count = 2
+    v.gradient.colors.0 = red
+    v.gradient.colors.1 = red
+    v.gradient.stops.0 = 0
+    v.gradient.stops.1 = 1
+    view.applyVisual(v)
+    view.applyFrame(view.frame)
+    let img = try render(view)
+    XCTAssertTrue(isWhite(pixel(img, 1, 20)), "\(pixel(img, 1, 20))")
+    XCTAssertTrue(isWhite(pixel(img, 20, 38)), "\(pixel(img, 20, 38))")
+    XCTAssertTrue(isGradientRed(pixel(img, 5, 20)), "\(pixel(img, 5, 20))")
+    XCTAssertTrue(isGradientRed(pixel(img, 20, 34)), "\(pixel(img, 20, 34))")
+  }
+
+  /// The padding-box background is not one of the core's children: a child inserted at core
+  /// index i lands after the first i children, and the background stays behind them.
+  func testChildIndexesSkipThePaddingBoxBackground() throws {
+    let host = BakeUIKitHost()
+    let parent = BakeView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+    parent.applyVisual(visual(clip: 1))
+    let c0 = BakeView(frame: .zero)
+    let c1 = BakeView(frame: .zero)
+    let mid = BakeView(frame: .zero)
+    host.insertChild(parent: parent, child: c0, index: 0)
+    host.insertChild(parent: parent, child: c1, index: 1)
+    host.insertChild(parent: parent, child: mid, index: 1)
+    let bg = try XCTUnwrap(bakePaddingBoxBackground(of: parent))
+    XCTAssertTrue(parent.subviews.first === bg)
+    XCTAssertEqual(parent.subviews.filter { !($0 is BakeDecorationView) }, [c0, mid, c1])
+  }
+
+  func testChildOrderWhenBackgroundChangesBetweenInserts() {
+    let host = BakeUIKitHost()
+    let parent = BakeView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+    let children = (0..<5).map { _ in BakeView(frame: .zero) }
+    host.insertChild(parent: parent, child: children[0], index: 0)
+    host.insertChild(parent: parent, child: children[4], index: 1)
+    host.insertChild(parent: parent, child: children[2], index: 1)
+    XCTAssertEqual(parent.subviews, [children[0], children[2], children[4]])
+    parent.applyVisual(visual(clip: 1))
+    host.insertChild(parent: parent, child: children[1], index: 1)
+    XCTAssertTrue(parent.subviews.first is BakePaddingBoxBackground)
+    parent.applyVisual(visual(clip: 0))
+    host.insertChild(parent: parent, child: children[3], index: 3)
+    XCTAssertEqual(parent.subviews, children)
+  }
+
+  func testInsertAfterReorderingAndReparentingPlainChildren() {
+    let host = BakeUIKitHost()
+    let parent = BakeView(frame: .zero)
+    let other = BakeView(frame: .zero)
+    let first = BakeView(frame: .zero)
+    let second = BakeView(frame: .zero)
+    let third = BakeView(frame: .zero)
+    parent.addSubview(second)
+    parent.addSubview(first)
+    parent.insertSubview(first, at: 0)
+    host.insertChild(parent: other, child: second, index: 0)
+    host.insertChild(parent: parent, child: third, index: 2)
+    host.insertChild(parent: parent, child: second, index: 1)
+    XCTAssertEqual(parent.subviews, [first, second, third])
+    XCTAssertTrue(other.subviews.isEmpty)
+  }
+
+  /// The inner radius is the outer radius less the border, at least 0 (CSS Backgrounds 3 §4.2).
+  func testInnerRadiusIsTheOuterRadiusLessTheBorder() throws {
+    let view = BakeView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+    view.applyVisual(visual(clip: 1, radius: 10))
+    let bg = try XCTUnwrap(bakePaddingBoxBackground(of: view))
+    let r = bg.innerRadii(for: view.bounds)
+    XCTAssertEqual(r.0.x, 6)
+    XCTAssertEqual(r.0.y, 6)
+    XCTAssertEqual(r.2.x, 6)
+    XCTAssertEqual(bg.frame, CGRect(x: 4, y: 4, width: 32, height: 32))
+    view.applyVisual(visual(clip: 1, radius: 3))
+    let small = try XCTUnwrap(bakePaddingBoxBackground(of: view)).innerRadii(for: view.bounds)
+    XCTAssertEqual(small.0.x, 0)
+    XCTAssertEqual(small.0.y, 0)
+  }
+  /// Every view kind that draws a background clips it to the padding box: the repro
+  /// `<span style="border:4px solid transparent;background:red;background-clip:padding-box">x</span>`
+  /// (a text view) and one view per kind. The transparent border shows white; the padding box is red.
+  private func assertPaddingBox(_ name: String, _ view: UIView, scrolledTo offset: CGPoint? = nil) throws {
+    guard let framed = view as? BakeFramedView else { return XCTFail("\(name) is not a framed view") }
+    framed.applyFrame(CGRect(x: 0, y: 0, width: 40, height: 40))
+    framed.applyVisual(visual(clip: 1))
+    if let offset, let scroll = view as? UIScrollView {
+      scroll.contentSize = CGSize(width: 40, height: 400)
+      scroll.contentOffset = offset
+      scroll.layoutIfNeeded()
+    }
+    let img = try render(view)
+    for (x, y) in [(20, 1), (38, 20), (20, 38), (1, 38), (38, 38)] {
+      XCTAssertTrue(isWhite(pixel(img, x, y)), "\(name): border pixel (\(x),\(y)) is \(pixel(img, x, y))")
+    }
+    for (x, y) in [(30, 30), (34, 6), (6, 34)] {
+      XCTAssertTrue(isRed(pixel(img, x, y)), "\(name): padding pixel (\(x),\(y)) is \(pixel(img, x, y))")
+    }
+  }
+
+  func testPaddingBoxOnText() throws {
+    let text = BakeText(frame: .zero)
+    text.applyTextForTesting("x", fontSize: 10, lineHeight: 12)
+    try assertPaddingBox("text", text)
+  }
+
+  func testPaddingBoxOnTextInput() throws { try assertPaddingBox("input", BakeTextInput(frame: .zero)) }
+  func testPaddingBoxOnTextArea() throws { try assertPaddingBox("textarea", BakeTextArea()) }
+  func testPaddingBoxOnScrollView() throws {
+    try assertPaddingBox("scroll", BakeScrollView(frame: .zero))
+    try assertPaddingBox("scroll (scrolled)", BakeScrollView(frame: .zero), scrolledTo: CGPoint(x: 0, y: 100))
+  }
+  /// A scrolled text area keeps its padding-box background on the visible box (Core Animation
+  /// renders a scrolled UITextView blank, so the placement is checked, not pixels).
+  func testPaddingBoxOnTextAreaStaysPutWhileScrolling() throws {
+    let area = BakeTextArea()
+    area.text = Array(repeating: "line", count: 60).joined(separator: "\n")
+    area.applyFrame(CGRect(x: 0, y: 0, width: 40, height: 40))
+    area.applyVisual(visual(clip: 1))
+    area.contentOffset = CGPoint(x: 0, y: 100)
+    area.layoutIfNeeded()
+    let bg = try XCTUnwrap(bakePaddingBoxBackground(of: area))
+    XCTAssertEqual(bg.frame, CGRect(x: 4, y: 104, width: 32, height: 32))
+  }
+  func testPaddingBoxOnList() throws { try assertPaddingBox("list", BakeCollectionList()) }
+  func testPaddingBoxOnImage() throws { try assertPaddingBox("image", BakeImageView(frame: .zero)) }
+  func testPaddingBoxOnSvg() throws { try assertPaddingBox("svg", BakeSvgView(frame: .zero)) }
+  func testPaddingBoxOnChart() throws { try assertPaddingBox("chart", BakeChartView(frame: .zero)) }
+  /// The platform select button draws its translucent gray over the whole box: the border shows
+  /// that gray over white (no red), the padding box that gray over red.
+  func testPaddingBoxOnSelect() throws {
+    let select = BakeControlContainer(frame: .zero)
+    select.applyControl(kind: 4, value: "", checked: false, disabled: false, numericValue: 0)
+    select.applyFrame(CGRect(x: 0, y: 0, width: 40, height: 40))
+    select.applyVisual(visual(clip: 1))
+    let img = try render(select)
+    for (x, y) in [(20, 1), (38, 20), (20, 38), (1, 20)] {
+      let p = pixel(img, x, y)
+      XCTAssertTrue(p.1 > 200 && p.2 > 200, "select: border pixel (\(x),\(y)) is \(p)")
+    }
+    for (x, y) in [(30, 30), (6, 34)] {
+      let p = pixel(img, x, y)
+      XCTAssertTrue(p.0 > 200 && p.1 < 60 && p.2 < 60, "select: padding pixel (\(x),\(y)) is \(p)")
+    }
+  }
+
+  /// Chromium paints a meter's and a spinner's (a span on the web) background behind the control:
+  /// the corner of the box, outside the platform control, is the background.
+  func testMeterAndSpinnerPaintTheirBackground() throws {
+    for (name, kind) in [("meter", UInt8(7)), ("spinner", UInt8(6))] {
+      let control = BakeControlContainer(frame: .zero)
+      control.applyControl(kind: kind, value: "", checked: false, disabled: false, numericValue: 0.5)
+      control.applyFrame(CGRect(x: 0, y: 0, width: 60, height: 30))
+      control.applyVisual(visual(clip: 0, border: 0))
+      let img = try render(control)
+      XCTAssertTrue(isRed(pixel(img, 1, 1)), "\(name): corner pixel is \(pixel(img, 1, 1))")
+    }
+  }
+
+  /// `border-width: 2px 8px; border-radius: 10px`: Chromium's padding box has elliptical corners
+  /// (horizontal radius 10 - 8, vertical 10 - 2). Red coverage (0-255) at the top-left corner from
+  /// Chromium (tests/e2e/parity5/inner-corner-probe.ts); the wider border on both axes (a 2px
+  /// circle) gives about 255 at (8, 4) and is rejected.
+  func testUnequalBordersShapeEachAxisOfTheInnerCorner() throws {
+    let view = BakeView(frame: CGRect(x: 0, y: 0, width: 60, height: 40))
+    var v = visual(clip: 1, border: 8, radius: 10)
+    v.border_widths = (2, 8, 2, 8)
+    view.applyVisual(v)
+    let img = try render(view)
+    let chromium: [((Int, Int), Int)] = [((8, 3), 33), ((8, 4), 128), ((8, 6), 208), ((8, 10), 255), ((9, 2), 156), ((7, 10), 0), ((10, 1), 0)]
+    for ((x, y), want) in chromium {
+      let got = 255 - Int(pixel(img, x, y).1)  // red over white: 255 - green
+      XCTAssertLessThanOrEqual(abs(got - want), 40, "coverage at (\(x),\(y)) is \(got), Chromium \(want)")
+    }
+  }
+
+  /// The same box with a visible border on every kind: the border is a ring of the side widths
+  /// (2px top / bottom, 8px left / right), not one width all around.
+  func testUnequalSolidBorderIsARingOfTheSideWidths() throws {
+    for (name, view) in [("box", BakeView(frame: .zero) as UIView), ("input", BakeTextInput(frame: .zero)), ("scroll", BakeScrollView(frame: .zero))] {
+      (view as! BakeFramedView).applyFrame(CGRect(x: 0, y: 0, width: 60, height: 40))
+      var v = visual(clip: 1, border: 8, borderArgb: blue, radius: 0)
+      v.border_widths = (2, 8, 2, 8)
+      (view as! BakeFramedView).applyVisual(v)
+      let img = try render(view)
+      let isBlue = { (p: (UInt8, UInt8, UInt8)) in p.2 > 240 && p.0 < 15 }
+      for (x, y) in [(3, 20), (6, 20), (56, 20), (30, 0), (30, 39)] {
+        XCTAssertTrue(isBlue(pixel(img, x, y)), "\(name): border pixel (\(x),\(y)) is \(pixel(img, x, y))")
+      }
+      for (x, y) in [(30, 3), (30, 36), (9, 20), (50, 20)] {
+        XCTAssertTrue(isRed(pixel(img, x, y)), "\(name): padding pixel (\(x),\(y)) is \(pixel(img, x, y))")
+      }
+    }
+  }
+
+  /// A spread-only `box-shadow` ring (`border_curve` bit 1 = 0x02, e.g. Tailwind `ring-1`) paints
+  /// outside the element's border box with spread corner radii and is not clipped by the element's
+  /// own `overflow: hidden` (`clipsToBounds`), matching Chromium and GPUI.
+  func testOuterRingPaintsOutsideBoundsEvenWithOverflowClip() throws {
+    let parent = UIView(frame: CGRect(x: 0, y: 0, width: 60, height: 60))
+    parent.backgroundColor = .white
+    let card = BakeView(frame: .zero)
+    parent.addSubview(card)
+    card.applyFrame(CGRect(x: 10, y: 10, width: 40, height: 40))
+    var v = visual(clip: 0, border: 2, borderArgb: blue, radius: 8)
+    v.bg_argb = 0xFFFF_FFFF
+    v.border_curve = 0x02
+    v.overflow_clip = 1
+    card.applyVisual(v)
+    let img = try render(parent)
+    let isBlue = { (p: (UInt8, UInt8, UInt8)) in p.2 > 240 && p.0 < 15 }
+    for (x, y) in [(8, 30), (9, 30), (50, 30), (51, 30), (30, 8), (30, 9), (30, 50), (30, 51)] {
+      XCTAssertTrue(isBlue(pixel(img, x, y)), "outer ring pixel (\(x),\(y)) is \(pixel(img, x, y))")
+    }
+    for (x, y) in [(10, 30), (11, 30), (48, 30), (49, 30), (30, 10), (30, 49)] {
+      XCTAssertTrue(isWhite(pixel(img, x, y)), "inner edge pixel (\(x),\(y)) is \(pixel(img, x, y))")
+    }
+    card.removeFromSuperview()
+    let afterRemove = try render(parent)
+    XCTAssertTrue(isWhite(pixel(afterRemove, 9, 30)), "ring layer must detach when card leaves superview")
+  }
+}
+#endif

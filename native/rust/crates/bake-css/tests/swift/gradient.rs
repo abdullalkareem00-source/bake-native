@@ -1,0 +1,79 @@
+//! Port of `GradientTests.swift` (6 tests).
+
+use std::collections::HashSet;
+
+use crate::support::*;
+use bake_css::*;
+
+#[test]
+fn parses_directions_and_stops() {
+    let g = style("div { background-image: linear-gradient(90deg, red, blue 80%) }", n("div")).bg.background_gradient.clone().unwrap();
+    assert_eq!(g.direction, GradientDirection::Angle(90.0));
+    assert!(g.stops.len() == 2 && g.stops[0].position.is_none() && g.stops[1].position == Some(pct(80.0)));
+    assert_eq!(
+        style("div { background: linear-gradient(to bottom right, #fff, #000) }", n("div")).bg.background_gradient.clone().map(|g| g.direction),
+        Some(GradientDirection::Corner { x: 1, y: 1 })
+    );
+    assert_eq!(
+        style("div { background: linear-gradient(#fff, #000) }", n("div")).bg.background_gradient.clone().map(|g| g.direction),
+        Some(GradientDirection::Angle(180.0))
+    );
+    assert_eq!(
+        style("div { background-image: linear-gradient(to left, red 10px 20px, blue) }", n("div"))
+            .bg.background_gradient.clone()
+            .map(|g| g.stops.len()),
+        Some(3)
+    );
+}
+
+#[test]
+fn resolves_current_color_and_em() {
+    let g = style("div { color: red; font-size: 10px; background-image: linear-gradient(currentColor 2em, blue) }", n("div"))
+        .bg.background_gradient.clone()
+        .unwrap();
+    assert!(g.stops[0].color == Rgba::rgb(1.0, 0.0, 0.0) && g.stops[0].position == Some(px(20.0)));
+}
+
+#[test]
+fn other_images_are_not_supported() {
+    assert_eq!(style("div { background-image: repeating-radial-gradient(red, blue) }", n("div")).bg.background_gradient, None);
+    assert_eq!(style("div { background: url(a.png) #00f }", n("div")).background_color, Some(Rgba::rgb(0.0, 0.0, 1.0)));
+    // One url() layer is drawn (every target).
+    assert!(lint(".a { background: url(a.png) #00f }").is_empty());
+    assert!(!lint(".a { background: url(a.png), url(b.png) }").is_empty());
+    assert!(!lint(".a { background-image: repeating-linear-gradient(red, blue 10px) }").is_empty());
+    assert!(!lint(".a { background-image: linear-gradient(red, 30%, blue) }").is_empty(), "color hint");
+    assert!(lint(".a { background-image: radial-gradient(circle at top left, red, blue 40px) }").is_empty());
+    assert!(lint(".a { background-image: conic-gradient(from 45deg at 30% 60%, red, blue 90deg, red) }").is_empty());
+    assert!(lint(".a { background: linear-gradient(135deg, #f0f, #0ff 60%) }").is_empty());
+}
+
+#[test]
+fn fixes_up_stop_positions() {
+    let stop = |p: Option<Length>| GradientStop { color: Rgba::BLACK, position: p };
+    let g = LinearGradient {
+        direction: GradientDirection::Angle(90.0),
+        stops: vec![stop(None), stop(None), stop(Some(pct(60.0))), stop(Some(pct(40.0))), stop(None)],
+    };
+    let at: Vec<f64> = g.resolved_stops(100.0).iter().map(|s| s.1).collect();
+    assert_eq!(at, vec![0.0, 0.3, 0.6, 0.6, 1.0]);
+}
+
+#[test]
+fn corner_angles() {
+    let g = LinearGradient { direction: GradientDirection::Corner { x: 1, y: -1 }, stops: vec![] };
+    assert!((g.angle(100.0, 100.0) - 45.0).abs() < 1e-9);
+    let g2 = LinearGradient { direction: GradientDirection::Corner { x: 1, y: 1 }, stops: vec![] };
+    assert!((g2.angle(100.0, 100.0) - 135.0).abs() < 1e-9);
+}
+
+#[test]
+fn encodes_deterministically() {
+    // Styles are compared and deduplicated by their bytes: equal gradients, equal encodings.
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
+    for _ in 0..50 {
+        let st = style("div { background: linear-gradient(to bottom right, #fde68a, #f97316 60%, #7c2d12) }", n("div"));
+        seen.insert(st.to_binary());
+    }
+    assert_eq!(seen.len(), 1);
+}

@@ -1,0 +1,12 @@
+@import './counter.css';
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  display: grid;
+  min-height: 156px;
+  place-items: center;
+  margin: 0;
+}

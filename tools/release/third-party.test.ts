@@ -1,0 +1,236 @@
+// The third-party notices tool (tools/release/third-party.ts): license expressions, the notices
+// text, and the tables it reads, without cargo (`third-party.ts --check` runs the inventories).
+//   node --test tools/release/third-party.test.ts
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { packageFiles } from './stage-toolchain.ts';
+import {
+  ALLOWED,
+  checkLicense,
+  chosenLicenses,
+  firstParty,
+  headerComment,
+  HERMES,
+  HERMES_EXTERNAL,
+  HERMES_TOOLS,
+  htmlToText,
+  inputsDigest,
+  NOTICES,
+  noticesDigest,
+  parseLicense,
+  publishedPackages,
+  render,
+  RUNTIMES,
+  rustBuilds,
+  SCOPED,
+} from './third-party.ts';
+
+const compat = JSON.parse(readFileSync(new URL('../../packages/core/compat.json', import.meta.url), 'utf8'));
+
+test('license expressions: one allowed choice of each OR, every part of an AND', () => {
+  for (const ok of [
+    'MIT',
+    'MIT OR Apache-2.0',
+    'MIT/Apache-2.0',
+    '(MIT OR Apache-2.0) AND Unicode-3.0',
+    'Apache-2.0 WITH LLVM-exception',
+    'Zlib OR Apache-2.0 OR MIT',
+    'Apache-2.0 WITH LLVM-exception AND NCSA',
+    'LGPL-2.1-or-later OR MIT',
+    'MIT or Apache-2.0',
+  ])
+    assert.deepEqual(checkLicense(ok), { ok: true }, ok);
+  for (const [bad, why] of [
+    ['GPL-3.0-only', /GPL-3\.0-only is not on the allowlist/],
+    ['MIT AND LGPL-2.1-only', /LGPL-2\.1-only is not on the allowlist/],
+    ['GPL-2.0-only OR LGPL-2.1-only', /GPL-2\.0-only, LGPL-2\.1-only are not on the allowlist/],
+    ['Apache-2.0 WITH Classpath-exception-2.0', /Apache-2\.0 WITH Classpath-exception-2\.0 is not/],
+    ['', /empty/],
+    ['MIT OR', /ends early/],
+    ['(MIT OR Apache-2.0', /\( without \)/],
+    ['MIT Apache-2.0', /unexpected Apache-2\.0/],
+  ] as [string, RegExp][]) {
+    const verdict = checkLicense(bad);
+    assert.equal(verdict.ok, false, bad);
+    assert.match(verdict.why, why, bad);
+  }
+  assert.deepEqual(parseLicense('(MIT OR Apache-2.0) AND Unicode-3.0'), {
+    and: [{ or: [{ id: 'MIT' }, { id: 'Apache-2.0' }] }, { id: 'Unicode-3.0' }],
+  });
+  // The licenses a component is used under: an allowed choice of each OR.
+  assert.deepEqual(chosenLicenses('(MIT OR Apache-2.0) AND Unicode-3.0'), ['MIT', 'Unicode-3.0']);
+  assert.deepEqual(chosenLicenses('LGPL-2.1-or-later OR MIT OR Apache-2.0'), ['MIT']);
+});
+
+test('a license outside the allowlist passes only for the one component SCOPED names', () => {
+  for (const [name, { license, why }] of Object.entries(SCOPED)) {
+    assert.ok(!ALLOWED.has(license), name);
+    assert.equal(checkLicense(license).ok, false, name);
+    assert.deepEqual(checkLicense(license, license), { ok: true }, name);
+    assert.ok(why.length > 20, name);
+  }
+  // The runtimes that use them are declared for the hosts whose binaries carry them.
+  assert.deepEqual(
+    RUNTIMES['linux-x64'].map((r) => r.name),
+    ['GCC runtime (libstdc++, libgcc)'],
+  );
+  assert.deepEqual(
+    RUNTIMES['win32-x64'].map((r) => r.name),
+    ['Microsoft Visual C++ runtime'],
+  );
+  for (const runtimes of Object.values(RUNTIMES))
+    for (const r of runtimes) assert.equal(r.license, SCOPED[r.name].license);
+  assert.deepEqual(Object.keys(RUNTIMES).sort(), ['linux-x64', 'win32-x64']);
+});
+
+test("license texts from source headers and the Rust standard library's HTML notice", () => {
+  assert.equal(
+    headerComment('/****\n * Copyright X\n * Permission granted\n ****/\n#include "a.h"\n'),
+    '/****\n * Copyright X\n * Permission granted\n ****/',
+  );
+  assert.equal(headerComment('// Copyright Y\r\n//\r\n// MIT\r\n#pragma once\r\n'), '// Copyright Y\n//\n// MIT');
+  assert.equal(
+    htmlToText(
+      '<h1>Notices</h1>\n<p>A &amp; B &#60;c&#62; &quot;d&quot;</p><details><summary>LICENSE</summary><pre>  x\n  y</pre></details>',
+    ),
+    'Notices\n\nA & B <c> "d"\nLICENSE\n  x\n  y',
+  );
+});
+
+test('the notices text: a list, then each component with its license texts, identical texts once', () => {
+  const mit = 'Copyright (c) A\n\nPermission is hereby granted...';
+  const apache = 'Apache License\nVersion 2.0, January 2004';
+  const text = render({
+    name: '@bake-native/core',
+    version: '9.9.9',
+    components: [
+      {
+        name: 'a',
+        version: '1.0.0',
+        license: 'MIT OR Apache-2.0',
+        url: 'https://crates.io/crates/a/1.0.0',
+        where: ['dist/'],
+        texts: [
+          { title: 'LICENSE-APACHE', text: apache },
+          { title: 'LICENSE-MIT', text: mit },
+        ],
+      },
+      {
+        name: 'b',
+        version: null,
+        license: 'Apache-2.0',
+        url: '',
+        where: ['tab-icons.js'],
+        texts: [{ title: 'LICENSE', text: `${apache}\n` }],
+      },
+    ],
+  });
+  assert.match(text, /^THIRD-PARTY NOTICES: @bake-native\/core 9\.9\.9\n/);
+  assert.match(text, /\n- a 1\.0\.0 \[MIT OR Apache-2\.0\]: dist\/\n- b \[Apache-2\.0\]: tab-icons\.js\n/);
+  assert.equal(text.split(apache).length - 1, 1, 'the Apache text once');
+  assert.match(text, /--- LICENSE ---\n\(The same text as LICENSE-APACHE of a 1\.0\.0 above\.\)/);
+  assert.ok(text.includes(mit));
+  assert.equal(noticesDigest(text), null, "an npm package's notices carry no inputs digest");
+  assert.match(
+    render({ name: '@bake-native/react', version: '9.9.9', components: [] }),
+    /contains no third-party code/,
+  );
+});
+
+test("a toolchain package's notices name the inputs they were made from", () => {
+  for (const key of Object.keys(compat.toolchain)) {
+    const text = render({
+      name: compat.toolchain[key].package,
+      version: compat['@bake-native/core'],
+      key,
+      components: [],
+    });
+    assert.equal(noticesDigest(text), inputsDigest(key), key);
+  }
+  assert.notEqual(inputsDigest('win32-x64'), inputsDigest('linux-x64'));
+});
+
+test('the Rust builds of each toolchain package are the ones build-toolchain.ts and the Apple runtime build', () => {
+  for (const [key, entry] of Object.entries<any>(compat.toolchain)) {
+    const builds = rustBuilds(key);
+    const exe = (n) => (key.startsWith('win32') ? `${n}.exe` : n);
+    assert.deepEqual(
+      builds
+        .filter((b) => b.manifest === 'native/rust/Cargo.toml' && b.pkg !== 'bake-abi' && b.pkg !== 'bake-host-gpui')
+        .map((b) => b.where),
+      entry.tools.filter((t) => t !== 'hermesc').map((t) => `bin/${exe(t)}`),
+      key,
+    );
+    for (const b of builds.filter((x) => entry.tools.includes(x.pkg)))
+      assert.deepEqual(b.features, HERMES_TOOLS.includes(b.pkg) ? ['host-hermes'] : [], `${key} ${b.pkg}`);
+    assert.equal(
+      builds.some((b) => b.pkg === 'bake-abi'),
+      Boolean(entry.apple?.length),
+      key,
+    );
+    assert.equal(builds.filter((b) => b.pkg === 'bake-host-gpui').length, entry.apps?.length ?? 0, key);
+  }
+  const apple = rustBuilds('darwin-arm64').find((b) => b.pkg === 'bake-abi');
+  assert.deepEqual(apple.triples, ['aarch64-apple-ios', 'aarch64-apple-ios-sim']);
+  assert.deepEqual(apple.features, ['hermes']);
+  const app = rustBuilds('win32-x64').find((b) => b.where === 'bin/bakenative-app.exe');
+  assert.equal(app.pkg, 'bake-host-gpui');
+});
+
+test('first-party crates are path crates inside the repository, not vendored; registry crates never are', () => {
+  const repo = fileURLToPath(new URL('../../', import.meta.url));
+  assert.equal(firstParty({ source: null, manifest_path: `${repo}native/rust/crates/bake-document/Cargo.toml` }), true);
+  assert.equal(firstParty({ source: null, manifest_path: `${repo}native/rust/vendor/taffy/Cargo.toml` }), false);
+  assert.equal(firstParty({ source: null, manifest_path: '/elsewhere/crate/Cargo.toml' }), false);
+  // A registry crate is third-party wherever the cargo home is (another drive on Windows).
+  assert.equal(
+    firstParty({
+      source: 'registry+https://github.com/rust-lang/crates.io-index',
+      manifest_path: `${repo}native/rust/crates/x/Cargo.toml`,
+    }),
+    false,
+  );
+});
+
+test('Hermes: each external directory is a component or says why it is not built', () => {
+  for (const [dir, v] of Object.entries<any>(HERMES_EXTERNAL)) {
+    if (v.built)
+      assert.ok(
+        HERMES.some((c) => c.external === dir),
+        dir,
+      );
+    else assert.ok(v.why, dir);
+  }
+  for (const c of HERMES) {
+    if (c.external) assert.equal(HERMES_EXTERNAL[c.external]?.built, true, c.name);
+    assert.equal(checkLicense(c.license).ok, true, c.name);
+    assert.ok(c.texts.length, c.name);
+  }
+});
+
+test('every published package ships its notices', () => {
+  for (const [name, { dir, key }] of Object.entries(publishedPackages())) {
+    const pkg = JSON.parse(readFileSync(`${dir}/package.json`, 'utf8'));
+    assert.equal(pkg.name, name);
+    assert.ok(pkg.files.includes(NOTICES), name);
+    if (key) assert.deepEqual(pkg.files, packageFiles(key), name);
+  }
+  assert.deepEqual(
+    Object.keys(publishedPackages())
+      .filter((n) => !n.startsWith('@bake-native/toolchain-'))
+      .sort(),
+    [
+      '@bake-native/core',
+      '@bake-native/octane',
+      '@bake-native/octane-router',
+      '@bake-native/react',
+      '@bake-native/react-router',
+      '@bake-native/router-core',
+      '@bake-native/screens',
+      'bake-native',
+      'create-bake-app',
+    ],
+  );
+});

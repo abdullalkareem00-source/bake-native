@@ -1,0 +1,200 @@
+export {
+  ABSOLUTE_FILL_OBJECT,
+  createStyleEngine,
+  passesThrough,
+  validateStyleProperty,
+} from './style.js';
+export {
+  keyboardPhaseListener,
+  revealFieldDelta,
+  settledKeyboardHeight,
+} from './platform.js';
+export {
+  resolveScreen,
+  routeFrameFile,
+  type BakeResolveScreenOptions,
+  type BakeScreenResolution,
+} from './screen.js';
+export {
+  currentLocale,
+  exposeState,
+  installDevtools,
+  onLocaleChange,
+  type InspectJson,
+} from './devtools.js';
+export { runScenarios, type ScenarioCase } from './native-scenarios.js';
+
+export declare function isSafeAreaEdge(edge: unknown): boolean;
+export declare const safeAreaEdgesGuide: string;
+export declare function safeAreaStyle(style: unknown, edges?: readonly string[]): unknown;
+export declare function customViewBindings(spec: {
+  readonly props?: readonly string[];
+  readonly events?: readonly string[];
+  readonly serializePayload?: (props: any) => unknown;
+  readonly onEvent?: (event: any, props: any) => void;
+}): (props: any) => { customPayload: unknown; onCustomEvent?: (event: any) => void };
+export declare function imageFit(mode?: string | null): string;
+export declare function imageSource(source: unknown): string | undefined;
+export declare function checkElement(tag: string, props: unknown, handlers: unknown, target?: string): any[];
+export declare function valueChecked(tag: string, name: string): boolean;
+export declare function issue(
+  id: string,
+  subject: string,
+  what: string,
+  entry?: any,
+  why?: string,
+  instead?: string,
+): any;
+export declare function isRtl(tag: string): boolean;
+export declare const BATCH_DIGEST: string;
+export declare function createBatchWriter(replacers?: Record<string, unknown>): any;
+export declare const NO_DIRECT: symbol;
+export declare function setStyleOverlay(style: unknown, overlay: unknown): void;
+export declare function getStyleOverlay(style: unknown): unknown;
+export declare function transformFunctions(t: unknown): unknown[];
+export declare function unitOpacity(o: unknown): number;
+export declare function viewRef(el: unknown): any;
+export declare function viewRefCallback(ref: unknown): any;
+export declare function writtenStyle(style: unknown): unknown;
+export declare function virtualFirst(
+  scrollY: number,
+  top: number,
+  height: number,
+  itemHeight: number,
+  overscan: number,
+  count: number,
+  pool: number,
+): number;
+export declare function virtualLast(
+  scrollY: number,
+  top: number,
+  height: number,
+  itemHeight: number,
+  overscan: number,
+  count: number,
+): number;
+export declare function virtualPool(height: number, itemHeight: number, overscan: number, previous: number): number;
+export declare function virtualSlotRow(first: number, slot: number, pool: number): number;
+export declare const NOT_FOUND_SCREEN: string;
+export declare const BAKED_PARAM_START: string;
+export declare const BAKED_PARAM_SEP: string;
+export declare const BAKED_PARAM_END: string;
+export declare function isBakePreview(): boolean;
+export declare function parseRoutePath(rawPath: string, contextLabel?: string): any;
+export declare function resolveRouteComponent(entry: unknown): any;
+export declare function __configureScreenRouter(options: unknown): void;
+export declare function normalizeScreensConfig(entriesArg: unknown, optionsArg?: unknown): any;
+export declare function parseWebQuery(): any;
+export declare function queryScreenOnWeb(): string | null;
+export declare function queryGroupOnWeb(): string | null;
+export declare function savedGroupOnWeb(): string | null;
+export declare function resolveActiveScreen(normalized: unknown): any;
+export declare function buildRouteParams(defaultParams: unknown, allowParams: unknown, pathParams?: unknown): any;
+export declare function buildRouteSearch(defaultSearch: unknown, allowParams: unknown): any;
+export declare function __resolveRegisteredScreen(): any;
+export declare function __resetScreenForTests(): void;
+export declare function createAdoptionSession(bn: unknown, rootHandle: unknown, children: unknown): any;
+export declare function createMockHost(options?: Record<string, unknown>): any;
+export declare function createSignalSession(bn: unknown, opts?: Record<string, unknown>): any;
+export declare function composeBakeTransformMatrix(t: unknown): any;
+export declare const BAKED_MAGIC: number;
+export declare const BAKED_VERSION: number;
+export declare const HEADER_SIZE: number;
+export declare const NODE_ROW_SIZE: number;
+export declare const STYLE_ROW_SIZE: number;
+export declare const NO_PARENT: number;
+export declare function computeHbcIdentity(hbcBytes: Uint8Array): any;
+export declare function encodeBaked(rootNode: unknown, options?: Record<string, unknown>): Uint8Array;
+export declare const TAG_ID: Record<string, number>;
+export declare const TAG_NAMES: readonly string[];
+export declare const TEXT_TAG_SET: ReadonlySet<string>;
+export declare const STYLE_KEY: Record<string, number>;
+export declare const STYLE_KEY_NAMES: readonly string[];
+export declare const STYLE_SCHEMA_VERSION: number;
+export declare const KIND_TABLE_VERSION: number;
+export declare const UNIT_POINT: number;
+export declare const UNIT_PERCENT: number;
+export declare const UNIT_AUTO: number;
+export declare const UNIT_UNSET: number;
+export declare const UNIT_FR: number;
+export declare const UNIT_VW: number;
+export declare const UNIT_VH: number;
+export declare const UNIT_EM: number;
+export declare const UNIT_REM: number;
+export declare const UNIT_DEG: number;
+export declare const UNIT_RAD: number;
+export declare const HANDLER_PRESS: number;
+export declare const HANDLER_SCROLL: number;
+export declare const HANDLER_INPUT: number;
+export declare const HANDLER_CHANGE: number;
+export declare const HANDLER_FOCUS: number;
+export declare const HANDLER_BLUR: number;
+export declare const HANDLER_KEY: number;
+export declare const HANDLER_POINTER: number;
+export declare const HANDLER_SUBMIT: number;
+export declare const HANDLER_LAYOUT: number;
+export declare const HANDLER_LOAD: number;
+export declare const HANDLER_ANIMATION: number;
+export declare const HANDLER_TRANSITION: number;
+export declare const HANDLER_DISMISS: number;
+export declare const HANDLER_TOUCH_ACTION_NONE: number;
+export declare const HANDLER_TOUCH_ACTION_PAN_X: number;
+export declare const HANDLER_TOUCH_ACTION_PAN_Y: number;
+export declare const HANDLER_WHEEL: number;
+export declare const HANDLER_LIST_BIND_ONLY: number;
+export declare function resolveTag(type: string): number;
+export declare function tryParseColor(input: unknown): number | null;
+export declare function parseColor(input: unknown): number;
+export declare function parseDim(val: unknown): any;
+export declare function flattenStyle(style: unknown, out?: Record<string, unknown>): Record<string, unknown>;
+export declare function parseCssInlineString(cssText: string): Record<string, unknown>;
+export declare function encodeExtraInlineCss(style: unknown): string;
+export declare function encodePropsStyles(props: unknown): any;
+export declare const swiftHost: Record<string, any>;
+export declare const headerIcons: Record<string, any>;
+export declare const TAB_ICONS: Record<string, any>;
+export declare function tabIcon(name: unknown): any;
+export declare function tabLabel(item: unknown): any;
+export declare function padding(args: any): any;
+export declare function frame(args: any): any;
+export declare function background(color: any, shape?: any): any;
+export declare function foregroundStyle(color: any): any;
+export declare function listRowBackground(color: any): any;
+export declare function font(args: any): any;
+export declare function bold(): any;
+export declare function italic(): any;
+export declare function monospacedDigit(): any;
+export declare function tint(color: any): any;
+export declare function buttonStyle(style: any): any;
+export declare function buttonBorderShape(shape: any): any;
+export declare function controlSize(size: any): any;
+export declare function glassEffect(args?: any): any;
+export declare function cornerRadius(radius: any): any;
+export declare function clipShape(shape: any): any;
+export declare function contentShape(shape: any): any;
+export declare function opacity(value: any): any;
+export declare function shadow(args: any): any;
+export declare function disabled(value?: boolean): any;
+export declare function pickerStyle(style: any): any;
+export declare function toggleStyle(style: any): any;
+export declare function labelsHidden(): any;
+export declare function labelStyle(style: any): any;
+export declare function accessibilityLabel(value: any): any;
+export declare function multilineTextAlignment(alignment: any): any;
+export declare function lineLimit(value: any): any;
+export declare function tag(value: any): any;
+export declare function presentationDetents(detents: any): any;
+export declare function presentationDragIndicator(visibility: any): any;
+export declare function presentationBackgroundInteraction(value: any): any;
+export declare function interactiveDismissDisabled(value?: boolean): any;
+export declare function navigationTitle(title: any): any;
+export declare function navigationBarTitleDisplayMode(mode: any): any;
+export declare function toolbarBackground(value: any, bar?: string): any;
+export declare function toolbarColorScheme(scheme: any, bar?: string): any;
+export declare function toolbarVisibility(visibility: any, bar?: string): any;
+export declare function environment(key: any, value: any): any;
+export declare function ignoresSafeArea(edges?: any): any;
+export declare function listStyle(style: any): any;
+export declare function scrollContentBackground(visibility: any): any;
+export declare function webStyle(mods: any): Record<string, any>;
+export declare function find(mods: any, type: string): any;

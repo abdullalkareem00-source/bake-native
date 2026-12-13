@@ -1,0 +1,315 @@
+//! Mutable Node representation for BakeNative.
+//! Allocated with `Box::into_raw` so addresses never move for the node's lifetime.
+
+use std::ffi::c_void;
+use std::sync::atomic::AtomicU32;
+use std::sync::Arc;
+
+use bake_css::ElementState;
+
+use crate::a11y::A11yProps;
+use crate::controls::{ControlKind, ControlState};
+use crate::custom_view::CustomViewData;
+use crate::doc::{Doc, ReleaseQueue};
+use crate::layout::LayoutNodeId;
+use crate::style::{Applied, InheritedStyle, StyleComputed, StyleSpecified};
+use crate::tags::{
+    Tag, DISPLAY_FLEX, DISPLAY_GRID, DISPLAY_INLINE_FLEX, VIEW_KIND_CONTROL, VIEW_KIND_SCROLL,
+    VIEW_KIND_TEXT, VIEW_KIND_VIEW,
+};
+
+pub const DIRTY_STYLE: u16 = 1 << 0;
+pub const DIRTY_INHERIT: u16 = 1 << 1;
+pub const DIRTY_LAYOUT: u16 = 1 << 2;
+pub const DIRTY_VISUAL: u16 = 1 << 3;
+pub const DIRTY_TEXT: u16 = 1 << 4;
+pub const DIRTY_CUSTOM: u16 = 1 << 5;
+pub const DIRTY_HANDLERS: u16 = 1 << 6;
+pub const DIRTY_CHILDREN: u16 = 1 << 7;
+pub const DIRTY_SUBTREE: u16 = 1 << 8;
+pub const DIRTY_TRANSFORM: u16 = 1 << 9;
+pub const DIRTY_CONTROL: u16 = 1 << 10;
+pub const DIRTY_IMAGE: u16 = 1 << 11;
+pub const DIRTY_A11Y: u16 = 1 << 12;
+/// Restyle the whole subtree: a change to this element can change the match of selectors whose
+/// subject is below it (`.open .x`, `.row:has(.on) .label`).
+pub const DIRTY_RESTYLE_SUBTREE: u16 = 1 << 13;
+
+pub const DIRTY_INITIAL: u16 = DIRTY_STYLE
+    | DIRTY_LAYOUT
+    | DIRTY_VISUAL
+    | DIRTY_TEXT
+    | DIRTY_CUSTOM
+    | DIRTY_HANDLERS
+    | DIRTY_CHILDREN
+    | DIRTY_TRANSFORM
+    | DIRTY_CONTROL
+    | DIRTY_IMAGE
+    | DIRTY_A11Y;
+
+pub struct Node {
+    pub doc: *mut Doc,
+    pub kind: Tag,
+    pub is_root: bool,
+    pub parent: *mut Node,
+    pub children: Vec<*mut Node>,
+    /// Expected child in a sequential FFI walk. Always check it against the live children.
+    pub(crate) walk_index: std::cell::Cell<usize>,
+
+    // Direct numeric inline styles (RN + Web fast path, always wins over CSS cascade)
+    pub style: StyleSpecified,
+    // CSS selector inputs (only consulted when stylesheets are loaded)
+    pub id: Option<String>,
+    pub classes: Vec<String>,
+    pub attributes: Vec<(String, String)>,
+    pub element_state: ElementState,
+    /// Cached `bake-css` computed style when stylesheets are active on the document.
+    pub css_computed: Option<Arc<bake_css::ComputedStyle>>,
+    /// Laid-out content-box `(width, height)` for `@container` queries (`container-type != normal`).
+    pub container_size: Option<(f32, f32)>,
+
+    // Final resolved computed style
+    pub computed: StyleComputed,
+    /// Optional compositor-bypass direct transform/opacity overrides (survive restyles).
+    pub direct_transform: Option<crate::style::Transform2D>,
+    pub direct_opacity: Option<f32>,
+
+    // Content & specialized payloads
+    pub text: Option<Box<str>>,
+    /// Display-only line-balanced text computed for `text-wrap: balance | pretty` (DOM `text` stays untouched).
+    pub balanced_text: Option<Box<str>>,
+    pub image_src: Option<Box<str>>,
+    pub image_natural_size: Option<(f32, f32)>,
+    pub custom: Option<CustomViewData>,
+    pub control: Option<ControlState>,
+    /// An inline box of text in a line with vertical padding or border
+    /// ([`crate::layout::line_inline_box`]): the line makes no room for them.
+    pub line_box: bool,
+    /// That box's text insets `[top, bottom]` from its frame (the Chromium rect around the content
+    /// area) to its line boxes, where the hosts draw the text.
+    pub line_box_insets: [f32; 2],
+    /// The text of a flex container is its anonymous flex item: the item's box from the content
+    /// box, `[top, right, bottom, left]` ([`crate::doc::Doc`] sets it after layout). The hosts draw
+    /// the text in it.
+    pub text_item_insets: [f32; 4],
+    /// A part of a `border-collapse: collapse` table: the full widths of the collapsed lines on
+    /// its sides (zero for every part but a cell, whose lines the cells paint) and their color
+    /// ([`crate::table::collapsed_sides`]).
+    pub table_lines: Option<crate::table::Sides>,
+    /// What of [`Node::table_lines`] this part paints where it is now
+    /// ([`crate::table::painted`]); its visual's border.
+    pub table_paint: Option<crate::table::Sides>,
+    /// A `<table>` whose last layout needed what [`crate::table`] does not lay out (a spanning
+    /// cell wider than its columns, a column only spanning cells reach): why, for
+    /// [`crate::table::unsupported_reason`].
+    pub table_layout_reason: Option<&'static str>,
+    pub a11y: A11yProps,
+    pub tab_index: Option<i32>,
+
+    // Scroll position (logical px, updated by host scroll events or programmatic scrollTo)
+    /// A hash of the inputs other elements' selectors test on this one (its relational classes,
+    /// id, attributes and states); None before its first style pass.
+    pub relational_key: Option<u64>,
+    pub scroll_x: f32,
+    pub scroll_y: f32,
+    /// The row a virtualized `<List>`'s slot shows, as its host last bound it; `None`: the slot's
+    /// own index (the first frame binds slot i to row i).
+    pub list_slot_row: Option<u32>,
+
+    // Events & layout
+    pub handlers: u32,
+    pub layout_id: LayoutNodeId,
+    pub applied: Applied,
+    pub dirty: u16,
+
+    /// Tree link (+1 if attached) + JS handle (+1 if held by JSI NativeState).
+    /// Atomic so Hermes Hades GC finalizers can decrement safely from any thread.
+    pub refs: AtomicU32,
+    // Finalizers enqueue without borrowing the document while the layout thread mutates it.
+    pub(crate) release_queue: ReleaseQueue,
+    pub attached_to_tree: bool,
+    pub view: *mut c_void,
+    pub view_attached: bool,
+    pub removed: bool,
+}
+
+impl Node {
+    pub(crate) fn new(
+        doc: *mut Doc,
+        release_queue: ReleaseQueue,
+        kind: Tag,
+        is_root: bool,
+        layout_id: LayoutNodeId,
+        initial_refs: u32,
+        attached_to_tree: bool,
+    ) -> Self {
+        let style = StyleSpecified::default();
+        let computed = StyleComputed::resolve(kind, &style, InheritedStyle::default(), 0.0, 0.0, 16.0);
+        Self {
+            doc,
+            kind,
+            is_root,
+            parent: std::ptr::null_mut(),
+            children: Vec::new(),
+            walk_index: std::cell::Cell::new(0),
+            style,
+            id: None,
+            classes: Vec::new(),
+            attributes: Vec::new(),
+            element_state: ElementState::NONE,
+            css_computed: None,
+            container_size: None,
+            computed,
+            direct_transform: None,
+            direct_opacity: None,
+            text: None,
+            balanced_text: None,
+            image_src: None,
+            image_natural_size: None,
+            custom: None,
+            control: None,
+            line_box: false,
+            line_box_insets: [0.0; 2],
+            text_item_insets: [0.0; 4],
+            table_lines: None,
+            table_paint: None,
+            table_layout_reason: None,
+            a11y: A11yProps::default(),
+            tab_index: None,
+            relational_key: None,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            list_slot_row: None,
+            handlers: 0,
+            layout_id,
+            applied: Applied::default(),
+            dirty: DIRTY_INITIAL,
+            refs: AtomicU32::new(initial_refs),
+            release_queue,
+            attached_to_tree,
+            view: std::ptr::null_mut(),
+            view_attached: false,
+            removed: false,
+        }
+    }
+
+    pub fn get_attr(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn set_attr(&mut self, name: &str, value: Option<&str>) -> bool {
+        let lower = name.to_ascii_lowercase();
+        if let Some(pos) = self.attributes.iter().position(|(k, _)| k == &lower) {
+            match value {
+                Some(v) => {
+                    if self.attributes[pos].1 == v {
+                        return false;
+                    }
+                    self.attributes[pos].1.clear();
+                    self.attributes[pos].1.push_str(v);
+                    true
+                }
+                None => {
+                    self.attributes.remove(pos);
+                    true
+                }
+            }
+        } else if let Some(v) = value {
+            self.attributes.push((lower, v.to_owned()));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn custom_type_id(&self) -> u32 {
+        self.custom.as_ref().map(|c| c.type_id).unwrap_or(0)
+    }
+
+    /// Resolved host view kind taking `<input type="...">` control kinds and CSS `overflow: auto|scroll`
+    /// into account (RC-5, RC-7, RC-11).
+    pub fn effective_view_kind(&self) -> u32 {
+        if self.kind == Tag::Input {
+            if let Some(ctrl) = &self.control {
+                if matches!(
+                    ctrl.kind,
+                    ControlKind::Checkbox
+                        | ControlKind::Radio
+                        | ControlKind::Toggle
+                        | ControlKind::Slider
+                        | ControlKind::Select
+                        | ControlKind::Progress
+                        | ControlKind::Meter
+                        | ControlKind::Spinner
+                        | ControlKind::Date
+                        | ControlKind::Time
+                        | ControlKind::DateTime
+                        | ControlKind::Color
+                ) {
+                    return VIEW_KIND_CONTROL;
+                }
+            }
+        }
+        let mut base = self.kind.host_view_kind();
+        if base == VIEW_KIND_TEXT
+            && (!self.children.is_empty()
+                || (self.text.as_deref().unwrap_or("").is_empty()
+                    && matches!(
+                        self.computed.display,
+                        DISPLAY_FLEX | DISPLAY_INLINE_FLEX | DISPLAY_GRID
+                    )))
+        {
+            base = VIEW_KIND_VIEW;
+        }
+        if base == VIEW_KIND_VIEW && (self.computed.overflow_x == 2 || self.computed.overflow_y == 2) {
+            return VIEW_KIND_SCROLL;
+        }
+        base
+    }
+}
+
+/// Mark `node` with `bits` and bubble `DIRTY_SUBTREE` up to root.
+pub unsafe fn mark_dirty(node: *mut Node, bits: u16) {
+    if node.is_null() {
+        return;
+    }
+    (*node).dirty |= bits;
+    let mut cur = (*node).parent;
+    while !cur.is_null() {
+        if ((*cur).dirty & DIRTY_SUBTREE) != 0 {
+            break;
+        }
+        (*cur).dirty |= DIRTY_SUBTREE;
+        cur = (*cur).parent;
+    }
+}
+
+/// Where a virtualized `<List>`'s slot sits in the list's content: its row times the row height
+/// (down, or across a horizontal list). The hosts' recyclers place the slot views themselves, so
+/// the slot's own frame starts at 0; page coordinates (client rects, accessibility frames, the
+/// layout dump) add this. Zero for any other node.
+///
+/// # Safety
+/// `node` and its parent must be live.
+pub unsafe fn list_slot_offset(node: *const Node) -> (f32, f32) {
+    let n = &*node;
+    if n.parent.is_null() {
+        return (0.0, 0.0);
+    }
+    let list = &*n.parent;
+    if list.effective_view_kind() != crate::tags::VIEW_KIND_LIST {
+        return (0.0, 0.0);
+    }
+    let row = n
+        .list_slot_row
+        .unwrap_or_else(|| list.children.iter().position(|&c| std::ptr::eq(c, node)).unwrap_or(0) as u32);
+    let along = row as f32 * list.computed.list_item_height;
+    if list.computed.list_horizontal {
+        (along, 0.0)
+    } else {
+        (0.0, along)
+    }
+}

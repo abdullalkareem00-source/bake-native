@@ -1,0 +1,345 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { coreSource as here } from './toolchain.js';
+import { BASELINE_LAYER, markSource, settleBaselineLayer, usesCascadeLayers } from './css-lower.ts';
+import { sha256 } from './native-chunks.ts';
+import { type BuildFinding, type CssSource, realpathOr } from './build-checks.ts';
+
+interface FontFaceSource {
+  url: string;
+  format?: string;
+}
+
+export interface FontFace {
+  family: string;
+  weight: string;
+  style: string;
+  sources: FontFaceSource[];
+  css: string;
+}
+
+interface FontRef {
+  abs: string;
+  url: string;
+  file: string;
+  line: number;
+  column: number;
+}
+
+/** The control baseline: the first stylesheet of every target. */
+const CONTROLS = join(here, 'controls.css');
+
+/**
+ * Collects the CSS a native bundle carries: imported stylesheets and scoped <style> blocks.
+ * `sources` holds each as written. In the bundled stylesheet each file's CSS, as the app's PostCSS
+ * left it (`bundled`), follows a comment naming the file (css-lower.ts `markSource`).
+ */
+export function cssSources(root: string) {
+  const sources: CssSource[] = [];
+  const bundled = new Map<string, string>();
+  const rel = (id: string) => relative(root, id.split('?')[0]);
+  return {
+    sources,
+    bundled,
+    baseline: rel(CONTROLS),
+    plugins: [
+      {
+        name: 'bake-css-sources:css',
+        enforce: 'pre',
+        transform(code: string, id: string) {
+          if (/\.css$/.test(id) && !id.includes('?')) sources.push({ file: rel(id), line: 1, css: code });
+        },
+      },
+      {
+        // After the bundler's CSS plugin ran the app's PostCSS, before it collects the stylesheet.
+        name: 'bake-css-sources:bundled',
+        transform(code: string, id: string) {
+          if (!/\.css$/.test(id) || id.includes('?')) return;
+          bundled.set(rel(id), code);
+          return { code: markSource(rel(id), code), map: null };
+        },
+      },
+      {
+        name: 'bake-css-sources:scoped',
+        enforce: 'post',
+        transform(this: { parse: (code: string) => any }, code: string, id: string) {
+          if (!/\.tsrx$/.test(id.split('?')[0]) || !code.includes('__octaneRegisterStyles(')) return;
+          const sheets: string[] = [];
+          walk(this.parse(code), (n: any) => {
+            if (n.type !== 'CallExpression' || n.callee?.name !== '__octaneRegisterStyles') return;
+            for (const el of n.arguments[1]?.elements ?? []) {
+              const css = el?.properties?.find((p: any) => (p.key.name ?? p.key.value) === 'css')?.value?.value;
+              if (typeof css === 'string') sheets.push(css);
+            }
+          });
+          const lines = styleTagLines(readFileSync(id.split('?')[0], 'utf8'));
+          sheets.forEach((css, k) => sources.push({ file: rel(id), line: lines[k] ?? 1, css }));
+        },
+      },
+    ],
+  };
+}
+
+// ---------------------------------------------------------------- @font-face assets
+
+const FONT_PLACEHOLDER = 'bakeasset://f';
+const FONT_PLACEHOLDERS = /bakeasset:\/\/f\d+\//g;
+
+/** `text` with each font placeholder as the relative URL the app wrote (`./`), and `column`,
+ *  which takes a line and column of that stylesheet back to the column in `text`. */
+export function fontsAsWritten(text: string) {
+  const cuts = new Map<number, [number, number][]>(); // line -> [[column after the `./` in the result, characters taken out before it]]
+  let line = 1,
+    start = 0,
+    gone = 0,
+    at = 0,
+    css = '';
+  for (const m of text.matchAll(FONT_PLACEHOLDERS)) {
+    for (let n = text.indexOf('\n', at); n >= 0 && n < m.index!; n = text.indexOf('\n', n + 1)) {
+      line++;
+      start = n + 1;
+      gone = 0;
+    }
+    css += text.slice(at, m.index!) + './';
+    at = m.index! + m[0].length;
+    gone += m[0].length - 2;
+    if (!cuts.has(line)) cuts.set(line, []);
+    cuts.get(line)!.push([at - start - gone + 1, gone]);
+  }
+  css += text.slice(at);
+  return {
+    css,
+    column: (l: number, c: number) =>
+      c + ((cuts.get(l) as any)?.findLast(([from]: [number, number]) => c >= from)?.[1] ?? 0),
+  };
+}
+
+/**
+ * Font files of `@font-face` rules in the app's .css files. Vite's library build would
+ * inline them into app.css as data: URLs; this plugin (after the CSS sources are recorded for the
+ * lint, which sees the rules as written) points each relative `url()` inside an `@font-face` block
+ * at a placeholder Vite leaves alone. `finish` then copies the files of the rules native uses into
+ * `<bundle>/fonts/<name>-<sha256:8>.<ext>`, rewrites those URLs to the bundle path and returns the
+ * manifest's `fonts` entries (descriptors from bake-css, the same parser the hosts use). Remote URLs,
+ * formats and descriptors are the lint's (css-font-face-*); a missing file is
+ * `css-font-face-missing`, `@font-face` in a component `<style>` is `css-font-face-scoped`.
+ */
+export function fontAssets(root: string) {
+  const refs: FontRef[] = []; // { abs, url, file, line, column }
+  const errors: BuildFinding[] = [];
+  const plugin = {
+    name: 'bake-font-face',
+    enforce: 'pre',
+    transform(code: string, id: string) {
+      if (!/\.css$/.test(id) || id.includes('?') || !/@font-face/i.test(code)) return;
+      const file = relative(root, id).replaceAll('\\', '/');
+      let out = '',
+        at = 0;
+      for (const block of fontFaceBlocks(code)) {
+        out += code.slice(at, block.start);
+        out += block.text.replace(
+          /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi,
+          (m: string, q: string, url: string, off: number) => {
+            if (/^([a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(url) || !url) return m; // remote, data:, absolute: the lint's
+            const before = code.slice(0, block.start + off);
+            const line = before.split('\n').length,
+              column = before.length - before.lastIndexOf('\n');
+            const abs = resolve(dirname(id), url.split(/[?#]/)[0]);
+            if (!existsSync(abs)) {
+              errors.push({
+                file,
+                line,
+                column,
+                id: 'css-font-face-missing',
+                message: `the font file \`${url}\` (${relative(root, abs).replaceAll('\\', '/')}) does not exist: @font-face src must name a .ttf, .otf or .woff2 file in the app (css-font-face-missing).`,
+              });
+              return m;
+            }
+            refs.push({ abs, url, file, line, column });
+            return `url("${FONT_PLACEHOLDER}${refs.length - 1}/${basename(abs)}")`;
+          },
+        );
+        at = block.end;
+      }
+      return { code: out + code.slice(at), map: null };
+    },
+  };
+  /** Rewrites `css` for the bundle, copies the fonts into `outDir/fonts`; returns { css, fonts, files }. */
+  const finish = (css: string, outDir: string) => {
+    const files: Record<string, string> = {};
+    const names = new Map<number, string>(); // ref index -> bundle path
+    const bundled = (i: number): string => {
+      if (!names.has(i)) {
+        const bytes = readFileSync(refs[i].abs);
+        const hash = sha256(bytes);
+        const ext = refs[i].abs.slice(refs[i].abs.lastIndexOf('.')).toLowerCase();
+        const name = `fonts/${basename(refs[i].abs, extname(refs[i].abs))}-${hash.slice(0, 8)}${ext}`;
+        mkdirSync(join(outDir, 'fonts'), { recursive: true });
+        writeFileSync(join(outDir, name), bytes);
+        files[name] = hash;
+        names.set(i, name);
+      }
+      return names.get(i)!;
+    };
+    const re = new RegExp(`${FONT_PLACEHOLDER.replace(/[/.]/g, '\\$&')}(\\d+)/[^"')]*`, 'g');
+    // The rules native registers (outside @supports not (-bake-native: true)), with placeholders.
+    // (Parsed with each placeholder as a plain relative file name: the parser rejects schemes.)
+    const used = new Set<number>();
+    const probe = css.replace(
+      re,
+      (m: string, i: string) => `bake-font-ref-${i}${extname(refs[Number(i)].abs).toLowerCase()}`,
+    );
+    for (const face of fontFacesOf(probe))
+      for (const s of face.sources) {
+        const m = s.url && /^bake-font-ref-(\d+)\./.exec(s.url);
+        if (m) used.add(Number(m[1]));
+      }
+    // Native rules point at the bundled file; web-only rules get their URL as written back.
+    const out = css.replace(re, (m: string, i: string) =>
+      used.has(Number(i)) ? bundled(Number(i)) : refs[Number(i)].url,
+    );
+    // The font files the bundle carries (their sources: the third-party notices).
+    return { css: out, fonts: fontFacesOf(out), files, sources: [...names.keys()].map((i) => refs[i].abs) };
+  };
+  return { plugin, errors, finish };
+}
+
+/** `@font-face { ... }` blocks of a stylesheet: { start, end, text } (comments and strings skipped). */
+export function fontFaceBlocks(css: string): { start: number; end: number; text: string }[] {
+  const out: { start: number; end: number; text: string }[] = [];
+  const re = /@font-face\s*\{/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(css))) {
+    let depth = 0,
+      i = m.index + m[0].length - 1,
+      quote = '';
+    for (; i < css.length; i++) {
+      const c = css[i];
+      if (quote) {
+        if (c === '\\') i++;
+        else if (c === quote) quote = '';
+        continue;
+      }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '/' && css[i + 1] === '*') {
+        const e = css.indexOf('*/', i + 2);
+        i = e < 0 ? css.length : e + 1;
+      } else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) break;
+    }
+    out.push({ start: m.index, end: i + 1, text: css.slice(m.index, i + 1) });
+    re.lastIndex = i + 1;
+  }
+  return out;
+}
+
+/** Pure-JS `@font-face` extractor (Signal Engine, zero legacy binary dependency). */
+function fontFacesOf(css: string): FontFace[] {
+  if (!/@font-face/i.test(css)) return [];
+  const faces: FontFace[] = [];
+  for (const block of fontFaceBlocks(css)) {
+    const body = block.text.slice(block.text.indexOf('{') + 1, block.text.lastIndexOf('}')).trim();
+    const fam = /font-family\s*:\s*['"]?([^'";]+)['"]?/i.exec(body)?.[1]?.trim();
+    const weight = /font-weight\s*:\s*([^;]+)/i.exec(body)?.[1]?.trim() ?? '400';
+    const style = /font-style\s*:\s*([^;]+)/i.exec(body)?.[1]?.trim() ?? 'normal';
+    const sources: FontFaceSource[] = [];
+    for (const m of body.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)(?:\s*format\(\s*['"]?([^'")]+)['"]?\s*\))?/gi)) {
+      sources.push({ url: m[2].trim(), ...(m[3] ? { format: m[3].trim() } : {}) });
+    }
+    if (fam || sources.length) {
+      faces.push({ family: fam ?? '', weight, style, sources, css: body });
+    }
+  }
+  return faces;
+}
+
+function walk(node: any, visit: (node: any) => void): void {
+  if (!node || typeof node.type !== 'string') return;
+  visit(node);
+  for (const key in node) {
+    const v = node[key];
+    if (Array.isArray(v)) for (const c of v) walk(c, visit);
+    else if (v && typeof v === 'object' && typeof v.type === 'string') walk(v, visit);
+  }
+}
+
+/** Line of each `<style>` element in a .tsrx source (its CSS starts on that line), comments skipped. */
+function styleTagLines(text: string): number[] {
+  const blank = text
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/\/\/[^\n]*/g, (m) => ' '.repeat(m.length));
+  const out: number[] = [];
+  for (const m of blank.matchAll(/<style(?=[\s>])[^>]*>/g))
+    out.push(blank.slice(0, m.index! + m[0].length).split('\n').length);
+  return out;
+}
+
+// ---------------------------------------------------------------- targets
+
+/**
+ * Web: the control baseline in a cascade layer of its own, the first one, when the app's
+ * stylesheet has layers. Unlayered, the baseline would override every layered rule of the app
+ * (Tailwind's utilities). An app without layers gets the baseline as before.
+ */
+export function baselineLayer(postcss: () => any) {
+  const controls = realpathOr(CONTROLS);
+  return [
+    {
+      // After the bundler's CSS plugin: the app's PostCSS plugins do not read this layer.
+      name: 'bake-baseline-layer',
+      transform(code: string, id: string) {
+        if (realpathOr(id.split('?')[0]) === controls && !id.includes('?'))
+          return { code: `@layer ${BASELINE_LAYER} {\n${code}\n}\n`, map: null };
+      },
+    },
+    {
+      name: 'bake-baseline-layer:settle',
+      enforce: 'post',
+      generateBundle(_: any, bundle: Record<string, any>) {
+        for (const file of Object.values(bundle)) {
+          if (file.type !== 'asset' || !file.fileName.endsWith('.css')) continue;
+          const css = typeof file.source === 'string' ? file.source : Buffer.from(file.source).toString('utf8');
+          if (css.includes(`@layer ${BASELINE_LAYER}`)) file.source = settleBaselineLayer(postcss(), css);
+        }
+      },
+    },
+  ];
+}
+
+/**
+ * `bake dev` on the web: the control baseline's layer, decided while the page's stylesheets load
+ * one by one (a build decides it on the whole stylesheet, `baselineLayer`). The baseline is in its
+ * layer while any stylesheet of the app has a layer of its own. `stale()` says the baseline was
+ * served the other way since: the caller transforms it again (`controls`: its module id).
+ */
+export function devBaselineLayer(postcss: () => any) {
+  const controls = realpathOr(CONTROLS);
+  const layered = new Map<string, boolean>(); // stylesheet -> has a cascade layer
+  let served: boolean | null = null; // how the baseline was last transformed
+  let id: string | null = null;
+  const any = () => [...layered.values()].some(Boolean);
+  return {
+    get controls() {
+      return id;
+    },
+    stale: () => served !== null && served !== any(),
+    /** Forgets a stylesheet the page no longer loads. */
+    keep(ids: Set<string>) {
+      for (const sheet of [...layered.keys()]) if (!ids.has(sheet)) layered.delete(sheet);
+    },
+    plugin: {
+      // After the bundler's CSS plugin: the app's PostCSS plugins do not read this layer.
+      name: 'bake-baseline-layer',
+      transform(code: string, moduleId: string) {
+        const file = moduleId.split('?')[0];
+        if (!/\.css$/.test(file) || moduleId.includes('?')) return;
+        if (realpathOr(file) === controls) {
+          id = moduleId;
+          served = any();
+          return served ? { code: `@layer ${BASELINE_LAYER} {\n${code}\n}\n`, map: null } : undefined;
+        }
+        layered.set(moduleId, usesCascadeLayers(postcss(), code));
+      },
+    },
+  };
+}

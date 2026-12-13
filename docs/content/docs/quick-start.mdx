@@ -1,0 +1,197 @@
+---
+title: Quick start
+description: Change one counter and run the same code on iOS, Android, macOS, Windows and the web.
+---
+
+Choose a platform to start with. You can use the same screen, styles and event handlers on the others.
+
+[Check your tools](/docs/installation) or [try the gallery](/demo/) without installing anything.
+
+<Steps>
+<Step>
+
+### Create the project [#create-the-project]
+
+Run the creator, choose your framework and select the **blank** starter. Keep all five platforms or select the ones you plan to ship.
+
+```npm
+npm create bake-app my-app
+cd my-app
+```
+
+The creator adds a host project for each selected native platform. For phones or desktops, [set up the native tools](/docs/installation#native-tools) before launching.
+
+<Accordions type="single">
+<Accordion title="Using Yarn? Check these settings before installing">
+
+Replace the generated `packageManager` value in `package.json` with your installed Yarn version, for example `"yarn@4.19.0"`.
+For Yarn 2 or newer, set the following in the project root so the CLI can find your renderer.
+
+```yaml title=".yarnrc.yml"
+nodeLinker: node-modules
+```
+
+</Accordion>
+</Accordions>
+
+```npm
+npm install
+```
+
+The starter includes the CLI and [Vite bundler](/docs/guides/vite).
+Keep `bake.config.ts` at the project root.
+
+</Step>
+<Step>
+
+### Run the counter [#run-the-counter]
+
+From `my-app`, run one of the platforms you selected. Leave the terminal open to see changes as you save.
+
+The starter also creates a script for each selected platform. For example, the `ios` script calls `bake run ios`.
+
+<Tabs items={['iOS', 'Android', 'macOS', 'Windows', 'Web']} groupId="run-platform" persist>
+<Tab value="iOS">
+
+```npm
+npx bake run ios
+```
+
+On a Mac with [Xcode and XcodeGen](/docs/installation), choose a simulator when prompted.
+
+</Tab>
+<Tab value="Android">
+
+[Configure the Android runtime](/docs/guides/run-mobile) and start an emulator.
+
+```npm
+npx bake run android
+```
+
+For a connected phone, enable USB debugging and run this command instead.
+
+```npm
+npx bake run android --device
+```
+
+</Tab>
+<Tab value="macOS">
+
+On an Apple silicon Mac, [prepare the desktop build tools](/docs/guides/desktop) first. Use the checkout path recorded when you created the app.
+
+```npm
+npx bake run mac --bakenative ../bakenative
+```
+
+</Tab>
+<Tab value="Windows">
+
+On Windows x64, [prepare the desktop build tools](/docs/guides/desktop) first. Use the checkout path recorded when you created the app.
+
+```npm
+npx bake run windows --bakenative ../bakenative
+```
+
+</Tab>
+<Tab value="Web">
+
+```npm
+npx bake run web
+```
+
+The browser opens automatically. If needed, use the printed URL, usually [localhost:5180](http://localhost:5180).
+
+</Tab>
+</Tabs>
+
+Press **Increment** once. The count should change from 0 to 1. Press **Reset** to return to 0.
+
+</Step>
+<Step>
+
+### Change the increment
+
+These screenshots show the starter before the edit. Replace just the **Increment** button in your root component.
+
+<FrameworkTabs label="Starter">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+<Pressable accessibilityRole="button" className="btn primary" onPress={() => setCount((n) => n + 2)}>
+  <Text className="btn-text primary-text">Add two</Text>
+</Pressable>
+```
+
+| macOS · Native | Web · Chromium |
+| --- | --- |
+| ![React counter at zero on macOS before editing](/images/blank-react-mac.png) | ![React counter at zero in Chromium before editing](/images/blank-react-web.jpg) |
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+<button type="button" class="btn primary" onClick={() => setCount(count + 2)}>Add two</button>
+```
+
+| macOS · Native | Web · Chromium |
+| --- | --- |
+| ![Octane counter at zero on macOS before editing](/images/blank-octane-mac.png) | ![Octane counter at zero in Chromium before editing](/images/blank-octane-web.jpg) |
+
+</FrameworkTab>
+</FrameworkTabs>
+
+Save the file. Press **Reset**, then **Add two**. The counter should now show **2**.
+
+[Run the same project on another target](#run-the-counter) and repeat the two presses without changing the code.
+
+</Step>
+<Step>
+
+### Build your selected platforms
+
+Stop the running command with Ctrl+C. Check every target in `bake.config.ts`, then build the bundles.
+
+```npm
+npx bake check
+npx bake build
+```
+
+Look for a folder per target under `dist/`.
+Native folders contain `app.hbc` and the starter's `frame.baked`. The web folder contains `index.html` and assets.
+
+To try a release build, add [`--release`](/docs/reference/cli#bake-run) to the run command for your platform.
+To produce an installable app, see [Build a standalone app](/docs/guides/packaging).
+
+</Step>
+</Steps>
+
+## Where to go next
+
+<Cards>
+  <Card title="Navigate between screens" href="/docs/guides/router" description="Pass a thread ID and tab, then return to the previous screen." />
+  <Card title="Open a deep link" href="/docs/guides/screens" description="Show the requested screen at launch." />
+  <Card title="Use shadcn/ui" href="/docs/guides/shadcn" description="Share a Tailwind theme and components across five platforms." />
+  <Card title="Style a screen" href="/docs/guides/styling-and-controls" description="Use the same form and CSS on native and web." />
+  <Card title="iOS and Android" href="/docs/guides/run-mobile" description="Check your tools, choose a device and launch the app." />
+  <Card title="macOS and Windows" href="/docs/guides/desktop" description="Preview a desktop window and package the app." />
+</Cards>
+
+## Create from source [#source-starter]
+
+<Accordions type="single">
+<Accordion title="Testing changes to BakeNative itself?">
+
+[Install the checkout](/docs/installation#build-from-source) with pnpm 10. For native builds, finish the [native prerequisites](/docs/installation#native-tools) too.
+From the directory containing `bakenative`, run the local creator with the same choices as above.
+
+```sh
+node bakenative/packages/create-bake-app/dist/bin.js my-app
+cd my-app
+pnpm install
+```
+
+Keep the checkout in place. This app links directly to its packages.
+Continue at [Run the counter](#run-the-counter) using the pnpm tab.
+
+</Accordion>
+</Accordions>

@@ -1,0 +1,6 @@
+#outer { height: 75px; width: 260px; transform-origin: top left; overflow: scroll; }
+#parent { box-sizing: content-box; width: 200px; height: 60px; flex-shrink: 0; overflow: scroll; padding: 7.25px; border: 3px solid; }
+#spacer { height: 12.5px; }
+#box { width: 85.25px; height: 24.5px; margin: 1.25px 0 0 2.5px; }
+#box:active { transform: scale(0.9); }
+#parent.move-on-focus:focus-within #spacer { height: 16px; }

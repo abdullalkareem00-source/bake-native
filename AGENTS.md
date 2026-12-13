@@ -1,0 +1,140 @@
+# Agent notes
+
+BakeNative runs React and Octane apps on web, iOS, Android, macOS and Windows. Before you finish,
+run `pnpm check` (it picks the checks your change needs; `--quick` runs the fast ones) and fix what it reports.
+
+## Code structure (modular, unit-testable by default)
+
+- **Do not cram code into a single file.** Split non-trivial features into small, cohesive modules organized by responsibility instead of growing monolithic files.
+- **Design for unit testability by default.** Separate pure logic (state transitions, parsing, layout/math, formatting) from I/O, host/platform bindings, UI wiring, and side effects, and pass external dependencies explicitly so each module can be unit-tested in isolation without spinning up full runtimes or devices.
+- Keep entrypoint files thin (composition and exports) and pair focused unit tests with the modules they cover.
+
+## Docs (clear structure, visual public docs, adversarial review)
+
+- Write every doc you are asked for with the [`doc-page`](.agents/skills/doc-page/SKILL.md) skill:
+  - Internal engineering docs (`docs/design/*.md`): one page, fixed sections, an `Expected result` proof table.
+  - Public website docs (`docs/content/docs/**/*.mdx`): **visual-first** for concepts (color-coded diagram/chart components) and **code-first** for guides (copy-pasteable code over prose), plain-English headings, and no raw internal CLI proof tables.
+  - Every doc passes `node tools/doc-page.ts <doc>` and a fresh reviewer subagent returning PASS.
+- Claude Code, Codex and Gemini CLI load the skill by name (`/doc-page`, `$doc-page`, or a request to write a doc).
+  `.agents/skills/doc-page` is the source; `.claude/skills/doc-page` is a copy that `tools/doc-page.test.ts` keeps equal.
+
+## E2E tests (single scenario config rule)
+
+- **Never create new `tests/e2e/e2e.*.config.ts` files** (enforced by `single-end-to-end-config` in `tools/check-repo-rules.ts`).
+- For a user-visible feature, extend the Brownfield app for that concern or add a focused example to [the catalog](examples/brownfield-catalog.json). Give it a reproducible initial state and a visible outcome. Use the same installed Brownfield host for every scenario on each platform.
+- Set its `category` in the catalog and register its `renderer/id` in [SCENARIOS](tests/e2e/scenarios.ts). Use the same id for `scenarioTags(id)` and `openScenario(fixtures, id)`. Add its spec glob once in [the scenario config](tests/e2e/e2e.scenarios.config.ts). `pnpm check` checks that both mobile targets collect functional coverage for every catalog screen.
+- Group accessibility examples under `a11y`. Tag checks of accessible names, roles, states or focus restoration in other apps with `[...scenarioTags(id), 'a11y']` so `--tag a11y` collects them without duplicating tests.
+- `pnpm test:brownfield:list` shows the native suite without devices. With one installed app per leased session in `E2E_IOS_CLOUD_SESSIONS` and `E2E_ANDROID_CLOUD_SESSIONS`, run `pnpm test:brownfield` or narrow it with `--tag input` or `--tag react/keyboard`. Keep agent QA and dedicated visual checks under `parity`. Chromium reference comparisons run separately in [parity5](tests/e2e/parity5/README.md).
+- For Android E2E and parity5 on the home Simlock farm, delegate the Android run to a linked Windows agent in this repository when available. Run Apple targets in parallel. Keep direct ADB on the machine hosting the lease. Follow [Android device assignment](.agents/skills/e2e-qa/SKILL.md#step-c--android-device-assignment) for session ownership, splitting the matrix and verifying coverage. Respect explicit device requests.
+- Use the [`e2e-qa`](.agents/skills/e2e-qa/SKILL.md) skill (backed by the project's `e2e` MCP server in [`.mcp.json`](.mcp.json) / [`tests/e2e/mcp.ts`](tests/e2e/mcp.ts)) whenever asked to QA a feature or add cross-platform E2E regression tests.
+
+## Renderer scalability (closed renderer packages, no renderer subpaths)
+
+- **Treat renderers (`react`, `octane`, and any future framework) as an open, scalable set.** Adding a new renderer must never require editing shared or feature packages, expanding their `exports`, or adding optional framework peers.
+- **Keep every renderer self-contained ("closed") in its own package.** Put thin renderer-specific views inside the renderer package (e.g. `@bake-native/react/screens`, `@bake-native/octane/screens`), and publish optional libraries with an independent release cycle as dedicated `@bake-native/<renderer>-<feature>` packages (e.g. `@bake-native/react-router`, `@bake-native/octane-router`). Each binding declares its own framework as a required peer.
+- **Never expose renderers as subpaths of another package** (no `@bake-native/<pkg>/react`, `@bake-native/<pkg>/octane`, etc.). Shared/capability packages (`@bake-native/core`, `@bake-native/screens`, `@bake-native/router-core`, and future feature packages) and shared registry module types (`registry/modules/*/types.ts`) must remain **renderer-agnostic**: export only framework-independent runtime/host/state primitives, specs, and types, with no `./react` or `./octane` subpaths and no renderer `peerDependencies`.
+- **Keep core and tooling contracts renderer-extensible.** Do not hardcode closed `'react' | 'octane'` switches, renderer-specific subpath strings, or renderer-only parsers/checks inside `@bake-native/core`; let each renderer package implement a shared adapter/compiler contract instead.
+- **Verify boundaries end-to-end.** Check exports and peers with `node tools/check-deps.ts`, and verify generated apps and packed consumers install, typecheck, and build with only the chosen renderer installed.
+
+## Package layout and publishing
+
+- Keep implementation files under `src/`, build-only compiler sources under `compiler/`, and tests beside their modules or under `test/`. Reserve package roots for manifests, configuration, documentation, and release metadata. Use names that describe the module's role and avoid legacy `rn-*` filenames.
+- Declare **directories** in `package.json#files` (`src`, `dist`, `fonts`, `templates`, etc.). Adding a runtime module should never require editing `files`. Exclude colocated tests with a glob. List individual files only for required root metadata or configuration.
+- Check the actual `pnpm pack` tarball for missing runtime files, declarations, and assets, and for accidental inclusion of tests or build-only sources.
+
+## Package boundaries & subpaths (minimal `@bake-native/core` exports)
+
+- **Keep `@bake-native/core` a zero-dependency runtime core.** CLI commands, build/packaging pipelines, `@tsrx/oxc`, and `@bake-native/toolchain-*` belong in `bake-native` (`bin.bake`). Renderer-specific codegen/AOT checks belong in `@bake-native/<renderer>/compiler`.
+- **Do not proliferate `exports` subpaths.** Before adding a subpath to any published package, confirm it is forced by a distinct file format (`.css`, `.json`, `.d.ts`), a distinct runtime/macro environment, or an opt-in side effect — otherwise export from `.` or an existing consolidated entry.
+- **Keep renderer exports consolidated.** Use the root for shared components and hooks, `./compiler` for build-time helpers, and `./renderer` for native mounting. Use `./signal` for direct host access without the native entry’s build-time macros. Keep individual signal modules private. Use `@bake-native/core/host` for shared scenario helpers.
+- **Keep `@bake-native/core` bounded to its 7 exports** (enforced by `core-exports` / `core-no-bin` in `tools/check-deps.ts`):
+  - `.`: shared public platform APIs and cross-renderer style/config types.
+  - `./host`: the single side-effect-free internal bridge for renderers, routers, and `bake-native` — place new shared host/UI/devtools/scenario helpers here rather than minting new subpaths.
+  - `./host-runtime`: Hermes-only host bridge (separate only because it relies on compile-time Vite `__BAKE_*__` macros).
+  - `./ui.css`, `./native-globals`, `./tsconfig.native.json`, `./package.json`: non-JS asset, type-only, tsconfig, and manifest entries.
+- **Never add CLI, per-file internal, or React Native-named subpaths** (e.g. `./cli`, `./compiler`, `./fingerprint`, `./rn-apis`, `./rn-style`, `./signal/*`, `./swift-ui`, `./devtools`) back to `@bake-native/core`.
+
+## Core decoupling (no third-party RN / Expo shims in core)
+
+- **Never add third-party React Native or Expo library shims** (such as `expo-router`, `expo-camera`, `react-native-unistyles`, `react-native-reanimated`, `@gorhom/bottom-sheet`, `@legendapp/list`, `react-native-mmkv`, `react-native-keyboard-controller`, etc.) into `@bake-native/core`, `@bake-native/react`, or `@bake-native/octane`. Keeping core free of third-party mobile SDK emulation prevents tight coupling.
+- When porting an app (e.g. `examples/codex-relay`) to BakeNative, author the app directly with BakeNative's own primitives (`@bake-native/react` / `@bake-native/octane`, Tailwind CSS, registry modules, and generic native views like `BakeCameraView` / `BakeWebView`) while faithfully preserving the target app's exact UI and behavior.
+- Add to BakeNative core only **general-purpose, vendor-neutral capabilities** (layout/CSS/rendering parity, native host views, standard web/JS/TS tooling like `tsconfig.json` `paths`, or shared primitive capabilities) exposed by real app needs.
+
+<!-- BEGIN @tanstack/oracles (template 4) -->
+
+## Oracle tests
+
+This repository tests its design with `@tanstack/oracles`. An oracle
+captures the code's design as laws and enforces them against an independent
+model. Work oracle first, production second. For BakeNative the usual
+independent model is what the web does: a native adapter of a web library
+(Radix's Popper on Floating UI, for example) is checked against that library
+running over the same boxes, so native output matches Chromium.
+
+**Who owns what.** The laws belong to the people who maintain this
+repository: what the code promises, the authority for each promise, and its
+limits. Propose a law, but do not adopt or change one without their
+approval. The production code that the oracles own is yours. Whenever you
+change it, do a good job, not a minimal or lazy one: the fast, small,
+elegant version, as an optimizing compiler for the oracle would write it.
+Anything that keeps every oracle passing is allowed, so a big refactor is
+fine when it makes the code better; the oracle is the review. Keep it in
+proportion to the task: improve the code the work touches, and when you see
+a larger win elsewhere, offer it instead of turning the task into a long
+optimization project.
+
+**How the work goes.**
+
+- **Probe first.** Before you propose anything, call the real code with
+  small scripts and show what they print. Every law and every finding comes
+  with a probe that can be rerun.
+- **Propose the laws, then build only the approved ones.** Each law is a
+  "For every …" sentence with where its promise is written: the docs, a
+  test, or a maintainer's decision. A question nobody has decided is fine:
+  state it as a limit.
+- **Red first, like TDD, but the oracle goes red.** A bug becomes a law and
+  a history that fail on the unchanged code. Then fix production at once,
+  and show the run going green.
+- **Never weaken or quarantine an oracle:** no skip, no `test.fails`, no
+  loosened expectation, no switch that turns a check off.
+- **Build the strongest model the laws need.** Compare every observable
+  result they speak about. The model states the rule a user relies on,
+  never the code's algorithm, even when the docs describe that algorithm.
+  Give each law a calibration: a wrong answer the check must reject.
+- **Run the oracles only through the gap check, never Vitest alone.** It
+  prints each test file's result first, then each gap as it is judged, and
+  ends with one `oracle-gaps: done` line. A run
+  can take minutes: start it in the background with output to a log at a
+  path of its own (never a fixed path under `/tmp`), and read the new lines
+  every few seconds, acting on a failure first. Stop a
+  run only by the process ID you recorded, never by name.
+- **Green is not done.** A gap is a change to the owned code that no law
+  notices. There are no equivalent mutants: never call one equivalent.
+  Widen the histories or the check until the oracle sees it, and keep going
+  until a bug or a design question turns up.
+- **Report classes of bugs:** the rule broken, and the measured share of
+  generated inputs that break it. Never call one minor.
+
+**Skills.**
+
+- To explore an area of the code (or the whole repository), find where an
+  oracle would help, or propose a new one, read
+  `node_modules/@tanstack/oracles/skills/oracles-explore/SKILL.md` in full
+  and follow it.
+- Before you create or change an oracle, or change production code that an
+  oracle owns, read `node_modules/@tanstack/oracles/skills/oracles-design/SKILL.md`
+  in full and follow it.
+- Before you review oracle work, read
+  `node_modules/@tanstack/oracles/skills/oracles-review/SKILL.md` in full.
+- Before you act on review findings, read
+  `node_modules/@tanstack/oracles/skills/oracles-evaluate-review/SKILL.md` in
+  full.
+- Lint: not available here (the repository lints with oxlint and uses TypeScript 7, which
+  `@tanstack/eslint-plugin-oracles`' parser does not support yet).
+- Typecheck each oracle file after you edit it (Vitest strips types without
+  checking them).
+- Oracle files: `packages/**/*.oracle.test.ts`, `tools/**/*.oracle.test.ts`, `tests/**/*.oracle.test.ts`
+  (`vitest.oracle.config.ts`). Gap check: `pnpm oracles` (add each owned file as another
+  `--source`), e.g. `pnpm exec oracle-gaps --package . --config vitest.oracle.config.ts --seed 20261210 --source packages/react/src/radix/popper.js`.
+
+<!-- END @tanstack/oracles -->

@@ -1,0 +1,229 @@
+{
+  "notes": {
+    "mixes": 32,
+    "properties": 41,
+    "derivedTokens": 17
+  },
+  "webOnly": [
+    {
+      "selector": ".\\@container\\/card-header",
+      "at": [],
+      "rule": ".\\@container\\/card-header",
+      "ids": [
+        "css-property",
+        "css-property@android",
+        "css-property@windows"
+      ]
+    },
+    {
+      "selector": ".table",
+      "at": [],
+      "rule": ".table",
+      "ids": [
+        "css-display-table",
+        "css-display-table@android",
+        "css-display-table@windows"
+      ]
+    },
+    {
+      "selector": ".table-cell",
+      "at": [],
+      "rule": ".table-cell",
+      "ids": [
+        "css-display-table",
+        "css-display-table@android",
+        "css-display-table@windows"
+      ]
+    },
+    {
+      "selector": ".table-row",
+      "at": [],
+      "rule": ".table-row",
+      "ids": [
+        "css-display-table",
+        "css-display-table@android",
+        "css-display-table@windows"
+      ]
+    },
+    {
+      "selector": ".w-fit",
+      "at": [],
+      "rule": ".w-fit",
+      "ids": [
+        "css-intrinsic-size",
+        "css-intrinsic-size@android",
+        "css-intrinsic-size@windows"
+      ]
+    },
+    {
+      "selector": ".transform",
+      "at": [],
+      "rule": ".transform",
+      "ids": [
+        "css-value",
+        "css-value@android",
+        "css-value@windows"
+      ]
+    },
+    {
+      "selector": ".bg-clip-padding",
+      "at": [],
+      "rule": ".bg-clip-padding",
+      "ids": [
+        "css-property",
+        "css-property@android",
+        "css-property@windows"
+      ]
+    },
+    {
+      "selector": ".text-balance",
+      "at": [],
+      "rule": ".text-balance",
+      "ids": [
+        "css-property",
+        "css-property@android",
+        "css-property@windows"
+      ]
+    },
+    {
+      "selector": ".text-wrap",
+      "at": [],
+      "rule": ".text-wrap",
+      "ids": [
+        "css-property",
+        "css-property@android",
+        "css-property@windows"
+      ]
+    },
+    {
+      "selector": ":is(:where(.group\\/field):has(:disabled) .group-has-disabled\\/field\\:opacity-50)",
+      "at": [],
+      "rule": ":is(:where(.group\\/field):has(:disabled) .group-has-disabled\\/field\\:opacity-50)",
+      "ids": [
+        "css-pseudo-never",
+        "css-pseudo-never@android",
+        "css-pseudo-never@windows"
+      ]
+    },
+    {
+      "selector": ":is(:where(.group\\/tabs)[data-vertical] .group-data-vertical\\/tabs\\:h-fit)",
+      "at": [],
+      "rule": ":is(:where(.group\\/tabs)[data-vertical] .group-data-vertical\\/tabs\\:h-fit)",
+      "ids": [
+        "css-intrinsic-size",
+        "css-intrinsic-size@android",
+        "css-intrinsic-size@windows"
+      ]
+    },
+    {
+      "selector": ":is(:where(.peer):disabled ~ .peer-disabled\\:cursor-not-allowed)",
+      "at": [],
+      "rule": ":is(:where(.peer):disabled ~ .peer-disabled\\:cursor-not-allowed)",
+      "ids": [
+        "css-cursor",
+        "css-cursor@android",
+        "css-cursor@windows"
+      ]
+    },
+    {
+      "selector": ".file\\:inline-flex::file-selector-button",
+      "at": [],
+      "rule": ".file\\:inline-flex::file-selector-button",
+      "ids": [
+        "css-pseudo-element",
+        "css-pseudo-element@android",
+        "css-pseudo-element@windows"
+      ]
+    },
+    {
+      "selector": ".file\\:h-6::file-selector-button",
+      "at": [],
+      "rule": ".file\\:h-6::file-selector-button",
+      "ids": [
+        "css-pseudo-element",
+        "css-pseudo-element@android",
+        "css-pseudo-element@windows"
+      ]
+    },
+    {
+      "selector": ".file\\:border-0::file-selector-button",
+      "at": [],
+      "rule": ".file\\:border-0::file-selector-button",
+      "ids": [
+        "css-pseudo-element",
+        "css-pseudo-element@android",
+        "css-pseudo-element@windows"
+      ]
+    },
+    {
+      "selector": ".file\\:bg-transparent::file-selector-button",
+      "at": [],
+      "rule": ".file\\:bg-transparent::file-selector-button",
+      "ids": [
+        "css-pseudo-element",
+        "css-pseudo-element@android",
+        "css-pseudo-element@windows"
+      ]
+    },
+    {
+      "selector": ".file\\:text-sm::file-selector-button",
+      "at": [],
+      "rule": ".file\\:text-sm::file-selector-button",
+      "ids": [
+        "css-pseudo-element",
+        "css-pseudo-element@android",
+        "css-pseudo-element@windows"
+      ]
+    },
+    {
+      "selector": ".file\\:font-medium::file-selector-button",
+      "at": [],
+      "rule": ".file\\:font-medium::file-selector-button",
+      "ids": [
+        "css-pseudo-element",
+        "css-pseudo-element@android",
+        "css-pseudo-element@windows"
+      ]
+    },
+    {
+      "selector": ".file\\:text-foreground::file-selector-button",
+      "at": [],
+      "rule": ".file\\:text-foreground::file-selector-button",
+      "ids": [
+        "css-pseudo-element",
+        "css-pseudo-element@android",
+        "css-pseudo-element@windows"
+      ]
+    },
+    {
+      "selector": ".placeholder\\:text-muted-foreground::placeholder",
+      "at": [],
+      "rule": ".placeholder\\:text-muted-foreground::placeholder",
+      "ids": [
+        "css-pseudo-element",
+        "css-pseudo-element@android",
+        "css-pseudo-element@windows"
+      ]
+    },
+    {
+      "selector": ".disabled\\:cursor-not-allowed:disabled",
+      "at": [],
+      "rule": ".disabled\\:cursor-not-allowed:disabled",
+      "ids": [
+        "css-cursor",
+        "css-cursor@android",
+        "css-cursor@windows"
+      ]
+    },
+    {
+      "selector": ".aria-disabled\\:cursor-not-allowed[aria-disabled=\"true\"]",
+      "at": [],
+      "rule": ".aria-disabled\\:cursor-not-allowed[aria-disabled=\"true\"]",
+      "ids": [
+        "css-cursor",
+        "css-cursor@android",
+        "css-cursor@windows"
+      ]
+    }
+  ]
+}

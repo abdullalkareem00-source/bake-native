@@ -1,0 +1,2 @@
+/* expect: css-list-style */
+ul { list-style: square; }

@@ -1,0 +1,59 @@
+---
+title: Test your app
+description: Test one interaction across phones, desktops and browsers using the same screen and data.
+---
+
+## Check the configured targets
+
+```npm
+npx bake check
+```
+
+Run this in the app directory. BakeNative checks the targets listed in `bake.config.ts` without writing bundles.
+Use [Troubleshooting](/docs/guides/troubleshooting) if a check fails.
+
+## Test one interaction across platforms
+
+Use the [blank starter](/docs/quick-start). Follow the [launch steps](/docs/quick-start#run-the-counter) for each platform you ship.
+Run the same steps on a phone, in a desktop window or in a browser.
+
+| Action | What you should see |
+| --- | --- |
+| Open the screen | The counter starts at 0. |
+| Press **Increment** twice | The count changes to 1, then 2. |
+| Press **Reset** | The count returns to 0. |
+
+If you finished Quick start, press **Add two** instead. Expect 2, then 4.
+
+## Compare results across platforms [#layer-3-parity5-on-every-host]
+
+Use the same window size, text scale, theme and sample data.
+Check wrapping, images and the position of each control. Try the same steps with a screen reader.
+
+For a desktop debug app that exposes the inspector, run these commands in another terminal.
+
+```npm
+npx bake inspect tree
+npx bake inspect a11y
+```
+
+Find the button by its text or test ID.
+Compare its bounds in the view tree with its role and name in the accessibility tree.
+See [Inspect a running app](/docs/guides/dev-tool#bake-inspect) for target selection and debug build requirements.
+
+## Check the first screen
+
+Open a native release build from a cold start.
+Check that text appears before live data loads and that pressing a button works after startup.
+
+| Metric | What to look for |
+| --- | --- |
+| `bakedLoaded` | `true` when the host loaded the snapshot. |
+| `viewsCreatedOnAdopt` | `0` when JavaScript reused all the initial views. |
+
+See [Hydration and startup](/docs/guides/hydration) to investigate a mismatch.
+
+<Callout title="How BakeNative tests its own renderer">
+  The project's desktop verifier, `bake_gpui_check`, checks startup without a window.
+  Its [visual comparison suite](https://github.com/gronxb/bake-native/tree/main/tests/e2e/parity5) compares native screens with Chromium.
+</Callout>

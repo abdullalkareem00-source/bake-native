@@ -1,0 +1,163 @@
+import SUPPORT from './native-support.json' with { type: 'json' };
+
+export function issue(id, subject, what, entry, why, instead) {
+  return {
+    id,
+    subject,
+    message: `${what} is not supported on native targets: ${entry?.why ?? why}. Instead: ${entry?.instead ?? instead} (${id}).`,
+  };
+}
+
+function elementEntry(tag) {
+  for (const [k, v] of Object.entries(SUPPORT.elements.supported)) {
+    if (
+      k === tag ||
+      (k.endsWith('*') && tag.startsWith(k.slice(0, -1)) && (!v.kinds || v.kinds.includes(tag.slice(k.length - 1))))
+    )
+      return v;
+  }
+  return null;
+}
+
+/** The wildcard entry (`swiftui-*`) whose prefix `tag` has but whose `kinds` list lacks it. */
+function unlistedKind(tag) {
+  return (
+    Object.entries(SUPPORT.elements.supported).find(
+      ([k, v]) => k.endsWith('*') && v.kinds && tag.startsWith(k.slice(0, -1)),
+    )?.[1] ?? null
+  );
+}
+
+/** Whether checkElement reads the value of attribute `name` on <tag> (a fixed list of values). */
+export function valueChecked(tag, name) {
+  const attrs = SUPPORT.attributes;
+  return !!(elementEntry(tag)?.values?.[name] ?? attrs.values[name] ?? attrs.valueTargets?.[name]);
+}
+
+/** props: [[name, value|null]], handlers: ['onClick'] -> issues ({id, subject, message}). */
+export function checkElement(tag, props, handlers, target) {
+  const out = [];
+  // A native view (the component `bake native view gen` writes marks <bake-name> with
+  // data-bake-view): its props are the spec's; `bake build` checks the view per target (view-<name>).
+  if (tag.startsWith('bake-') && props.some(([name]) => name === 'data-bake-view')) return out;
+  const entry = elementEntry(tag);
+  if (!entry) {
+    const unsupported = SUPPORT.elements.unsupported[tag];
+    const reason = unsupported ?? unlistedKind(tag)?.unknown;
+    out.push(
+      issue(
+        unsupported ? `element-${tag}` : 'element-unknown',
+        tag,
+        `<${tag}>`,
+        reason,
+        'native has no such element',
+        'a supported element (see the support list)',
+      ),
+    );
+    return out;
+  }
+  if (entry.targets && !entry.targets.includes(target)) {
+    out.push(
+      issue(
+        'element-target',
+        tag,
+        `<${tag}> on ${target}`,
+        null,
+        `it is drawn only on ${entry.targets.join(', ')}`,
+        'branch on import.meta.env.BAKE_TARGET',
+      ),
+    );
+  }
+  const attrs = SUPPORT.attributes;
+  const any = entry.attributes === '*';
+  const own = Array.isArray(entry.attributes) ? entry.attributes : [];
+  for (const [name, value] of props) {
+    if (any || /^on[A-Z]/.test(name)) continue;
+    const known =
+      attrs.global.includes(name) ||
+      own.includes(name) ||
+      (entry.svg && attrs.svg.includes(name)) ||
+      attrs.prefixes.some((p) => name.startsWith(p));
+    if (!known) {
+      const unsupported = attrs.unsupported[name];
+      const [id, e] = unsupported
+        ? [`attribute-${name}`, unsupported]
+        : /^aria-|^aria[A-Z]/.test(name)
+          ? ['attribute-aria', attrs['aria-unsupported']]
+          : ['attribute-unknown', null];
+      out.push(
+        issue(
+          id,
+          name,
+          `the attribute \`${name}\` on <${tag}>`,
+          e,
+          'native ignores it',
+          'remove it, or a supported attribute',
+        ),
+      );
+      continue;
+    }
+    const values = entry.values?.[name] ?? attrs.values[name];
+    if (values && typeof value === 'string' && !values.includes(value.toLowerCase())) {
+      out.push(
+        issue(
+          'attribute-value',
+          name,
+          `\`${name}="${value}"\` on <${tag}>`,
+          null,
+          `native handles only ${values.join(', ')}`,
+          'one of those',
+        ),
+      );
+      continue;
+    }
+    // A value only some targets handle (`dir="rtl"`).
+    const pending = typeof value === 'string' ? attrs.valueTargets?.[name]?.[value.toLowerCase()] : undefined;
+    if (pending && !pending.targets.includes(target)) {
+      out.push(issue('attribute-value-target', name, `\`${name}="${value}"\` on <${tag}> on ${target}`, pending));
+    }
+  }
+  const ev = SUPPORT.events;
+  for (const h of handlers) {
+    if (any) continue;
+    let supported = ev.supported[h];
+    // onPointerDownCapture: the capture phase of an event that propagates.
+    const base = h.endsWith('Capture') && !h.endsWith('PointerCapture') ? h.slice(0, -7) : null;
+    if (!supported && base && ev.supported[base]?.capture) supported = ev.supported[base];
+    if (supported?.targets && !supported.targets.includes(target)) {
+      const why =
+        'the ' +
+        target +
+        ' host does not feed the core raw input yet (delivered on ' +
+        supported.targets.join(', ') +
+        ')';
+      out.push(
+        issue(
+          'event-target',
+          h,
+          '`' + h + '` on ' + target,
+          null,
+          why,
+          'onClick, or branch on import.meta.env.BAKE_TARGET',
+        ),
+      );
+      continue;
+    }
+    if (supported && (!supported.elements || supported.elements.includes(tag))) continue;
+    const prefix = Object.keys(ev.unsupportedPrefixes)
+      .filter((p) => h.startsWith(p))
+      .sort((a, b) => b.length - a.length)[0];
+    const [id, e] = ev.unsupported[h]
+      ? [`event-${h}`, ev.unsupported[h]]
+      : prefix
+        ? [`event-${prefix}`, ev.unsupportedPrefixes[prefix]]
+        : supported
+          ? ['event-element', null]
+          : ['event-unknown', null];
+    const why = supported
+      ? `native delivers it only on <${supported.elements.join('>, <')}>`
+      : 'native never delivers it';
+    out.push(issue(id, h, `\`${h}\` on <${tag}>`, e, why, 'a supported handler (see the support list)'));
+  }
+  return out;
+}

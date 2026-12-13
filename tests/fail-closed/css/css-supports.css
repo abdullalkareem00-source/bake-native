@@ -1,0 +1,2 @@
+/* expect: css-supports */
+@supports (display: grid) { .a { color: red; } }

@@ -1,0 +1,163 @@
+---
+title: iOS host API (BakeNativeKit)
+description: Load a bundle from UIKit or SwiftUI, measure startup, register native code and forward deep links.
+---
+
+<Availability scope="core" targets="ios" />
+
+Use one `BakeNativeRootView` per embedded screen on iOS 16 or later. Each view owns its own document and JavaScript runtime.
+Follow [Embed in an iOS app](/docs/guides/ios) to add BakeNativeKit and copy the bundle into your app.
+
+## Load a screen [#bakenativerootview]
+
+<Tabs items={['UIKit', 'SwiftUI']}>
+<Tab value="UIKit">
+
+```swift
+import BakeNativeKit
+import UIKit
+
+final class ReceiptsController: UIViewController {
+  private let root = BakeNativeRootView(frame: .zero)
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    guard let url = Bundle.main.url(forResource: "ios", withExtension: nil) else {
+      assertionFailure("Missing ios bundle directory")
+      return
+    }
+    root.onHydrated = { metrics in
+      print(metrics.bakedLoaded, metrics.viewsCreatedOnAdopt)
+    }
+    root.mount(in: view) { screen, size in
+      screen.loadBundle(at: url, initialSize: size)
+    }
+  }
+}
+```
+
+`mount(in:load:)` pins the root to the container and calls your closure on the first nonempty layout.
+
+</Tab>
+<Tab value="SwiftUI">
+
+```swift
+import BakeNativeKit
+import SwiftUI
+
+struct ReceiptsScreen: UIViewRepresentable {
+  let directory: URL
+
+  func makeUIView(context: Context) -> BakeNativeRootView {
+    let root = BakeNativeRootView(frame: .zero)
+    root.loadBundle(at: directory)
+    return root
+  }
+
+  func updateUIView(_ view: BakeNativeRootView, context: Context) {}
+
+  static func dismantleUIView(_ view: BakeNativeRootView, coordinator: ()) {
+    view.destroy()
+  }
+}
+```
+
+Pass the directory containing `app.hbc` and `manifest.json`. Create a new view identity when you switch bundles.
+
+</Tab>
+</Tabs>
+
+### Choose a loader
+
+| Input | Method |
+| --- | --- |
+| Bundle directory with assets and fonts | `loadBundle(at:)` |
+| A specific [launch screen](/docs/guides/screens) and string parameters | `loadBundle(at:screen:params:)` |
+| Bytecode and optional snapshot URLs | `loadBundle(hbcURL:bakedURL:)` |
+| Optional snapshot data and bytecode data | `loadBundle(baked:bundle:)` |
+
+All loaders accept `initialSize: CGSize?` and `deferHermes: Bool`.
+By default, a valid snapshot can appear before Hermes starts. Without a usable snapshot, the root starts Hermes immediately.
+
+### Configure the root
+
+| Property or method | When to use it |
+| --- | --- |
+| `initialProps` | Set a dictionary before loading to pass values to JavaScript. |
+| `bundleDirectory` | Find the directory used for relative resources. |
+| `fitsContent`, `onContentHeight` | Size an inline screen to its content and watch height changes. |
+| `setSafeAreaInsets(_:)` | Supply explicit safe-area values. |
+| `onJsLog`, `onUncaughtError` | Receive console messages and uncaught errors. |
+| `holdHydration` | Set before loading to hold a successful snapshot. Call `startHermesIfNeeded()` when ready. |
+| `trimMemory()` | Release detached views under memory pressure. |
+| `destroy()` | Dispose of the runtime and document when the view is retired. |
+
+## Read startup metrics [#bakenativemetrics]
+
+Read `root.metrics` or set `root.onHydrated` before loading. Both expose `BakeNativeMetrics`.
+
+| Field | Meaning |
+| --- | --- |
+| `bakedLoaded`, `bakedFrameFile` | Whether a snapshot loaded and which file the directory loader selected |
+| `viewsBeforeHermes` | Native views created before Hermes started |
+| `adoptedNodes` | Nodes available for adoption |
+| `viewsCreatedOnAdopt` | New views created during adoption. Expect zero for a matching snapshot. |
+| `firstCommitShift` | Largest change to a view edge in points, measured in debug builds. `-1` means unavailable. |
+| `firstCommitMs` | Time spent committing the snapshot |
+| `hermesCreateMs`, `evalMs` | Milliseconds spent creating Hermes and evaluating code |
+| `lastLayoutMs`, `lastHostCalls` | Layout time and host call count for the latest commit |
+
+## Register modules and send events
+
+Register [custom modules](/docs/guides/native-modules) on each root before calling `loadBundle`.
+
+```swift
+root.registerModule("Account") { method, arguments in
+  guard method == "displayName" else { return nil }
+  return "Alex"
+}
+```
+
+The synchronous handler receives a method name and `[Any]` arguments. Return a Swift value or throw an error.
+Use `registerAsyncModule(_:handler:)` for a completion callback taking `Result<Any?, Error>`.
+
+Use `registerModuleConstants(_:constants:)` for read-only values.
+Send updates with `root.sendEvent("accountChanged", payload: ["id": "42"])`. Events sent before runtime creation are queued.
+
+### Custom views [#bakenativecustomviewregistry]
+
+```swift
+BakeNativeCustomViewRegistry.shared.register(name: "ReceiptBadge") {
+  UILabel(frame: .zero)
+}
+```
+
+This registry is shared across roots. Match the name in the view specification.
+Use `BakeNativeCustomViewRegistry.typeId(for:)` for a numeric ID and `unregister(name:)` to remove a factory.
+
+### Recycled lists [#bakecollectionlist]
+
+`BakeCollectionList` uses `UICollectionView` to reuse rows. `registeredSlotCount` reports the size of the registered slot pool.
+See how to [configure row recycling in your app](/docs/guides/lists#keep-state-with-the-item).
+
+## Forward deep links [#bakenativelinking]
+
+Forward your scene delegate callbacks to `BakeNativeLinking`.
+
+```swift
+func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+           options: UIScene.ConnectionOptions) {
+  BakeNativeLinking.handleLaunch(options: options)
+}
+
+func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+  BakeNativeLinking.handleOpen(contexts: contexts)
+}
+
+func scene(_ scene: UIScene, continue activity: NSUserActivity) {
+  BakeNativeLinking.handleOpen(activity: activity)
+}
+```
+
+`initialURL` holds the launch URL string. Use `setInitialURL(_:)` to set it directly.
+`handleOpen(url:)` sends incoming URLs to active roots.

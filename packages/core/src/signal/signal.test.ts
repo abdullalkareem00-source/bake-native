@@ -1,0 +1,2300 @@
+import { test } from 'vitest';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  HANDLER_BLUR,
+  HANDLER_FOCUS,
+  HANDLER_INPUT,
+  HANDLER_KEY,
+  HANDLER_LIST_BIND_ONLY,
+  HANDLER_SCROLL,
+  HANDLER_POINTER,
+  HANDLER_PRESS,
+  STYLE_KEY,
+  STYLE_KEY_NAMES,
+  TAG_ID,
+  TAG_NAMES,
+  UNIT_AUTO,
+  UNIT_DEG,
+  UNIT_PERCENT,
+  UNIT_POINT,
+  UNIT_VH,
+  UNIT_VW,
+  encodeExtraInlineCss,
+  encodePropsStyles,
+  flattenStyle,
+  parseColor,
+} from './style-keys.js';
+import { installCloseWatcher } from '../close-watcher.js';
+import {
+  BAKED_MAGIC,
+  BAKED_VERSION,
+  HEADER_SIZE,
+  NODE_ROW_SIZE,
+  computeHbcIdentity,
+  encodeBaked,
+} from './baked-format.js';
+import { createMockHost } from './mock-host.js';
+import { createSignalSession } from './signal-driver.js';
+import { installVisibility } from '../visibility.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(here, '../../../..');
+
+test('recreating a node keeps its position and listeners but retires its native event key', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const calls: (number | string)[] = [];
+  const root = { dispatchEvent: (id: number) => calls.push(id) };
+  const element = (id: number) => ({ id });
+  const click = (key: number) => session.dispatchFromNative(root, element, null, key, 'click', 0, '');
+  const ref = () => calls.push('ref');
+  session.registerRefListener(2, 'click', ref);
+  try {
+    session.applyBatch(
+      {
+        commands: [
+          ...[1, 2, 3].flatMap((id) => [
+            { op: 'create', id, type: id === 2 ? 'input' : 'button' },
+            { op: 'insert', id, parent: null },
+          ]),
+          { op: 'event', id: 2, type: 'click', listener: { id: 52 } },
+        ],
+      },
+      root,
+      element,
+    );
+    const oldKey = bn.root().children[1]._key;
+    session.applyBatch({ commands: [{ op: 'recreate', id: 2, type: 'button' }] }, root, element);
+    const nextKey = bn.root().children[1]._key;
+    assert.equal(bn.root().children[1].handlers & (HANDLER_FOCUS | HANDLER_BLUR), 0);
+    assert.equal(click(oldKey), 0);
+    assert.equal(click(nextKey), 1);
+    session.unregisterRefListener(2, 'click', ref);
+    assert.equal(click(nextKey), 1);
+    session.applyBatch({ commands: [{ op: 'destroy', id: 2 }] }, root, element);
+    assert.equal(click(nextKey), 0);
+    assert.deepEqual(calls, [52, 'ref', 52]);
+    assert.equal(session.nodes.has(2), false);
+    assert.equal(session.byKey.has(oldKey), false);
+    assert.equal(session.byKey.has(nextKey), false);
+  } finally {
+    session.dispose();
+  }
+});
+
+test('removing a separator joins adjacent text after an element-only list update', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const insert = (id: number, type: string, value = '') => [
+    { op: 'create', id, type, props: { value } },
+    { op: 'insert', id, parent: id === 1 ? null : 1 },
+  ];
+  const remove = (id: number) => ({ op: 'remove', id, parent: 1 });
+  session.applyBatch({ commands: [...insert(1, 'div'), ...insert(2, 'div'), ...insert(3, 'div')] }, null, null);
+  const children = bn.root().children[0].children;
+  const retained = children[1];
+  session.applyBatch(
+    { commands: [remove(2), ...insert(4, '#text', 'a'), ...insert(5, 'div'), ...insert(6, '#text', 'b')] },
+    null,
+    null,
+  );
+  assert.deepEqual(
+    children.map((child) => child.text),
+    ['', 'a', '', 'b'],
+  );
+  session.applyBatch({ commands: [remove(5)] }, null, null);
+  assert.equal(children[0], retained);
+  assert.deepEqual(
+    children.map((child) => child.text),
+    ['', 'ab'],
+  );
+});
+
+test('bold text keeps its HTML tag and updates in place between paragraph runs', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'p' },
+        { op: 'create', id: 2, type: '#text', props: { value: 'The ' } },
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'create', id: 3, type: 'b' },
+        { op: 'insert', id: 3, parent: 1 },
+        { op: 'create', id: 4, type: '#text', props: { value: 'spring' } },
+        { op: 'insert', id: 4, parent: 3 },
+        { op: 'create', id: 5, type: '#text', props: { value: ' update ' } },
+        { op: 'insert', id: 5, parent: 1 },
+        { op: 'create', id: 6, type: 'span' },
+        { op: 'insert', id: 6, parent: 1 },
+        { op: 'create', id: 7, type: '#text', props: { value: 'badge' } },
+        { op: 'insert', id: 7, parent: 6 },
+        { op: 'create', id: 8, type: '#text', props: { value: '!' } },
+        { op: 'insert', id: 8, parent: 1 },
+        { op: 'insert', id: 1, parent: null },
+      ],
+    },
+    null,
+    null,
+  );
+  const runs = bn.root().children[0].children;
+  const bold = runs[1];
+  assert.equal(TAG_NAMES[bold.kind], 'b');
+  assert.deepEqual(runs.map((run) => run.text), ['The ', 'spring', ' update ', 'badge', '!']);
+  session.applyBatch({ commands: [{ op: 'update', id: 4, props: { value: 'summer' } }] }, null, null);
+  assert.equal(runs[1], bold);
+  assert.equal(bold.text, 'summer');
+});
+
+test('style-keys.js matches Rust bake-core style_keys.rs and tags.rs index-for-index', () => {
+  const rustStyleSrc = readFileSync(join(repoRoot, 'native/rust/crates/bake-core/src/style_keys.rs'), 'utf8');
+  const rustKeyNames = [...rustStyleSrc.matchAll(/c"([a-zA-Z0-9_-]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(STYLE_KEY_NAMES, rustKeyNames, 'STYLE_KEY_NAMES must match Rust STYLE_KEY_NAMES_C 1:1');
+
+  const rustTagSrc = readFileSync(join(repoRoot, 'native/rust/crates/bake-core/src/tags.rs'), 'utf8');
+  const rustTagNames = [...rustTagSrc.matchAll(/c"([a-zA-Z0-9_-]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(TAG_NAMES, rustTagNames, 'TAG_NAMES must match Rust TAG_NAMES_C 1:1');
+});
+
+test('RN style arrays, nested arrays, falsy entries, shorthands, shadows, and transforms encode directly', () => {
+  const base = {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    marginHorizontal: 8,
+    flex: 1,
+    borderCurve: 'continuous',
+    borderRadius: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 2, height: 4 },
+    shadowRadius: 8,
+    shadowOpacity: 0.25,
+    elevation: 4,
+    transform: [{ translateX: 10 }, { scale: 1.5 }, { rotate: '45deg' }],
+  };
+  const override = { paddingLeft: 24, opacity: 0.7 };
+  const map = encodePropsStyles({
+    style: [base, false, null, undefined, [override, { width: '50%' }]],
+  });
+
+  assert.deepEqual(map.get(STYLE_KEY.paddingLeft), { value: 24, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.paddingRight), { value: 16, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.paddingTop), { value: 10, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.paddingBottom), { value: 10, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.marginLeft), { value: 8, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.marginRight), { value: 8, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.borderCurve), { value: 1, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.borderRadius), { value: 12, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.shadowOffsetX), { value: 2, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.shadowOffsetY), { value: 4, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.shadowRadius), { value: 8, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.shadowOpacity), { value: 0.25, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.elevation), { value: 4, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.translateX), { value: 10, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.scaleX), { value: 1.5, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.scaleY), { value: 1.5, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.rotate), { value: 45, unit: UNIT_DEG });
+  assert.deepEqual(map.get(STYLE_KEY.width), { value: 50, unit: UNIT_PERCENT });
+  assert.deepEqual(map.get(STYLE_KEY.opacity), { value: 0.7, unit: UNIT_POINT });
+
+  // CSS string transform also supported
+  const cssT = encodePropsStyles({ style: { transform: 'translate(12px, -6px) rotate(90deg)' } });
+  assert.deepEqual(cssT.get(STYLE_KEY.translateX), { value: 12, unit: UNIT_POINT });
+  assert.deepEqual(cssT.get(STYLE_KEY.translateY), { value: -6, unit: UNIT_POINT });
+  assert.deepEqual(cssT.get(STYLE_KEY.rotate), { value: 90, unit: UNIT_DEG });
+
+  assert.equal(parseColor('#ff0000'), 0xffff0000);
+  assert.equal(parseColor('rgba(0, 128, 255, 0.5)'), 0x800080ff);
+  assert.deepEqual(flattenStyle([{ a: 1 }, false, [{ b: 2 }, { a: 3 }]]), { a: 3, b: 2 });
+});
+
+test('BN2B binary encoder produces valid header, nodes, styles, floats, strings, and embedded CSS', () => {
+  const bn = createMockHost();
+  const box = bn.create(TAG_ID.View);
+  bn.className(box, 'card');
+  bn.style(box, STYLE_KEY.width, 320, UNIT_POINT);
+  const txt = bn.create(TAG_ID.Text);
+  bn.text(txt, 'Baked direct');
+  bn.insert(box, txt, null);
+  bn.insert(bn.root(), box, null);
+
+  const hbcId = computeHbcIdentity(new Uint8Array(64).fill(0xab));
+  const bytes = encodeBaked(bn.root(), { cssSource: '.card { padding: 8px; }', hbcIdentity: hbcId });
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(dv.getUint32(0, true), BAKED_MAGIC);
+  assert.equal(dv.getUint16(4, true), BAKED_VERSION);
+  assert.equal(dv.getUint32(8, true), 2);
+  assert.equal(dv.getBigUint64(16, true), hbcId);
+  assert.ok(dv.getUint32(64, true) > 0, 'embedded CSS length recorded');
+});
+
+test('a baked first screen keeps each table cell colSpan as its payload, as bake-core encodes it', () => {
+  const bn = createMockHost();
+  const row = bn.create(TAG_ID.tr);
+  const wide = bn.create(TAG_ID.td);
+  bn.attr(wide, 'colSpan', '3');
+  const head = bn.create(TAG_ID.th);
+  const plain = bn.create(TAG_ID.td);
+  for (const cell of [wide, head, plain]) bn.insert(row, cell, null);
+  bn.insert(bn.root(), row, null);
+  const bytes = encodeBaked(bn.root());
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const strings = dv.getUint32(48, true);
+  const payload = (i: number) => {
+    const at = HEADER_SIZE + i * NODE_ROW_SIZE;
+    const [off, len] = [dv.getUint32(at + 40, true), dv.getUint32(at + 44, true)];
+    return new TextDecoder().decode(bytes.subarray(strings + off, strings + off + len));
+  };
+  assert.deepEqual([1, 2, 3].map(payload), ['3', '', '']);
+});
+
+test('a baked first screen encodes node attributes (data-bake-text, data-slot, id) in the header attrs table', () => {
+  const bn = createMockHost();
+  const card = bn.create(TAG_ID.div);
+  bn.attr(card, 'data-slot', 'card');
+  bn.attr(card, 'id', 'hero');
+  const run = bn.create(TAG_ID.Text);
+  bn.attr(run, 'data-bake-text', '1');
+  bn.text(run, 'Hello');
+  bn.insert(card, run, null);
+  bn.insert(bn.root(), card, null);
+
+  const bytes = encodeBaked(bn.root());
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const strings = dv.getUint32(48, true);
+  const attrsOff = dv.getUint32(68, true);
+  const attrCount = dv.getUint32(72, true);
+  assert.equal(attrCount, 3);
+  assert.ok(attrsOff >= HEADER_SIZE && (attrsOff & 3) === 0);
+
+  const dec = new TextDecoder();
+  const decoded = [];
+  for (let i = 0; i < attrCount; i++) {
+    const o = attrsOff + i * 20;
+    const nodeIdx = dv.getUint32(o, true);
+    const nOff = dv.getUint32(o + 4, true);
+    const nLen = dv.getUint32(o + 8, true);
+    const vOff = dv.getUint32(o + 12, true);
+    const vLen = dv.getUint32(o + 16, true);
+    decoded.push([
+      nodeIdx,
+      dec.decode(bytes.subarray(strings + nOff, strings + nOff + nLen)),
+      dec.decode(bytes.subarray(strings + vOff, strings + vOff + vLen)),
+    ]);
+  }
+  assert.deepEqual(decoded, [
+    [0, 'data-slot', 'card'],
+    [0, 'id', 'hero'],
+    [1, 'data-bake-text', '1'],
+  ]);
+});
+
+test('signal-driver forwards inline CSS env()/calc()/max()/min()/clamp()/var() via bn.attr(h, "style", ...)', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elementFn = (id) => ({ id });
+
+  session.applyBatch(
+    {
+      commands: [
+        {
+          op: 'create',
+          id: 1,
+          type: 'div',
+          props: {
+            style: {
+              flex: 1,
+              paddingTop: 'env(safe-area-inset-top)',
+              paddingBottom: 'max(env(safe-area-inset-bottom), 12px)',
+              width: 'clamp(280px, 80vw, 600px)',
+              backgroundColor: 'var(--surface)',
+            },
+          },
+        },
+        { op: 'insert', id: 1, parent: null },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  const handle = session.getHandle(1);
+  assert.ok(handle);
+  assert.equal(handle.styles.get(STYLE_KEY.flex).value, 1);
+  assert.equal(handle.styles.has(STYLE_KEY.paddingTop), false);
+  assert.equal(handle.styles.has(STYLE_KEY.backgroundColor), false);
+  const styleAttr = handle.attrs.get('style') || '';
+  assert.ok(styleAttr.includes('padding-top:env(safe-area-inset-top);'), `got: ${styleAttr}`);
+  assert.ok(styleAttr.includes('padding-bottom:max(env(safe-area-inset-bottom), 12px);'), `got: ${styleAttr}`);
+  assert.ok(styleAttr.includes('width:clamp(280px, 80vw, 600px);'), `got: ${styleAttr}`);
+  assert.ok(styleAttr.includes('background-color:var(--surface);'), `got: ${styleAttr}`);
+
+  // Updating back to plain numeric style clears style attr
+  session.applyBatch(
+    {
+      commands: [{ op: 'update', id: 1, props: { style: { flex: 1, paddingTop: 20 } } }],
+    },
+    root,
+    elementFn,
+  );
+  assert.equal(handle.attrs.has('style'), false);
+  assert.equal(handle.styles.get(STYLE_KEY.paddingTop).value, 20);
+});
+
+test('textarea rows are forwarded on mount and reset when omitted', () => {
+  const session = createSignalSession(createMockHost());
+  const apply = (...commands) => session.applyBatch({ commands }, { dispatchEvent() {} }, (id) => ({ id }));
+  apply({ op: 'create', id: 1, type: 'textarea', props: { rows: 3 } }, { op: 'insert', id: 1, parent: null });
+  const attrs = session.getHandle(1).attrs;
+  assert.equal(attrs.get('rows'), '3');
+  apply({ op: 'update', id: 1, props: {} });
+  assert.equal(attrs.has('rows'), false);
+});
+
+test('signal-driver forwards the hidden attribute ([hidden] is display: none) and removes it when false', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elementFn = (id) => ({ id });
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'div', props: { hidden: true, 'data-state': 'closed' } },
+        { op: 'insert', id: 1, parent: null },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  const handle = session.getHandle(1);
+  assert.equal(handle.attrs.get('hidden'), 'true');
+  session.applyBatch(
+    { commands: [{ op: 'update', id: 1, props: { hidden: false, 'data-state': 'open' } }] },
+    root,
+    elementFn,
+  );
+  assert.equal(handle.attrs.has('hidden'), false);
+  assert.equal(handle.attrs.get('data-state'), 'open', 'calibration: a passthrough attribute next to it changes too');
+});
+
+test('a label activates its nested button once, including a press on the caption, unless canceled or disabled', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const calls: number[] = [];
+  const root = {
+    dispatchEvent(id, event) {
+      calls.push(id);
+      if (id === 9) event.preventDefault();
+    },
+  };
+  const element = (id) => ({ id });
+  const apply = (...commands) => session.applyBatch({ commands }, root, element);
+  const press = (id) => session.dispatchFromNative(root, element, null, session.getHandle(id)._key, 'press', 0, '');
+  apply(
+    { op: 'create', id: 1, type: 'label' },
+    { op: 'create', id: 2, type: 'button', props: { role: 'checkbox' } },
+    { op: 'create', id: 3, type: 'span' },
+    { op: 'create', id: 4, type: 'a', props: { href: '/terms' } },
+    { op: 'insert', id: 1, parent: null },
+    ...[2, 3, 4].map((id) => ({ op: 'insert', id, parent: 1 })),
+    { op: 'event', id: 2, type: 'click', listener: { id: 7 } },
+  );
+  assert.ok(session.getHandle(1).handlers & HANDLER_PRESS);
+  press(1);
+  press(3);
+  press(2);
+  press(4);
+  assert.deepEqual(calls, [7, 7, 7]);
+  apply({ op: 'update', id: 2, props: { role: 'checkbox', disabled: true } });
+  press(1);
+  assert.deepEqual(calls, [7, 7, 7]);
+  apply(
+    { op: 'update', id: 2, props: { role: 'checkbox' } },
+    { op: 'event', id: 1, type: 'click', listener: { id: 9 } },
+  );
+  press(3);
+  assert.deepEqual(calls, [7, 7, 7, 9]);
+});
+
+test('explicit label association follows the current id and takes precedence over a nested button', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const calls: number[] = [];
+  const root = { dispatchEvent: (id) => calls.push(id) };
+  const element = (id) => ({ id });
+  const apply = (...commands) => session.applyBatch({ commands }, root, element);
+  const press = () => session.dispatchFromNative(root, element, null, session.getHandle(1)._key, 'click', 0, '');
+  apply(
+    { op: 'create', id: 1, type: 'label', props: { htmlFor: 'terms' } },
+    { op: 'create', id: 2, type: 'button' },
+    { op: 'create', id: 3, type: 'button', props: { id: 'terms' } },
+    { op: 'insert', id: 1, parent: null },
+    { op: 'insert', id: 2, parent: 1 },
+    { op: 'insert', id: 3, parent: null },
+    ...[2, 3].map((id) => ({ op: 'event', id, type: 'click', listener: { id } })),
+  );
+  press();
+  apply({ op: 'update', id: 1, props: { for: 'missing' } });
+  press();
+  apply({ op: 'update', id: 1, props: {} });
+  press();
+  assert.deepEqual(calls, [3, 2]);
+});
+
+test('a label focuses a text field and toggles a native checkbox without overwriting its form value', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const events = [];
+  const root = { dispatchEvent: (_, e) => events.push([e.type, e.target.checked, e.target.value]) };
+  const element = (id) => ({ id });
+  const apply = (...commands) => session.applyBatch({ commands }, root, element);
+  const activate = () => session.dispatchFromNative(root, element, null, session.getHandle(1)._key, 'press', 0, '');
+  apply(
+    { op: 'create', id: 1, type: 'label', props: { htmlFor: 'name' } },
+    { op: 'create', id: 2, type: 'input', props: { id: 'name' } },
+    { op: 'create', id: 3, type: 'input', props: { type: 'checkbox', id: 'updates', value: 'weekly' } },
+    ...[1, 2, 3].map((id) => ({ op: 'insert', id, parent: null })),
+    { op: 'event', id: 3, type: 'input', listener: { id: 4 } },
+    { op: 'event', id: 3, type: 'change', listener: { id: 5 } },
+  );
+  activate();
+  assert.ok(session.getHandle(2).focused);
+  apply({ op: 'update', id: 1, props: { htmlFor: 'updates' } });
+  activate();
+  assert.equal(session.getHandle(3).attrs.get('checked'), 'true');
+  activate();
+  assert.deepEqual(events, [
+    ['input', true, 'weekly'],
+    ['change', true, 'weekly'],
+    ['input', false, 'weekly'],
+    ['change', false, 'weekly'],
+  ]);
+});
+
+// A <label> names its control through `for` (React: htmlFor); bake-core reads either spelling.
+test("signal-driver forwards a label's htmlFor / for, so the core can name the control it points at", () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elementFn = (id) => ({ id });
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'label', props: { htmlFor: 'form-username', 'data-slot': 'label' } },
+        { op: 'create', id: 2, type: 'label', props: { for: 'form-bio' } },
+        { op: 'create', id: 3, type: 'input', props: { id: 'form-username' } },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'insert', id: 2, parent: null },
+        { op: 'insert', id: 3, parent: null },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  assert.equal(session.getHandle(1).attrs.get('htmlFor'), 'form-username');
+  assert.equal(session.getHandle(2).attrs.get('for'), 'form-bio');
+  assert.equal(session.getHandle(3).attrs.get('id'), 'form-username', 'calibration: the id it points at is forwarded');
+  assert.equal(session.getHandle(1).attrs.get('data-slot'), 'label', 'calibration: a data- attribute next to it');
+  session.applyBatch({ commands: [{ op: 'update', id: 1, props: {} }] }, root, elementFn);
+  assert.equal(session.getHandle(1).attrs.has('htmlFor'), false, 'removing htmlFor removes the association');
+});
+
+// A <label> holding elements gets a row layout, like its inline flow on the web, but the app's
+// stylesheets win over it: a class saying `flex-direction: column` stacks its children.
+test("a label's row layout for its elements ranks below every stylesheet rule, never as inline style", () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elementFn = (id) => ({ id });
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'label', props: { class: 'field' } },
+        { op: 'create', id: 2, type: 'span', props: {} },
+        { op: 'create', id: 3, type: 'input', props: {} },
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'insert', id: 3, parent: 1 },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'create', id: 4, type: 'label', props: {} },
+        { op: 'insert', id: 4, parent: null },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  const label = session.getHandle(1);
+  for (const key of [STYLE_KEY.display, STYLE_KEY.flexDirection, STYLE_KEY.alignItems, STYLE_KEY.gap]) {
+    assert.equal(label.styles.has(key), false, `no inline ${STYLE_KEY_NAMES[key]}: it would beat .field`);
+  }
+  assert.equal(label.attrs.has('data-bake-mixed-label'), false, 'a class lays it out by the app CSS alone');
+  assert.equal(session.getHandle(4).attrs.has('data-bake-mixed-label'), false, 'a label of text only');
+  // Without a class, the row comes from a rule of no specificity, so `label { … }` still wins.
+  session.applyBatch({ commands: [{ op: 'update', id: 1, props: {} }] }, root, elementFn);
+  assert.equal(label.attrs.has('data-bake-mixed-label'), true, 'calibration: the class removed');
+  assert.equal(label.styles.has(STYLE_KEY.flexDirection), false);
+  const sheet = bn._stats.stylesheets.join('\n');
+  assert.match(sheet, /:where\(label\[data-bake-mixed-label\]\)\s*\{[^}]*flex-direction: row/);
+  session.applyBatch({ commands: [{ op: 'update', id: 1, props: { className: 'row' } }] }, root, elementFn);
+  assert.equal(label.attrs.has('data-bake-mixed-label'), false, 'a class given again');
+});
+
+test('signal-driver forwards inline animation and transition longhands as CSS text', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elementFn = (id) => ({ id });
+  session.applyBatch(
+    {
+      commands: [
+        {
+          op: 'create',
+          id: 1,
+          type: 'div',
+          props: { style: { animationName: 'none', transitionDuration: '0s', '--size': '40px' } },
+        },
+        { op: 'insert', id: 1, parent: null },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  const handle = session.getHandle(1);
+  const css = handle.attrs.get('style') || '';
+  assert.ok(css.includes('animation-name:none;'), `got: ${css}`);
+  assert.ok(css.includes('transition-duration:0s;'), `got: ${css}`);
+  assert.ok(css.includes('--size:40px;'), `got: ${css}`);
+  session.applyBatch({ commands: [{ op: 'update', id: 1, props: { style: { '--size': '40px' } } }] }, root, elementFn);
+  assert.equal(handle.attrs.get('style'), '--size:40px;');
+});
+
+test('a renderer batch absorbs pending direct writes and measures layout after the single commit', async () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const measuredAt: number[] = [];
+  bn.rect = () => ({ x: 0, y: 0, width: 10, height: 10 });
+  try {
+    session.setRootOverflow('hidden');
+    session.applyBatch(
+      {
+        commands: [
+          { op: 'create', id: 1, type: 'div', props: {} },
+          { op: 'insert', id: 1, parent: null },
+          { op: 'event', id: 1, type: 'layout', listener: { id: 1 } },
+        ],
+      },
+      { dispatchEvent: () => measuredAt.push(bn._stats.commits) },
+      (id: number) => ({ id }),
+    );
+    session.hostMutations.resetAfterCommit();
+    assert.equal(bn._stats.commits, 1);
+    assert.deepEqual(measuredAt, []);
+    await Promise.resolve();
+    assert.equal(bn._stats.commits, 1);
+    assert.deepEqual(measuredAt, [1]);
+  } finally {
+    session.dispose();
+  }
+});
+
+test('a failed batch releases the scheduler for subsequent direct writes', async () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const commit = bn.commit;
+  try {
+    bn.commit = () => {
+      throw new Error('commit failed');
+    };
+    assert.throws(() => session.applyBatch({ commands: [] }, {}, assert.fail), /commit failed/);
+    bn.commit = commit;
+    session.setRootOverflow('hidden');
+    session.setRootOverflow('auto');
+    assert.equal(bn._stats.commits, 0);
+    await Promise.resolve();
+    assert.equal(bn._stats.commits, 1);
+  } finally {
+    session.dispose();
+  }
+});
+
+test('disposing a Signal session detaches only its own host, even with a pending layout', async () => {
+  const previous = globalThis.__bnOnViewportChange;
+  const otherRenderer = () => {};
+  globalThis.__bnOnViewportChange = otherRenderer;
+  const doc = installVisibility({}, new Map());
+  const press = () => {};
+  const layouts: string[] = [];
+  function mount(name: string) {
+    const bn = createMockHost();
+    bn.rect = () => ({ x: 0, y: 0, width: 10, height: 10 });
+    const session = createSignalSession(bn);
+    session.applyBatch(
+      {
+        commands: [
+          { op: 'create', id: 1, type: 'div', props: {} },
+          { op: 'insert', id: 1, parent: null },
+          { op: 'event', id: 1, type: 'layout', listener: { id: 1 } },
+        ],
+      },
+      { dispatchEvent: () => layouts.push(name) },
+      (id) => ({ id }),
+    );
+    return session;
+  }
+  const first = mount('first');
+  const second = mount('second');
+  try {
+    const measure = first.bn.rect;
+    first.bn.rect = () => {
+      throw new Error('host unavailable');
+    };
+    assert.throws(() => globalThis.__bnOnViewportChange(390, 844), /host unavailable/);
+    assert.deepEqual(layouts, ['second']);
+    layouts.length = 0;
+    first.bn.rect = measure;
+    second.bn.rect = () => ({ x: 0, y: 0, width: 20, height: 10 });
+    first.scheduleDirectCommit();
+    const commits = first.bn._stats.commits;
+    first.dispose();
+    first.dispose();
+    assert.equal(first.dispatchFromNative({ dispatchEvent: assert.fail }, assert.fail, null, 0, 'resize'), 0);
+    doc.addEventListener('pointerdown', press);
+    assert.equal(first.bn.root().handlers & HANDLER_POINTER, 0);
+    assert.notEqual(second.bn.root().handlers & HANDLER_POINTER, 0);
+    globalThis.__bnOnViewportChange(390, 844);
+    assert.deepEqual(layouts, ['second']);
+    await Promise.resolve();
+    assert.deepEqual(layouts, ['second']);
+    assert.equal(first.bn._stats.commits, commits);
+    second.dispose();
+    assert.equal(globalThis.__bnOnViewportChange, otherRenderer);
+  } finally {
+    doc.removeEventListener('pointerdown', press);
+    first.dispose();
+    second.dispose();
+    globalThis.__bnOnViewportChange = previous;
+  }
+});
+
+test('retiring a host during onLayout stops the current measurement pass', async () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  let measurements = 0;
+  bn.rect = () => ({ x: 0, y: 0, width: ++measurements, height: 10 });
+  const calls: number[] = [];
+  session.applyBatch(
+    {
+      commands: [1, 2].flatMap((id) => [
+        { op: 'create', id, type: 'div', props: {} },
+        { op: 'insert', id, parent: null },
+        { op: 'event', id, type: 'layout', listener: { id } },
+      ]),
+    },
+    {
+      dispatchEvent(id: number) {
+        calls.push(id);
+        session.dispose();
+      },
+    },
+    (id) => ({ id }),
+  );
+  await Promise.resolve();
+  assert.deepEqual(calls, [1]);
+  assert.equal(measurements, 1);
+});
+
+test('signal-driver chains __bnOnViewportChange for onLayout and handles native toggle scrim dismiss', () => {
+  const prevHook = globalThis.__bnOnViewportChange;
+  let prevCalls = 0;
+  globalThis.__bnOnViewportChange = () => {
+    prevCalls++;
+  };
+
+  try {
+    const bn = createMockHost();
+    let stageRect = { x: 0, y: 0, width: 0, height: 0 };
+    bn.rect = () => stageRect;
+
+    const session = createSignalSession(bn);
+    const elements = new Map();
+    const elementFn = (id) => {
+      if (!elements.has(id)) elements.set(id, { id });
+      return elements.get(id);
+    };
+
+    const layoutEvents = [];
+    const toggleEvents = [];
+    const root = {
+      dispatchEvent(lid, ev) {
+        if (lid === 101) layoutEvents.push({ x: ev.x, y: ev.y, width: ev.width, height: ev.height });
+        if (lid === 202) {
+          toggleEvents.push({
+            newState: ev.newState,
+            oldState: ev.oldState,
+            target: ev.target,
+            currentTarget: ev.currentTarget,
+          });
+        }
+      },
+    };
+
+    session.applyBatch(
+      {
+        commands: [
+          { op: 'create', id: 1, type: 'div', props: {} },
+          { op: 'insert', id: 1, parent: null },
+          { op: 'event', id: 1, type: 'layout', listener: { id: 101 } },
+          { op: 'create', id: 2, type: 'div', props: { popover: 'auto' } },
+          { op: 'insert', id: 2, parent: null },
+          { op: 'event', id: 2, type: 'toggle', listener: { id: 202 } },
+        ],
+      },
+      root,
+      elementFn,
+    );
+
+    // Initial 0x0 viewport skips layout firing
+    assert.equal(layoutEvents.length, 0);
+
+    // Native viewport update fires chained hook and delivers layout rect
+    stageRect = { x: 0, y: 56, width: 390, height: 788 };
+    globalThis.__bnOnViewportChange(390, 844);
+    assert.equal(prevCalls, 1, 'previous __bnOnViewportChange must be preserved');
+    assert.deepEqual(layoutEvents, [{ x: 0, y: 56, width: 390, height: 788 }]);
+
+    // Open popover, then native scrim dismiss dispatches toggle with JSON payload
+    session.showPopover(2, true);
+    const popRec = session.nodes.get(2);
+    assert.equal(popRec.popoverOpen, true);
+    toggleEvents.length = 0;
+
+    const popKey = session.keyForId(2);
+    session.dispatchFromNative(
+      root,
+      elementFn,
+      null,
+      popKey,
+      'toggle',
+      0,
+      JSON.stringify({ newState: 'closed', oldState: 'open' }),
+    );
+    assert.equal(popRec.popoverOpen, false);
+    assert.equal(toggleEvents.length, 1);
+    assert.equal(toggleEvents[0].newState, 'closed');
+    assert.equal(toggleEvents[0].oldState, 'open');
+    assert.equal(toggleEvents[0].target, elementFn(2));
+    assert.equal(toggleEvents[0].currentTarget, elementFn(2));
+
+    // Also verify string "closed" payload
+    session.showPopover(2, true);
+    assert.equal(popRec.popoverOpen, true);
+    toggleEvents.length = 0;
+
+    session.dispatchFromNative(root, elementFn, null, popKey, 'toggle', 0, 'closed');
+    assert.equal(popRec.popoverOpen, false);
+    assert.equal(toggleEvents.length, 1);
+    assert.equal(toggleEvents[0].newState, 'closed');
+    assert.equal(toggleEvents[0].oldState, 'open');
+    assert.equal(toggleEvents[0].target, elementFn(2));
+    assert.equal(toggleEvents[0].currentTarget, elementFn(2));
+  } finally {
+    globalThis.__bnOnViewportChange = prevHook;
+  }
+});
+
+test('dialog autofocus follows the last input method across reopens', async () => {
+  const focused = [];
+  const bn = { ...createMockHost(), focus: (h, visible) => focused.push([h._key, visible]) };
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const element = (id) => ({ id });
+  const apply = (...commands) => session.applyBatch({ commands }, root, element);
+  const modal = (open) => ({ role: 'dialog', 'aria-modal': open });
+  apply(
+    { op: 'create', id: 1, type: 'button' },
+    { op: 'insert', id: 1, parent: null },
+    { op: 'create', id: 2, type: 'div', props: modal(true) },
+    { op: 'insert', id: 2, parent: null },
+    { op: 'create', id: 3, type: 'div', props: { role: 'button', tabindex: 0 } },
+    { op: 'insert', id: 3, parent: 2 },
+  );
+  await Promise.resolve();
+  const closeKey = session.getHandle(3)._key;
+  assert.deepEqual(focused, [[closeKey, true]]);
+  for (const type of ['pointerdown', 'keydown']) {
+    apply({ op: 'update', id: 2, props: modal(false) });
+    await Promise.resolve();
+    const trigger = session.getHandle(1)._key;
+    session.dispatchFromNative(root, element, null, trigger, type, 0, '');
+    session.dispatchFromNative(root, element, null, trigger, 'press', 0, type === 'keydown' ? { detail: 0 } : '');
+    apply({ op: 'update', id: 2, props: modal(true) });
+    await Promise.resolve();
+    assert.deepEqual(focused.at(-1), [closeKey, type === 'keydown']);
+  }
+});
+
+test('signal-driver defers onLayout, aria-modal focus, and popover toggle to microtask without re-entrancy', async () => {
+  let nextKey = 1;
+  const rootHandle = { __root: true, key: nextKey++ };
+  const focused = [];
+  const bn = {
+    root: () => rootHandle,
+    create: (kind) => ({ kind, key: nextKey++ }),
+    insert: () => {},
+    remove: () => {},
+    clear: () => {},
+    key: (h) => h.key,
+    style: () => {},
+    attr: () => {},
+    text: () => {},
+    handlers: () => {},
+    commit: () => {},
+    focus: (h) => focused.push(h.key),
+    showPopover: () => {},
+    hideOverlay: () => {},
+    rect: () => ({ x: 0, y: 0, width: 390, height: 740 }),
+  };
+
+  const session = createSignalSession(bn);
+  const events = [];
+  let listenersActive = false;
+  const root = {
+    dispatchEvent(lid, ev) {
+      if (!listenersActive) {
+        throw new Error(`Unknown or inactive universal event listener ${lid}.`);
+      }
+      events.push({ lid, type: ev.type || 'layout', ev });
+    },
+    eventScope(_prio, fn) {
+      fn();
+    },
+  };
+  const elementFn = (id) => ({ id });
+
+  // Simulate Octane applyBatch running BEFORE listeners are activated
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'div', props: {} },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'layout', listener: { id: 101 } },
+        { op: 'create', id: 2, type: 'div', props: { role: 'dialog', 'aria-modal': 'true' } },
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'create', id: 3, type: 'button', props: {} },
+        { op: 'insert', id: 3, parent: 2 },
+        { op: 'event', id: 3, type: 'focus', listener: { id: 102 } },
+        { op: 'create', id: 4, type: 'div', props: { popover: 'auto' } },
+        { op: 'insert', id: 4, parent: 1 },
+        { op: 'event', id: 4, type: 'toggle', listener: { id: 103 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  // Synchronously right after applyBatch, nothing should have dispatched yet
+  assert.equal(events.length, 0);
+  // Now Octane finishes commit and activates listeners
+  listenersActive = true;
+  await Promise.resolve();
+
+  // Microtask flush delivered BOTH layout (101) and aria-modal auto-focus (102) cleanly!
+  assert.equal(events.filter((e) => e.lid === 101).length, 1);
+  assert.equal(events.filter((e) => e.lid === 102).length, 1);
+  assert.equal(focused.length, 1);
+
+  // togglePopover must NOT fire toggle synchronously (avoids re-entering useEffect flush)
+  events.length = 0;
+  session.togglePopover(4, true, true);
+  assert.equal(events.length, 0);
+  await Promise.resolve();
+  assert.equal(events.filter((e) => e.lid === 103 && e.ev.newState === 'open').length, 1);
+});
+
+test('a list requests only bind events until an unbind listener is installed', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const events = [];
+  const root = { dispatchEvent: (id, event) => events.push([id, event.type, event.slot]) };
+  const element = (id) => ({ id });
+  const listener = (type, id) => ({ op: 'event', id: 1, type, listener: id == null ? null : { id } });
+  const apply = (...commands) => session.applyBatch({ commands }, root, element);
+  apply(
+    { op: 'create', id: 1, type: 'bake-list', props: {} },
+    { op: 'insert', id: 1, parent: null },
+    listener('bind', 7),
+  );
+  const list = bn.root().children[0];
+  const key = bn.key(list);
+  assert.equal(list.handlers, HANDLER_SCROLL | HANDLER_LIST_BIND_ONLY);
+  // Legacy hosts can still send unbind. A missing listener needs no element wrapper.
+  assert.equal(session.dispatchFromNative(root, assert.fail, null, key, 'unbind', 3, ''), 0);
+  apply(listener('unbind', 8));
+  assert.equal(list.handlers, HANDLER_SCROLL);
+  assert.equal(session.dispatchFromNative(root, element, null, key, 'unbind', 3, ''), 1);
+  assert.deepEqual(events, [[8, 'unbind', 3]]);
+  apply(listener('unbind', null));
+  assert.equal(list.handlers, HANDLER_SCROLL | HANDLER_LIST_BIND_ONLY);
+  apply(listener('bind', null));
+  assert.equal(list.handlers, 0);
+});
+
+test('signal-driver wires bake-list bind/unbind fast paths and bake-chart zero-alloc dedup', () => {
+  let nextKey = 1;
+  const rootHandle = { __root: true, key: nextKey++ };
+  const created = [];
+  const styleCalls = [];
+  const chartCalls = [];
+  const bn = {
+    root: () => rootHandle,
+    create: (kind) => {
+      const h = { kind, key: nextKey++ };
+      created.push(h);
+      return h;
+    },
+    insert: () => {},
+    remove: () => {},
+    clear: () => {},
+    key: (h) => h.key,
+    style: (h, k, v, u) => styleCalls.push({ key: h.key, k, v, u }),
+    attr: () => {},
+    text: () => {},
+    handlers: () => {},
+    chart: (h, pts) => chartCalls.push({ key: h.key, pts }),
+    commit: () => {},
+  };
+
+  const session = createSignalSession(bn);
+  const events = [];
+  let scopeCalls = 0;
+  const root = {
+    dispatchEvent(lid, ev) {
+      events.push({ lid, ev });
+    },
+    eventScope(prio, fn) {
+      assert.equal(prio, 'discrete');
+      scopeCalls++;
+      fn();
+    },
+  };
+  const elementFn = (id) => ({ id });
+
+  const pts1 = new Float32Array([0, 10, 48, 20, 96, 5]);
+  const pts2 = new Float32Array([0, 5, 48, 15, 96, 25]);
+  session.applyBatch(
+    {
+      commands: [
+        {
+          op: 'create',
+          id: 1,
+          type: 'bake-list',
+          props: { listItemCount: 5000, listItemHeight: 64, style: { flex: 1 } },
+        },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'bind', listener: { id: 201 } },
+        { op: 'event', id: 1, type: 'unbind', listener: { id: 202 } },
+        {
+          op: 'create',
+          id: 2,
+          type: 'bake-chart',
+          props: { points: pts1, lineColor: '#16a34a', style: { width: 96, height: 32 } },
+        },
+        { op: 'insert', id: 2, parent: 1 },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  assert.equal(created[0].kind, TAG_ID.List);
+  assert.equal(created[1].kind, TAG_ID.Chart);
+  assert.ok(styleCalls.some((s) => s.key === created[0].key && s.k === STYLE_KEY.listItemCount && s.v === 5000));
+  assert.ok(styleCalls.some((s) => s.key === created[0].key && s.k === STYLE_KEY.listItemHeight && s.v === 64));
+  assert.ok(styleCalls.some((s) => s.key === created[1].key && s.k === STYLE_KEY.lineColor && s.v === 0xff16a34a));
+  assert.equal(chartCalls.length, 1);
+  assert.equal(chartCalls[0].pts, pts1);
+
+  // Same Float32Array ref skips redundant bn.chart call; new ref updates it
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'update', id: 2, props: { points: pts1, lineColor: '#16a34a', style: { width: 96, height: 32 } } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  assert.equal(chartCalls.length, 1);
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'update', id: 2, props: { points: pts2, lineColor: '#dc2626', style: { width: 96, height: 32 } } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  assert.equal(chartCalls.length, 2);
+  assert.equal(chartCalls[1].pts, pts2);
+
+  // Dispatch packed bind(slot=7, position=4321) and unbind(slot=7)
+  const packed = 7 * 16777216 + 4321;
+  assert.equal(session.dispatchFromNative(root, elementFn, null, created[0].key, 'bind', packed, ''), 1);
+  assert.equal(session.dispatchFromNative(root, elementFn, null, created[0].key, 'unbind', 7, ''), 1);
+  assert.equal(scopeCalls, 2);
+  assert.equal(events.length, 2);
+  assert.deepEqual(
+    { lid: events[0].lid, type: events[0].ev.type, slot: events[0].ev.slot, position: events[0].ev.position },
+    { lid: 201, type: 'bind', slot: 7, position: 4321 },
+  );
+  assert.deepEqual(
+    { lid: events[1].lid, type: events[1].ev.type, slot: events[1].ev.slot },
+    { lid: 202, type: 'unbind', slot: 7 },
+  );
+});
+
+test('signal-driver hosts native SwiftUI on iOS with SUINode JSON serialization and event routing', () => {
+  const bn = createMockHost();
+  bn.platform = 'ios';
+  const session = createSignalSession(bn);
+  const events = [];
+  const root = {
+    dispatchEvent(lid, ev) {
+      events.push({ lid, ev });
+    },
+  };
+  const elementFn = (id) => ({ id });
+
+  session.applyBatch(
+    {
+      commands: [
+        {
+          op: 'create',
+          id: 1,
+          type: 'swiftui-host',
+          props: {
+            className: 'connect-host',
+            style: { width: '100%', height: '100%' },
+            matchContents: false,
+            colorScheme: 'dark',
+          },
+        },
+        { op: 'create', id: 2, type: 'swiftui-navigationstack', props: {} },
+        {
+          op: 'create',
+          id: 3,
+          type: 'swiftui-form',
+          props: { modifiers: [{ $type: 'navigationTitle', title: 'Connect' }] },
+        },
+        { op: 'create', id: 4, type: 'swiftui-section', props: { title: 'Hosts' } },
+        { op: 'create', id: 5, type: 'swiftui-text', props: { modifiers: [{ $type: 'bold' }] } },
+        { op: 'create', id: 6, type: '#text', props: { value: 'Studio ' } },
+        { op: 'create', id: 7, type: '#text', props: { value: 'Mac' } },
+        { op: 'create', id: 8, type: 'swiftui-button', props: { label: 'Connect', systemImage: 'bolt.fill' } },
+        { op: 'create', id: 9, type: 'swiftui-toggle', props: { label: 'Auto-reconnect', isOn: true } },
+        { op: 'create', id: 10, type: 'swiftui-toolbaritem', props: { placement: 'topBarTrailing' } },
+        { op: 'create', id: 11, type: 'swiftui-button', props: { systemImage: 'gear' } },
+        { op: 'insert', id: 6, parent: 5 },
+        { op: 'insert', id: 7, parent: 5 },
+        { op: 'insert', id: 5, parent: 4 },
+        { op: 'insert', id: 8, parent: 4 },
+        { op: 'insert', id: 9, parent: 4 },
+        { op: 'insert', id: 4, parent: 3 },
+        { op: 'insert', id: 3, parent: 2 },
+        { op: 'insert', id: 11, parent: 10 },
+        { op: 'insert', id: 10, parent: 2 },
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 8, type: 'press', listener: { id: 301 } },
+        { op: 'event', id: 9, type: 'isonchange', listener: { id: 302 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  // Only the single swiftui-host node is materialized in native core (zero child native views)
+  assert.equal(bn._stats.nodesCreated, 1);
+  assert.equal(bn._root.children.length, 1);
+  const hostNode = bn._root.children[0];
+  assert.equal(hostNode.kind, TAG_ID.SwiftUi);
+  assert.equal(hostNode.className, 'connect-host');
+  assert.deepEqual(hostNode.styles.get(STYLE_KEY.width), { value: 100, unit: UNIT_PERCENT });
+  assert.deepEqual(hostNode.styles.get(STYLE_KEY.height), { value: 100, unit: UNIT_PERCENT });
+
+  const tree = JSON.parse(hostNode.customPayload);
+  assert.equal(tree.id, 1);
+  assert.equal(tree.kind, 'host');
+  assert.deepEqual(tree.props, { matchContents: false, colorScheme: 'dark' });
+  assert.equal(tree.text, '');
+  assert.equal(tree.children.length, 1);
+  const nav = tree.children[0];
+  assert.equal(nav.kind, 'navigationstack');
+  assert.equal(nav.children.length, 2);
+  const section = nav.children[0].children[0];
+  assert.equal(section.kind, 'section');
+  assert.equal(section.props.title, 'Hosts');
+  assert.equal(section.children[0].kind, 'text');
+  assert.equal(section.children[0].text, 'Studio Mac');
+  assert.deepEqual(section.children[0].children, []);
+  assert.equal(section.children[1].kind, 'button');
+  assert.equal(section.children[1].props.label, 'Connect');
+  assert.equal(section.children[2].kind, 'toggle');
+  assert.equal(section.children[2].props.isOn, true);
+
+  // Live updates to #text and props re-serialize and update customPayload
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'update', id: 7, props: { value: 'Mini' } },
+        { op: 'update', id: 9, props: { label: 'Auto-reconnect', isOn: false } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  const updated = JSON.parse(hostNode.customPayload);
+  assert.equal(updated.children[0].children[0].children[0].children[0].text, 'Studio Mini');
+  assert.equal(updated.children[0].children[0].children[0].children[2].props.isOn, false);
+
+  // Native SwiftUI events route by renderer node id (`numPayload`) and support click/press aliases
+  assert.equal(
+    session.dispatchFromNative(
+      root,
+      elementFn,
+      null,
+      hostNode._key,
+      'swiftui',
+      8,
+      JSON.stringify({ event: 'click', payload: {} }),
+    ),
+    1,
+  );
+  assert.equal(
+    session.dispatchFromNative(
+      root,
+      elementFn,
+      null,
+      hostNode._key,
+      'swiftui',
+      9,
+      JSON.stringify({ event: 'isonchange', payload: { isOn: false } }),
+    ),
+    1,
+  );
+  assert.equal(events.length, 2);
+  assert.equal(events[0].lid, 301);
+  assert.equal(events[0].ev.type, 'click');
+  assert.equal(events[1].lid, 302);
+  assert.equal(events[1].ev.isOn, false);
+});
+
+test('nested SVG payloads follow text edits, reordering and moves between roots', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const apply = (...commands: object[]) => session.applyBatch({ commands }, {}, () => {});
+  const insert = (id: number, parent: number | null = null, before: number | null = null) => ({
+    op: 'insert',
+    id,
+    parent,
+    before,
+  });
+  apply(
+    ...['svg', 'svg', 'g', 'text', '#text', 'path'].map((type, i) => ({ op: 'create', id: i + 1, type })),
+    insert(5, 4),
+    insert(4, 3),
+    insert(6, 3, 4),
+    insert(3, 1),
+    insert(1),
+    insert(2),
+  );
+  const [first, second] = bn.root().children;
+  apply({ op: 'update', id: 5, props: { value: 'A&B' } });
+  assert.equal(first.customPayload, '<svg><g><path/><text>A&amp;B</text></g></svg>');
+  apply({ op: 'update', id: 6, props: { className: 'lane' } });
+  assert.equal(first.customPayload, '<svg><g><path class="lane"/><text>A&amp;B</text></g></svg>');
+  apply({ op: 'update', id: 6, props: { class: 'road' } });
+  apply(insert(4, 2));
+  assert.equal(first.customPayload, '<svg><g><path class="road"/></g></svg>');
+  assert.equal(second.customPayload, '<svg><text>A&amp;B</text></svg>');
+  apply({ op: 'destroy', id: 6 });
+  assert.equal(first.customPayload, '<svg><g/></svg>');
+  session.dispose();
+});
+
+test('an SVG promoted back to its own native view replays cached presentation props', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const apply = (...commands: object[]) => session.applyBatch({ commands }, {}, () => {});
+  apply(
+    { op: 'create', id: 1, type: 'svg' },
+    { op: 'create', id: 2, type: 'svg', props: { className: 'icon', style: { width: 99 }, 'aria-label': 'logo' } },
+    { op: 'insert', id: 1, parent: null },
+    { op: 'insert', id: 2, parent: null },
+  );
+  const original = bn.root().children[1];
+  apply({ op: 'move', id: 2, parent: 1 });
+  apply({ op: 'move', id: 2, parent: null });
+  const promoted = bn.root().children[1];
+  assert.equal(promoted.className, 'icon');
+  assert.equal(promoted.attrs.get('aria-label'), 'logo');
+  assert.deepEqual(promoted.styles, original.styles);
+  session.dispose();
+});
+
+test('moving a nested SwiftUI host updates both native payloads and subsequent descendant edits', () => {
+  const bn = createMockHost();
+  bn.platform = 'ios';
+  const session = createSignalSession(bn);
+  const apply = (...commands: object[]) => session.applyBatch({ commands }, {}, () => {});
+  apply(
+    ...['swiftui-host', 'swiftui-host', 'swiftui-host', 'swiftui-text'].map((type, i) => ({
+      op: 'create',
+      id: i + 1,
+      type,
+    })),
+    { op: 'insert', id: 3, parent: 1 },
+    { op: 'insert', id: 1, parent: null },
+    { op: 'insert', id: 2, parent: null },
+  );
+  const [first, second] = bn.root().children;
+  apply({ op: 'insert', id: 4, parent: 3 });
+  assert.equal(JSON.parse(first.customPayload).children[0].children[0].id, 4);
+  apply({ op: 'move', id: 3, parent: 2 });
+  assert.deepEqual(JSON.parse(first.customPayload).children, []);
+  apply({ op: 'update', id: 4, props: { text: 'after' } });
+  assert.equal(JSON.parse(second.customPayload).children[0].children[0].props.text, 'after');
+  apply({ op: 'move', id: 3, parent: null });
+  apply({ op: 'update', id: 4, props: { text: 'standalone' } });
+  assert.equal(JSON.parse(bn.root().children[2].customPayload).children[0].props.text, 'standalone');
+  session.dispose();
+});
+
+test('SwiftUI ignores late events from a previous host or a detached subtree', () => {
+  const bn = createMockHost();
+  bn.platform = 'ios';
+  const session = createSignalSession(bn);
+  const calls: number[] = [];
+  const root = { dispatchEvent: (id: number) => calls.push(id) };
+  const element = (id: number) => ({ id });
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'swiftui-host' },
+        { op: 'create', id: 2, type: 'swiftui-host' },
+        { op: 'create', id: 3, type: 'swiftui-vstack' },
+        { op: 'create', id: 4, type: 'swiftui-button' },
+        { op: 'insert', id: 4, parent: 3 },
+        { op: 'insert', id: 3, parent: 1 },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'insert', id: 2, parent: null },
+        { op: 'event', id: 4, type: 'press', listener: { id: 301 } },
+      ],
+    },
+    root,
+    element,
+  );
+  const [first, second] = bn._root.children;
+  const click = (key: number) => session.dispatchFromNative(root, element, null, key, 'swiftui', 4, { event: 'click' });
+  assert.equal(click(first._key), 1);
+  session.applyBatch({ commands: [{ op: 'insert', id: 3, parent: 2 }] }, root, element);
+  assert.equal(click(first._key), 0);
+  assert.equal(click(second._key), 1);
+  session.applyBatch({ commands: [{ op: 'remove', id: 3, parent: 2 }] }, root, element);
+  assert.equal(click(second._key), 0);
+  assert.deepEqual(calls, [301, 301]);
+  session.dispose();
+});
+
+test('signal-driver creates app custom native views (customTypeId >= 100), forwards customPayload, and routes events', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const events = [];
+  const root = {
+    dispatchEvent(lid, ev) {
+      events.push({ lid, ev });
+    },
+  };
+  const elementFn = (id) => ({ id });
+
+  session.applyBatch(
+    {
+      commands: [
+        {
+          op: 'create',
+          id: 1,
+          type: 'div',
+          props: {
+            'data-bake-custom-type': 101,
+            style: { flex: 1 },
+            customPayload: { cols: 80, rows: 24, fontSize: 13 },
+          },
+        },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'terminaldata', listener: { id: 401 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  assert.equal(bn._root.children.length, 1);
+  const customNode = bn._root.children[0];
+  assert.equal(customNode.kind, TAG_ID.Custom);
+  assert.equal(customNode.customTypeId, 101);
+  assert.equal(customNode.customPayload, JSON.stringify({ cols: 80, rows: 24, fontSize: 13 }));
+  assert.ok(
+    customNode.handlers !== 0,
+    'custom view registers a non-zero handler mask so native hosts map view -> node',
+  );
+
+  // Update customPayload
+  session.applyBatch(
+    {
+      commands: [
+        {
+          op: 'update',
+          id: 1,
+          props: {
+            'data-bake-custom-type': 101,
+            style: { flex: 1 },
+            customPayload: { cols: 100, rows: 32, fontSize: 14 },
+          },
+        },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  assert.equal(customNode.customPayload, JSON.stringify({ cols: 100, rows: 32, fontSize: 14 }));
+
+  // Dispatch custom event back to JS listener
+  assert.equal(
+    session.dispatchFromNative(
+      root,
+      elementFn,
+      null,
+      customNode._key,
+      'terminalData',
+      0,
+      JSON.stringify({ data: 'ls\n' }),
+    ),
+    1,
+  );
+  assert.equal(events.length, 1);
+  assert.equal(events[0].lid, 401);
+  assert.equal(events[0].ev.data, 'ls\n');
+});
+
+test('CSS names in style objects override earlier declarations without rewriting custom properties', () => {
+  const style = Object.freeze({ 'border-top-color': 'transparent', 'font-size': '15px', '--user-accent': '#ff415a' });
+  const map = encodePropsStyles({ style: [{ borderTopColor: '#dbdbdb' }, style] });
+  assert.deepEqual(map.get(STYLE_KEY.borderTopColor), { value: 0, unit: UNIT_POINT });
+  assert.deepEqual(map.get(STYLE_KEY.fontSize), { value: 15, unit: UNIT_POINT });
+  assert.equal(encodeExtraInlineCss(style), '--user-accent:#ff415a;');
+});
+
+test('inline accent colors reach native controls from React and CSS declarations', () => {
+  for (const style of [{ accentColor: '#ff415a' }, { 'accent-color': '#ff415a' }, 'accent-color: #ff415a']) {
+    assert.equal(encodeExtraInlineCss(style), 'accent-color:#ff415a;');
+  }
+});
+
+test('style-keys expands multi-value CSS margin, padding, and inset shorthands (e.g. margin: "0 auto")', () => {
+  const m = encodePropsStyles({
+    style: {
+      margin: '0 auto',
+      padding: '8px 16px 12px',
+      inset: '1px 2px 3px 4px',
+    },
+  });
+  assert.deepEqual(m.get(STYLE_KEY.marginTop), { value: 0, unit: UNIT_POINT });
+  assert.deepEqual(m.get(STYLE_KEY.marginRight), { value: 0, unit: UNIT_AUTO });
+  assert.deepEqual(m.get(STYLE_KEY.marginBottom), { value: 0, unit: UNIT_POINT });
+  assert.deepEqual(m.get(STYLE_KEY.marginLeft), { value: 0, unit: UNIT_AUTO });
+
+  assert.deepEqual(m.get(STYLE_KEY.paddingTop), { value: 8, unit: UNIT_POINT });
+  assert.deepEqual(m.get(STYLE_KEY.paddingRight), { value: 16, unit: UNIT_POINT });
+  assert.deepEqual(m.get(STYLE_KEY.paddingBottom), { value: 12, unit: UNIT_POINT });
+  assert.deepEqual(m.get(STYLE_KEY.paddingLeft), { value: 16, unit: UNIT_POINT });
+
+  assert.deepEqual(m.get(STYLE_KEY.top), { value: 1, unit: UNIT_POINT });
+  assert.deepEqual(m.get(STYLE_KEY.right), { value: 2, unit: UNIT_POINT });
+  assert.deepEqual(m.get(STYLE_KEY.bottom), { value: 3, unit: UNIT_POINT });
+  assert.deepEqual(m.get(STYLE_KEY.left), { value: 4, unit: UNIT_POINT });
+});
+
+test('style-keys maps dvh/svh/lvh to UNIT_VH and dvw/svw/lvw to UNIT_VW', () => {
+  const m = encodePropsStyles({
+    style: {
+      height: '100dvh',
+      minHeight: '50svh',
+      maxHeight: '90lvh',
+      width: '100dvw',
+      minWidth: '40svw',
+      maxWidth: '80lvw',
+    },
+  });
+  assert.deepEqual(m.get(STYLE_KEY.height), { value: 100, unit: UNIT_VH });
+  assert.deepEqual(m.get(STYLE_KEY.minHeight), { value: 50, unit: UNIT_VH });
+  assert.deepEqual(m.get(STYLE_KEY.maxHeight), { value: 90, unit: UNIT_VH });
+  assert.deepEqual(m.get(STYLE_KEY.width), { value: 100, unit: UNIT_VW });
+  assert.deepEqual(m.get(STYLE_KEY.minWidth), { value: 40, unit: UNIT_VW });
+  assert.deepEqual(m.get(STYLE_KEY.maxWidth), { value: 80, unit: UNIT_VW });
+});
+
+test('signal-driver separates <dialog open> sheet from showModal(), supports returnValue, requestClose, and cancel preventDefault', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const log = [];
+  let preventNextCancel = false;
+  const elements = new Map();
+  const elementFn = (id) => {
+    if (!elements.has(id)) elements.set(id, { id });
+    return elements.get(id);
+  };
+  const root = {
+    dispatchEvent(lid, ev) {
+      log.push({ lid, type: ev.type, cancelable: ev.cancelable });
+      if (lid === 101 && preventNextCancel) ev.preventDefault();
+    },
+  };
+
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'button', props: {} },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'create', id: 2, type: 'dialog', props: { open: true } },
+        { op: 'insert', id: 2, parent: null },
+        { op: 'event', id: 2, type: 'close', listener: { id: 102 } },
+        { op: 'event', id: 2, type: 'cancel', listener: { id: 101 } },
+        { op: 'event', id: 2, type: 'toggle', listener: { id: 103 } },
+        { op: 'create', id: 3, type: 'dialog', props: {} },
+        { op: 'insert', id: 3, parent: null },
+        { op: 'create', id: 4, type: 'button', props: {} },
+        { op: 'insert', id: 4, parent: 3 },
+        { op: 'event', id: 3, type: 'cancel', listener: { id: 101 } },
+        { op: 'event', id: 3, type: 'close', listener: { id: 102 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  // <dialog open> MUST NOT call bn.showModal, only set the "open" attribute
+  const sheetHandle = session.getHandle(2);
+  assert.equal(bn._stats.showModalCalls, 0);
+  assert.equal(sheetHandle.modalOpen, false);
+  assert.equal(sheetHandle.attrs.get('open'), '');
+  assert.equal(session.isDialogOpen(2), true);
+
+  // Native dismiss on <dialog open> sheet fires ONLY 'close' (not 'cancel' or 'toggle')
+  log.length = 0;
+  const dismissFlags = session.dispatchFromNative(root, elementFn, null, session.keyForId(2), 'dismiss', 0, '');
+  assert.equal(dismissFlags, 1);
+  assert.deepEqual(log, [{ lid: 102, type: 'close', cancelable: false }]);
+  assert.equal(sheetHandle.attrs.has('open'), false);
+  assert.equal(session.isDialogOpen(2), false);
+
+  // Focus trigger button, then open modal dialog via showDialogModal
+  session.focus(1);
+  assert.equal(session.activeElementId, 1);
+
+  const modalHandle = session.getHandle(3);
+  session.showDialogModal(3);
+  assert.equal(bn._stats.showModalCalls, 1);
+  assert.equal(modalHandle.modalOpen, true);
+  assert.equal(modalHandle.attrs.get('open'), '');
+  assert.equal(session.isDialogOpen(3), true);
+  assert.equal(session.activeElementId, 4, 'focus moves to first focusable descendant');
+
+  // Re-rendering modal dialog without `open` prop preserves native `open` attr while modal is open
+  session.applyBatch(
+    {
+      commands: [{ op: 'update', id: 3, props: { 'data-state': 'active' } }],
+    },
+    root,
+    elementFn,
+  );
+  assert.equal(modalHandle.attrs.get('open'), '');
+
+  // requestCloseDialog when onCancel calls preventDefault() keeps dialog open
+  log.length = 0;
+  preventNextCancel = true;
+  assert.equal(session.requestCloseDialog(3, 'ignored'), false);
+  assert.deepEqual(log, [{ lid: 101, type: 'cancel', cancelable: true }]);
+  assert.equal(session.isDialogOpen(3), true);
+  assert.equal(session.getDialogReturnValue(3), '');
+
+  // requestCloseDialog when NOT prevented closes dialog, records returnValue, restores focus, fires cancel -> close
+  log.length = 0;
+  preventNextCancel = false;
+  assert.equal(session.requestCloseDialog(3, 'confirmed'), true);
+  assert.deepEqual(log, [
+    { lid: 101, type: 'cancel', cancelable: true },
+    { lid: 102, type: 'close', cancelable: false },
+  ]);
+  assert.equal(session.isDialogOpen(3), false);
+  assert.equal(session.getDialogReturnValue(3), 'confirmed');
+  assert.equal(modalHandle.modalOpen, false);
+  assert.equal(modalHandle.attrs.has('open'), false);
+  assert.equal(session.activeElementId, 1, 'focus restored to previous active element');
+
+  // setDialogReturnValue + closeDialog direct path
+  session.setDialogReturnValue(3, 'preset');
+  assert.equal(session.getDialogReturnValue(3), 'preset');
+  session.showDialogModal(3);
+  log.length = 0;
+  session.closeDialog(3, 'ok');
+  assert.equal(session.getDialogReturnValue(3), 'ok');
+  assert.deepEqual(log, [{ lid: 102, type: 'close', cancelable: false }]);
+});
+
+test('signal-driver unified LIFO closeStack interleaves CloseWatcher, modal <dialog>, and popover', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const g = {};
+  const closeRequestFallback = installCloseWatcher(g, null, session);
+  const events = [];
+  let blockModalCancel = false;
+  const elementFn = (id) => ({ id });
+  const root = {
+    dispatchEvent(lid, ev) {
+      events.push(`${lid}:${ev.type}`);
+      if (lid === 201 && blockModalCancel) ev.preventDefault();
+    },
+  };
+
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'dialog', props: {} },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'cancel', listener: { id: 201 } },
+        { op: 'event', id: 1, type: 'close', listener: { id: 202 } },
+        { op: 'create', id: 2, type: 'div', props: { popover: 'auto' } },
+        { op: 'insert', id: 2, parent: null },
+        { op: 'event', id: 2, type: 'toggle', listener: { id: 203 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  // Stack order: watcher1 -> modal dialog -> watcher2 -> popover
+  const w1 = new g.CloseWatcher();
+  w1.onclose = () => events.push('w1:close');
+
+  session.showDialogModal(1);
+
+  const w2 = new g.CloseWatcher();
+  w2.onclose = () => events.push('w2:close');
+
+  session.showPopover(2, true);
+
+  // 1. Popover on top closes first
+  assert.equal(session.dispatchFromNative(root, elementFn, closeRequestFallback, 0, 'closerequest', 0, ''), 1);
+  assert.deepEqual(events, ['203:toggle']);
+
+  // 2. watcher2 closes next
+  events.length = 0;
+  assert.equal(session.dispatchFromNative(root, elementFn, closeRequestFallback, 0, 'closerequest', 0, ''), 1);
+  assert.deepEqual(events, ['w2:close']);
+
+  // 3. modal dialog with preventDefault() STILL consumes closerequest (returns 1) and stays open
+  events.length = 0;
+  blockModalCancel = true;
+  assert.equal(session.dispatchFromNative(root, elementFn, closeRequestFallback, 0, 'closerequest', 0, ''), 1);
+  assert.deepEqual(events, ['201:cancel']);
+  assert.equal(session.isDialogOpen(1), true);
+
+  // 4. modal dialog without preventDefault() closes and pops off stack
+  events.length = 0;
+  blockModalCancel = false;
+  assert.equal(session.dispatchFromNative(root, elementFn, closeRequestFallback, 0, 'closerequest', 0, ''), 1);
+  assert.deepEqual(events, ['201:cancel', '202:close']);
+  assert.equal(session.isDialogOpen(1), false);
+
+  // 5. watcher1 closes last
+  events.length = 0;
+  assert.equal(session.dispatchFromNative(root, elementFn, closeRequestFallback, 0, 'closerequest', 0, ''), 1);
+  assert.deepEqual(events, ['w1:close']);
+
+  // 6. Empty stack returns 0 (not handled)
+  assert.equal(session.dispatchFromNative(root, elementFn, closeRequestFallback, 0, 'closerequest', 0, ''), 0);
+});
+
+test('signal-driver dispatches keydown/beforeinput/input(JSON)/keyup/composition*, capture JSX listeners, and preventDefault bitmask', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const trace = [];
+  let preventMode = null;
+  const elements = new Map();
+  const elementFn = (id) => {
+    if (!elements.has(id)) elements.set(id, { id, value: '' });
+    return elements.get(id);
+  };
+  const root = {
+    dispatchEvent(lid, ev) {
+      if (lid === 1) {
+        trace.push(`cap:keydown:${ev.eventPhase}:${ev.key}`);
+      } else if (lid === 2) {
+        trace.push(`cap:beforeinput:${ev.eventPhase}:${ev.inputType}:${ev.data}`);
+      } else if (lid === 3) {
+        trace.push(
+          `keydown:${ev.key}:${ev.code}:${ev.keyCode}:${ev.which}:${ev.isComposing}:${ev.nativeEvent.key}:${ev.cancelable}`,
+        );
+        if (preventMode === 'keydown') ev.preventDefault();
+      } else if (lid === 4) {
+        trace.push(
+          `beforeinput:${ev.inputType}:${ev.data}:${ev.isComposing}:${ev.nativeEvent.inputType}:${ev.nativeEvent.data}:${ev.cancelable}`,
+        );
+        if (preventMode === 'beforeinput') ev.preventDefault();
+      } else if (lid === 5) {
+        trace.push(
+          `input:${ev.target.value}:${ev.inputType}:${ev.data}:${ev.isComposing}:${ev.nativeEvent.text}:${ev.nativeEvent.inputType}:${ev.nativeEvent.data}`,
+        );
+        ev.preventDefault(); // input is not cancelable
+      } else if (lid === 6) {
+        trace.push(`keyup:${ev.key}:${ev.cancelable}`);
+        ev.preventDefault(); // keyup is not cancelable
+      } else if (lid === 7) {
+        trace.push(`comp:${ev.type}:${ev.data}:${ev.nativeEvent.data}`);
+      }
+    },
+  };
+
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'div', props: {} },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'keydowncapture', listener: { id: 1 } },
+        { op: 'event', id: 1, type: 'beforeinputcapture', listener: { id: 2 } },
+        {
+          op: 'create',
+          id: 2,
+          type: 'input',
+          props: {
+            inputmode: 'numeric',
+            enterkeyhint: 'done',
+            autocapitalize: 'none',
+            autocorrect: 'off',
+            spellcheck: 'false',
+            autocomplete: 'one-time-code',
+          },
+        },
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'event', id: 2, type: 'keydown', listener: { id: 3 } },
+        { op: 'event', id: 2, type: 'beforeinput', listener: { id: 4 } },
+        { op: 'event', id: 2, type: 'input', listener: { id: 5 } },
+        { op: 'event', id: 2, type: 'keyup', listener: { id: 6 } },
+        { op: 'event', id: 2, type: 'compositionstart', listener: { id: 7 } },
+        { op: 'event', id: 2, type: 'compositionupdate', listener: { id: 7 } },
+        { op: 'event', id: 2, type: 'compositionend', listener: { id: 7 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  // Verify capture-phase JSX listeners set HANDLER_KEY / HANDLER_INPUT on parent container
+  const parentHandle = session.getHandle(1);
+  assert.ok((parentHandle.handlers & HANDLER_KEY) !== 0);
+  assert.ok((parentHandle.handlers & HANDLER_INPUT) !== 0);
+
+  // Verify lowercase HTML keyboard trait attrs normalized into input JSON customPayload
+  const inputHandle = session.getHandle(2);
+  const inputPayload = JSON.parse(inputHandle.customPayload);
+  assert.equal(inputPayload.inputMode, 'numeric');
+  assert.equal(inputPayload.keyboardType, 'number-pad');
+  assert.equal(inputPayload.enterKeyHint, 'done');
+  assert.equal(inputPayload.returnKeyType, 'done');
+  assert.equal(inputPayload.autoCapitalize, 'none');
+  assert.equal(inputPayload.autoCorrect, 'off');
+  assert.equal(inputPayload.spellCheck, false);
+  assert.equal(inputPayload.autoComplete, 'one-time-code');
+
+  const inputKey = session.keyForId(2);
+
+  // 1. keydown without preventDefault -> bitmask 1, capture runs before target
+  const kd1 = session.dispatchFromNative(
+    root,
+    elementFn,
+    null,
+    inputKey,
+    'keydown',
+    65,
+    JSON.stringify({ key: 'a', code: 'KeyA', keyCode: 65, isComposing: false }),
+  );
+  assert.equal(kd1, 1);
+  assert.deepEqual(trace, ['cap:keydown:1:a', 'keydown:a:KeyA:65:65:false:a:true']);
+
+  // 2. keydown WITH preventDefault -> bitmask 3 (1 | 2)
+  trace.length = 0;
+  preventMode = 'keydown';
+  const kd2 = session.dispatchFromNative(
+    root,
+    elementFn,
+    null,
+    inputKey,
+    'keydown',
+    65,
+    JSON.stringify({ key: 'a', code: 'KeyA', keyCode: 65 }),
+  );
+  assert.equal(kd2, 3);
+
+  // 3. beforeinput WITH preventDefault -> bitmask 3, capture runs first
+  trace.length = 0;
+  preventMode = 'beforeinput';
+  const bi = session.dispatchFromNative(
+    root,
+    elementFn,
+    null,
+    inputKey,
+    'beforeinput',
+    0,
+    JSON.stringify({ inputType: 'insertText', data: 'a', isComposing: false }),
+  );
+  assert.equal(bi, 3);
+  assert.deepEqual(trace, ['cap:beforeinput:1:insertText:a', 'beforeinput:insertText:a:false:insertText:a:true']);
+
+  // 4. input with JSON metadata -> updates target.value + rec.controlValue, not cancelable (returns 1)
+  trace.length = 0;
+  preventMode = null;
+  const inp = session.dispatchFromNative(
+    root,
+    elementFn,
+    null,
+    inputKey,
+    'input',
+    0,
+    JSON.stringify({ value: 'ab', inputType: 'insertText', data: 'b', isComposing: false }),
+  );
+  assert.equal(inp, 1);
+  assert.equal(session.nodes.get(2).controlValue, 'ab');
+  assert.equal(elementFn(2).value, 'ab');
+  assert.deepEqual(trace, ['input:ab:insertText:b:false:ab:insertText:b']);
+
+  // 5. keyup is not cancelable -> returns 1 even if listener calls preventDefault()
+  trace.length = 0;
+  const ku = session.dispatchFromNative(
+    root,
+    elementFn,
+    null,
+    inputKey,
+    'keyup',
+    65,
+    JSON.stringify({ key: 'a', code: 'KeyA', keyCode: 65 }),
+  );
+  assert.equal(ku, 1);
+  assert.deepEqual(trace, ['keyup:a:false']);
+
+  // 6. compositionstart / compositionupdate / compositionend
+  trace.length = 0;
+  assert.equal(
+    session.dispatchFromNative(root, elementFn, null, inputKey, 'compositionstart', 0, JSON.stringify({ data: '' })),
+    1,
+  );
+  assert.equal(
+    session.dispatchFromNative(root, elementFn, null, inputKey, 'compositionupdate', 0, JSON.stringify({ data: 'ni' })),
+    1,
+  );
+  assert.equal(
+    session.dispatchFromNative(root, elementFn, null, inputKey, 'compositionend', 0, JSON.stringify({ data: '你' })),
+    1,
+  );
+  assert.deepEqual(trace, ['comp:compositionstart::', 'comp:compositionupdate:ni:ni', 'comp:compositionend:你:你']);
+});
+
+test('signal-driver populates animationName/propertyName/elapsedTime on animationend and transitionend for Radix Presence', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elements = new Map();
+  const elementFn = (id) => {
+    let el = elements.get(id);
+    if (!el) elements.set(id, (el = { id }));
+    return el;
+  };
+  const refEvents = [];
+  session.setRefListenerRunner((id, key, ev) => {
+    if (key.endsWith('capture')) return;
+    refEvents.push({
+      id,
+      key,
+      type: ev.type,
+      animationName: ev.animationName,
+      propertyName: ev.propertyName,
+      elapsedTime: ev.elapsedTime,
+    });
+  });
+
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'div', props: {} },
+        { op: 'insert', id: 1, parent: null },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  session.registerRefListener(1, 'animationend', null);
+  session.registerRefListener(1, 'transitionend', null);
+
+  const key = session.keyForId(1);
+  session.dispatchFromNative(root, elementFn, null, key, 'animationend', 150, 'exit');
+  session.dispatchFromNative(root, elementFn, null, key, 'transitionend', 200, 'opacity');
+
+  assert.deepEqual(refEvents, [
+    {
+      id: 1,
+      key: 'animationend',
+      type: 'animationend',
+      animationName: 'exit',
+      propertyName: undefined,
+      elapsedTime: 0.15,
+    },
+    {
+      id: 1,
+      key: 'transitionend',
+      type: 'transitionend',
+      animationName: undefined,
+      propertyName: 'opacity',
+      elapsedTime: 0.2,
+    },
+  ]);
+});
+
+test('radio change reports the option value and the native checked state separately', () => {
+  const session = createSignalSession(createMockHost());
+  const element = {};
+  const changes = [];
+  const root = {
+    dispatchEvent(_, event) {
+      changes.push([event.target.value, event.target.checked]);
+    },
+  };
+  const elementFn = () => element;
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'input', props: { type: 'radio', name: 'size', value: 's' } },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'change', listener: { id: 1 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  session.dispatchFromNative(root, elementFn, null, session.keyForId(1), 'change', 1, 'true');
+  assert.deepEqual(changes, [['s', true]]);
+});
+
+test('controlled input snaps native value back when onChange rejects or truncates input', () => {
+  const bn = createMockHost();
+  const attrLog = [];
+  const origAttr = bn.attr.bind(bn);
+  bn.attr = (h, k, v) => {
+    attrLog.push({ h, k, v });
+    return origAttr(h, k, v);
+  };
+  const session = createSignalSession(bn);
+  const elements = new Map();
+  const elementFn = (id) => {
+    let el = elements.get(id);
+    if (!el) elements.set(id, (el = { id }));
+    return el;
+  };
+
+  let state = '';
+  const listeners = new Map();
+  const root = {
+    eventScope(_prio, fn) {
+      fn();
+    },
+    dispatchEvent(lid, ev) {
+      listeners.get(lid)?.(ev);
+    },
+  };
+  listeners.set(1, (ev) => {
+    const next = String(ev.target.value).replace(/\D/g, '').slice(0, 6);
+    if (next !== state) {
+      state = next;
+      session.applyBatch(
+        {
+          commands: [{ op: 'update', id: 1, props: { value: state } }],
+        },
+        root,
+        elementFn,
+      );
+    }
+  });
+
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'input', props: { value: '' } },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'input', listener: { id: 1 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+
+  const key = session.keyForId(1);
+  attrLog.length = 0;
+
+  // Typing non-digit 'a' when state is '' does not re-render; driver must snap native back to ''
+  session.dispatchFromNative(root, elementFn, null, key, 'input', 0, 'a');
+  assert.equal(elements.get(1).value, '');
+  assert.ok(
+    attrLog.some((entry) => entry.k === 'value' && entry.v === ''),
+    'expected bn.attr(handle, "value", "") snap-back after rejected character',
+  );
+
+  // Typing valid digits updates state normally
+  attrLog.length = 0;
+  session.dispatchFromNative(root, elementFn, null, key, 'input', 0, '123456');
+  assert.equal(state, '123456');
+  assert.equal(elements.get(1).value, '123456');
+
+  // Typing a 7th digit is truncated back to '123456' without changing state -> snaps native back
+  attrLog.length = 0;
+  session.dispatchFromNative(root, elementFn, null, key, 'input', 0, '1234567');
+  assert.equal(state, '123456');
+  assert.equal(elements.get(1).value, '123456');
+  assert.ok(
+    attrLog.some((entry) => entry.k === 'value' && entry.v === '123456'),
+    'expected bn.attr(handle, "value", "123456") snap-back after overflow digit',
+  );
+});
+
+// The document's pointerdown listeners (document-pointer.js): the stage above the root, capture
+// first and bubble last, `currentTarget` the document; the root takes HANDLER_POINTER while any
+// are registered, so hosts send a press anywhere on the page.
+test('document pointerdown: capture before the elements, bubble after them; the root takes HANDLER_POINTER', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const doc = installVisibility({}, new Map());
+  const trace = [];
+  const elementFn = (id) => ({ id });
+  let stopAt = null;
+  const root = {
+    dispatchEvent(lid, ev) {
+      trace.push(`${lid === 1 ? 'outer-cap' : lid === 2 ? 'inner' : 'outer'}:${ev.eventPhase}:${ev.currentTarget.id}`);
+      if (stopAt === lid) ev.stopPropagation();
+    },
+  };
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'div', props: {} },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'pointerdowncapture', listener: { id: 1 } },
+        { op: 'event', id: 1, type: 'pointerdown', listener: { id: 3 } },
+        { op: 'create', id: 2, type: 'div', props: {} },
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'event', id: 2, type: 'pointerdown', listener: { id: 2 } },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  const rootHandle = session.getHandle(0);
+  assert.equal(rootHandle.handlers & HANDLER_POINTER, 0, 'no document listener: the root has no pointer handler');
+
+  const capture = (e) => trace.push(`doc-cap:${e.eventPhase}:${e.currentTarget === doc}:${e.target.id}`);
+  const bubble = function (e) {
+    trace.push(`doc:${e.eventPhase}:${e.currentTarget === doc}:${this === doc}:${e.target.id}`);
+  };
+  doc.addEventListener('pointerdown', capture, { capture: true });
+  doc.addEventListener('pointerdown', bubble);
+  assert.notEqual(rootHandle.handlers & HANDLER_POINTER, 0, 'a document listener gives the root HANDLER_POINTER');
+  const press = (id) =>
+    session.dispatchFromNative(
+      root,
+      elementFn,
+      null,
+      session.keyForId(id),
+      'pointerdown',
+      0,
+      JSON.stringify({ pointerId: 1, button: 0 }),
+    );
+
+  assert.equal(press(2), 1);
+  assert.deepEqual(trace, ['doc-cap:1:true:2', 'outer-cap:1:1', 'inner:2:2', 'outer:3:1', 'doc:3:true:true:2']);
+
+  // A press on the root itself (no element with a pointer handler under it) reaches the document.
+  trace.length = 0;
+  assert.equal(press(0), 1);
+  assert.deepEqual(trace, ['doc-cap:1:true:0', 'doc:3:true:true:0']);
+
+  // stopPropagation in the tree keeps the press from the document's bubble listeners.
+  trace.length = 0;
+  stopAt = 2;
+  press(2);
+  assert.deepEqual(trace, ['doc-cap:1:true:2', 'outer-cap:1:1', 'inner:2:2']);
+  stopAt = null;
+
+  // Only pointerdown reaches the document.
+  trace.length = 0;
+  session.dispatchFromNative(
+    root,
+    elementFn,
+    null,
+    session.keyForId(2),
+    'pointerup',
+    0,
+    JSON.stringify({ pointerId: 1 }),
+  );
+  assert.deepEqual(trace, []);
+
+  // A touch host sends no `button`: the press is the primary button (0), as on the web.
+  const buttons = [];
+  const button = (e) => buttons.push(e.button);
+  doc.addEventListener('pointerdown', button);
+  session.dispatchFromNative(
+    root,
+    elementFn,
+    null,
+    session.keyForId(2),
+    'pointerdown',
+    0,
+    JSON.stringify({ pointerId: 1, pointerType: 'touch' }),
+  );
+  session.dispatchFromNative(
+    root,
+    elementFn,
+    null,
+    session.keyForId(2),
+    'pointerdown',
+    0,
+    JSON.stringify({ pointerId: 1, button: 2 }),
+  );
+  assert.deepEqual(buttons, [0, 2]);
+  doc.removeEventListener('pointerdown', button);
+
+  doc.removeEventListener('pointerdown', capture, true);
+  doc.removeEventListener('pointerdown', bubble);
+  assert.equal(rootHandle.handlers & HANDLER_POINTER, 0, 'the last listener removed: the root loses HANDLER_POINTER');
+  trace.length = 0;
+  press(2);
+  assert.deepEqual(trace, ['outer-cap:1:1', 'inner:2:2', 'outer:3:1']);
+});
+
+test('a <table> the core cannot lay out fails closed after the commit, and a table it can does not', () => {
+  const bn = createMockHost();
+  const asked: number[] = [];
+  bn.computedStyle = (h: any, prop: string) => {
+    if (prop !== '-bake-unsupported') return '';
+    asked.push(h.kind);
+    return h.className.includes('border-separate')
+      ? 'uses `border-collapse: separate` (with its `border-spacing`), which native targets do not lay out'
+      : '';
+  };
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elementFn = (id: number) => ({ id });
+  const create = (id: number, type: string, className: string) => ({ op: 'create', id, type, props: { className } });
+  session.applyBatch(
+    {
+      commands: [
+        create(1, 'table', 'w-full caption-bottom text-sm'),
+        create(2, 'tbody', ''),
+        create(3, 'tr', 'border-b'),
+        create(4, 'td', 'p-2'),
+        { op: 'insert', id: 4, parent: 3 },
+        { op: 'insert', id: 3, parent: 2 },
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'insert', id: 1, parent: null },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  assert.deepEqual(asked, [TAG_ID.table], 'the core is asked about the table only, not its parts');
+  assert.throws(
+    () =>
+      session.applyBatch(
+        { commands: [{ op: 'update', id: 1, props: { className: 'border-separate' } }] },
+        root,
+        elementFn,
+      ),
+    /BakeNative fail-closed: <table> uses `border-collapse: separate`/,
+  );
+});
+
+test('a <fieldset> the core cannot draw fails closed after the commit (computedStyle -bake-unsupported)', () => {
+  const bn = createMockHost();
+  const asked: number[] = [];
+  bn.computedStyle = (h: any, prop: string) => {
+    if (prop !== '-bake-unsupported') return '';
+    asked.push(h.kind);
+    return h.className.includes('painted') ? 'paints a background under its rendered <legend>' : '';
+  };
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elementFn = (id: number) => ({ id });
+  const create = (id: number, type: string, className: string) => ({ op: 'create', id, type, props: { className } });
+  session.applyBatch(
+    {
+      commands: [
+        create(1, 'fieldset', 'flex flex-col gap-4'),
+        create(2, 'legend', 'mb-1.5'),
+        create(3, 'div', 'painted'),
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'insert', id: 3, parent: null },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  assert.deepEqual(asked, [TAG_ID.fieldset], 'the core is asked about the fieldset only, not the div next to it');
+  assert.throws(
+    () => session.applyBatch({ commands: [{ op: 'update', id: 1, props: { className: 'painted' } }] }, root, elementFn),
+    /BakeNative fail-closed: <fieldset> paints a background under its rendered <legend>/,
+  );
+  // A removed fieldset is not asked again.
+  asked.length = 0;
+  bn.computedStyle = () => 'removed fieldsets are not asked';
+  session.applyBatch({ commands: [{ op: 'remove', id: 1, parent: null }] }, root, elementFn);
+  assert.deepEqual(asked, []);
+});
+
+test('signal-driver scrollIntoView honors scroll-margin and scroll-padding on scrollable ancestors', () => {
+  const bn = createMockHost();
+  const scrollCalls: Array<{ handle: any; x: number; y: number; animated: boolean }> = [];
+  bn.scrollTo = (h: any, x: number, y: number, animated: boolean) => {
+    scrollCalls.push({ handle: h, x, y, animated });
+  };
+  const rects = new Map<any, { x: number; y: number; width: number; height: number }>();
+  const sizes = new Map<any, { width: number; height: number }>();
+  const styles = new Map<any, Record<string, string>>();
+  bn.rect = (h: any) => rects.get(h) || { x: 0, y: 0, width: 0, height: 0 };
+  bn.scrollSize = (h: any) => sizes.get(h) || { width: 0, height: 0 };
+  bn.computedStyle = (h: any, prop: string) => styles.get(h)?.[prop] ?? '';
+
+  const session = createSignalSession(bn);
+  const root = { dispatchEvent() {} };
+  const elementFn = (id: number) => ({ id });
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'div', props: { className: 'scroller' } },
+        { op: 'create', id: 2, type: 'div', props: { className: 'item' } },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'insert', id: 2, parent: 1 },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  const scrollerHandle = session.nodes.get(1)!.handle;
+  const itemHandle = session.nodes.get(2)!.handle;
+  // Scroller viewport [0..200] height 200, content 1000, currently at scrollTop=100, scroll-padding-top=12px, bottom=10% (20px)
+  rects.set(scrollerHandle, { x: 0, y: 50, width: 300, height: 200 });
+  sizes.set(scrollerHandle, { width: 300, height: 1000 });
+  styles.set(scrollerHandle, {
+    'overflow-y': 'auto',
+    'overflow-x': 'hidden',
+    'scroll-padding-top': '12px',
+    'scroll-padding-bottom': '10%',
+    'scroll-padding-left': 'auto',
+    'scroll-padding-right': 'auto',
+  });
+  session.nodes.get(1)!.scrollTop = 100;
+
+  // Item currently at viewport y=300..340 (below scroller [50..250]), scroll-margin-top=8px, scroll-margin-bottom=6px
+  rects.set(itemHandle, { x: 0, y: 300, width: 300, height: 40 });
+  styles.set(itemHandle, {
+    'scroll-margin-top': '8px',
+    'scroll-margin-bottom': '6px',
+    'scroll-margin-left': '0px',
+    'scroll-margin-right': '0px',
+  });
+
+  // block: 'start' aligns (item.top - marginTop) = 292 with (scroller.top + paddingTop) = 62 -> delta = +230 -> scrollTop = 330
+  (session as any).scrollIntoView(2, { block: 'start', inline: 'nearest', behavior: 'smooth' });
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].handle, scrollerHandle);
+  assert.equal(scrollCalls[0].y, 330);
+  assert.equal(scrollCalls[0].animated, true);
+
+  // Reset scrollTop=100; block: 'nearest' aligns (item.bottom + marginBottom) = 346 with (scroller.bottom - paddingBottom) = 230 -> delta = +116 -> scrollTop = 216
+  session.nodes.get(1)!.scrollTop = 100;
+  scrollCalls.length = 0;
+  (session as any).scrollIntoView(2, { block: 'nearest' });
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].y, 216);
+  assert.equal(scrollCalls[0].animated, false);
+});
+
+test('text fields report focus and blur to JS without their own handlers, so an ancestor onFocus and activeElement follow them', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const log = [];
+  const elements = new Map();
+  const elementFn = (id) => {
+    if (!elements.has(id)) elements.set(id, { id });
+    return elements.get(id);
+  };
+  const root = {
+    dispatchEvent(lid, ev) {
+      log.push({ lid, type: ev.type, target: ev.target?.id });
+    },
+  };
+  session.applyBatch(
+    {
+      commands: [
+        { op: 'create', id: 1, type: 'div', props: {} },
+        { op: 'insert', id: 1, parent: null },
+        { op: 'event', id: 1, type: 'focus', listener: { id: 201 } },
+        { op: 'event', id: 1, type: 'blur', listener: { id: 202 } },
+        { op: 'create', id: 2, type: 'input', props: { type: 'email' } },
+        { op: 'insert', id: 2, parent: 1 },
+        { op: 'create', id: 3, type: 'input', props: { type: 'checkbox' } },
+        { op: 'insert', id: 3, parent: 1 },
+        { op: 'create', id: 4, type: 'div', props: {} },
+        { op: 'insert', id: 4, parent: 1 },
+        { op: 'create', id: 5, type: 'textarea', props: {} },
+        { op: 'insert', id: 5, parent: 4 },
+        { op: 'create', id: 6, type: 'input', props: { disabled: true } },
+        { op: 'insert', id: 6, parent: 1 },
+        { op: 'create', id: 7, type: 'input', props: {} },
+        { op: 'insert', id: 7, parent: 1 },
+      ],
+    },
+    root,
+    elementFn,
+  );
+  const FOCUS_BLUR = (1 << 4) | (1 << 5);
+  // Every text field asks its host for focus and blur, with no handler of its own.
+  for (const id of [2, 5, 6, 7]) {
+    assert.equal(session.getHandle(id).handlers & FOCUS_BLUR, FOCUS_BLUR, `text field ${id} reports focus/blur`);
+  }
+  assert.equal(session.getHandle(3).handlers & FOCUS_BLUR, 0, 'a checkbox is not a text field');
+  // Tree order of the enabled text fields: what next / previous field navigation walks.
+  assert.deepEqual(session.textFieldIds(), [2, 5, 7]);
+
+  session.dispatchFromNative(root, elementFn, null, session.keyForId(5), 'focus', 0, null);
+  assert.equal(session.activeElementId, 5);
+  assert.equal(session.getHandle(5).focused, true, 'tapping the field also sets its :focus style');
+  session.dispatchFromNative(root, elementFn, null, session.keyForId(5), 'blur', 0, null);
+  assert.equal(session.activeElementId, null);
+  assert.equal(session.getHandle(5).focused, false, 'dismissing the keyboard clears the focus ring');
+  assert.deepEqual(
+    log.map((e) => [e.lid, e.target]),
+    [
+      [201, 5],
+      [202, 5],
+    ],
+  );
+});

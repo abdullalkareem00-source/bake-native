@@ -1,0 +1,618 @@
+#if canImport(UIKit)
+import CBakeNativeRust
+import CoreText
+import Foundation
+import QuartzCore
+import UIKit
+
+/// Closure-backed selector trampoline for UIKit / QuartzCore APIs that accept only target + selector
+/// (`CADisplayLink`, `UITapGestureRecognizer`).
+final class BakeNativeTargetAction: NSObject {
+  private let body: @MainActor (AnyObject) -> Void
+
+  init(_ body: @escaping @MainActor (AnyObject) -> Void) {
+    self.body = body
+  }
+
+  static let selector = #selector(fire(_:))
+
+  @objc @MainActor func fire(_ sender: AnyObject) {
+    body(sender)
+  }
+}
+
+/// A display link that invokes a main-actor closure on each display refresh and invalidates on deinit.
+@MainActor
+public final class BakeNativeDisplayLink {
+  nonisolated(unsafe) let link: CADisplayLink
+
+  public init(highRefreshRate: Bool = true, _ tick: @escaping @MainActor (CADisplayLink) -> Void) {
+    let trampoline = BakeNativeTargetAction { sender in
+      if let dl = sender as? CADisplayLink { tick(dl) }
+    }
+    link = CADisplayLink(target: trampoline, selector: BakeNativeTargetAction.selector)
+    if highRefreshRate {
+      link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    }
+  }
+
+  public func add(to runLoop: RunLoop = .main, forMode mode: RunLoop.Mode = .common) {
+    link.add(to: runLoop, forMode: mode)
+  }
+
+  public func invalidate() {
+    link.invalidate()
+  }
+
+  deinit {
+    link.invalidate()
+  }
+}
+
+/// A tap gesture recognizer that invokes a main-actor closure and retains its own trampoline.
+class BakeNativeTapGesture: UITapGestureRecognizer {
+  private let trampoline: BakeNativeTargetAction
+  private let body: @MainActor (UITapGestureRecognizer) -> Void
+
+  init(_ body: @escaping @MainActor (UITapGestureRecognizer) -> Void) {
+    self.body = body
+    let t = BakeNativeTargetAction { sender in
+      if let g = sender as? UITapGestureRecognizer { body(g) }
+    }
+    trampoline = t
+    super.init(target: t, action: BakeNativeTargetAction.selector)
+  }
+
+  @MainActor func invoke() {
+    body(self)
+  }
+}
+
+/// Non-cancelling simultaneous tap gesture that dismisses an active text input when tapping outside
+/// text fields/areas without blocking buttons or scrolling the page.
+@MainActor
+final class BakeDismissKeyboardTapGesture: BakeNativeTapGesture, UIGestureRecognizerDelegate {
+  override init(_ body: @escaping @MainActor (UITapGestureRecognizer) -> Void) {
+    super.init(body)
+    cancelsTouchesInView = false
+    delaysTouchesBegan = false
+    delaysTouchesEnded = false
+    delegate = self
+  }
+
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    true
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    var cur = touch.view
+    while let v = cur {
+      if v is UITextField || v is UITextView || v is BakeNativeCustomView {
+        return false
+      }
+      if v.gestureRecognizers?.contains(where: { $0 is BakePointerRecognizer }) == true {
+        return false
+      }
+      cur = v.superview
+    }
+    return true
+  }
+}
+
+/// A horizontal scroller owns the content swipe. A touch that disallows horizontal
+/// panning also owns the edge swipe. Hold only gestures the host had enabled.
+final class BakeBackSwipeGuard: UIGestureRecognizer {
+  private weak var edge: UIGestureRecognizer?
+  private weak var content: UIGestureRecognizer?
+
+  override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+  override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    guard let page = view, let touch = touches.first, edge == nil, content == nil else { return }
+    let blocksEdge = !bakeEffectiveTouchActionAxes(from: touch.view, stopAt: page).allowX
+    var current = touch.view
+    var horizontal = false
+    while let v = current, v !== page {
+      if let scroll = v as? UIScrollView, scroll.isScrollEnabled,
+         scroll.contentSize.width > scroll.bounds.width + 0.5 { horizontal = true }
+      if v is UISlider || v is UISwitch || v is UISegmentedControl { horizontal = true }
+      current = v.superview
+    }
+    guard blocksEdge || horizontal else { state = .failed; return }
+
+    var responder: UIResponder? = page
+    while let r = responder {
+      if let nav = r as? UINavigationController {
+        if blocksEdge, let g = nav.interactivePopGestureRecognizer, g.isEnabled {
+          edge = g
+          g.isEnabled = false
+        }
+        if #available(iOS 26.0, *), let g = nav.interactiveContentPopGestureRecognizer, g.isEnabled {
+          content = g
+          g.isEnabled = false
+        }
+        break
+      }
+      responder = r.next
+    }
+    if edge == nil && content == nil { state = .failed }
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+
+  override func reset() {
+    super.reset()
+    edge?.isEnabled = true
+    content?.isEnabled = true
+    edge = nil
+    content = nil
+  }
+}
+
+/// Lightweight gesture recognizer that forwards raw touches as DOM PointerEvents
+/// (`pointerdown`, `pointermove`, `pointerup`, `pointercancel`) without blocking taps or scrolls.
+/// Supports simultaneous multi-touch with stable per-touch `pointerId` and event `timeStamp`.
+@MainActor
+final class BakePointerRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+  private final class WeakPan {
+    weak var pan: UIPanGestureRecognizer?
+    init(_ pan: UIPanGestureRecognizer) { self.pan = pan }
+  }
+
+  private let onPointer: @MainActor (String, [String: Any]) -> Void
+  private var activeTouches: [ObjectIdentifier: Int] = [:]
+  private var activeTouchObjs: [ObjectIdentifier: UITouch] = [:]
+  private var watchedPans: [ObjectIdentifier: WeakPan] = [:]
+  private var nextPointerId: Int = 2 // 1 is the mouse
+  private lazy var panTarget = BakeNativeTargetAction { [weak self] sender in
+    if let pan = sender as? UIPanGestureRecognizer {
+      self?.panChanged(pan)
+    }
+  }
+
+  init(onPointer: @escaping @MainActor (String, [String: Any]) -> Void) {
+    self.onPointer = onPointer
+    super.init(target: nil, action: nil)
+    cancelsTouchesInView = false
+    delaysTouchesBegan = false
+    delaysTouchesEnded = false
+    requiresExclusiveTouchType = false
+    delegate = self
+  }
+
+  private var blocksPanGestures: Bool {
+    guard let v = view else { return false }
+    var cur: UIView? = v
+    while let c = cur {
+      if (c.bakeTouchActionMask & UInt32(BAKE_HANDLER_TOUCH_ACTION_NONE)) != 0 {
+        return true
+      }
+      if c is BakeNativeRootView { break }
+      cur = c.superview
+    }
+    return false
+  }
+
+  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+    (preventedGestureRecognizer is UIPanGestureRecognizer) && blocksPanGestures
+  }
+
+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    if (otherGestureRecognizer is UIPanGestureRecognizer) && blocksPanGestures {
+      return false
+    }
+    return true
+  }
+
+  private func enclosingRootView() -> BakeNativeRootView? {
+    var cur = view
+    while let v = cur {
+      if let root = v as? BakeNativeRootView { return root }
+      cur = v.superview
+    }
+    return nil
+  }
+
+  private func watchScrollViews(above startView: UIView?) {
+    var cur = startView
+    while let v = cur {
+      if let sv = v as? UIScrollView {
+        let pan = sv.panGestureRecognizer
+        let key = ObjectIdentifier(pan)
+        if watchedPans[key]?.pan == nil {
+          pan.addTarget(panTarget, action: BakeNativeTargetAction.selector)
+          watchedPans[key] = WeakPan(pan)
+        }
+      }
+      cur = v.superview
+    }
+  }
+
+  private func panChanged(_ pan: UIPanGestureRecognizer) {
+    guard pan.state == .began, let sv = pan.view as? UIScrollView, sv.isScrollEnabled else { return }
+    let tsMs = ProcessInfo.processInfo.systemUptime * 1000.0
+    for (key, touch) in activeTouchObjs {
+      guard let pid = activeTouches[key],
+            touch.view.map({ $0 === sv || $0.isDescendant(of: sv) }) ?? false else { continue }
+      activeTouches.removeValue(forKey: key)
+      activeTouchObjs.removeValue(forKey: key)
+      dispatch("pointercancel", touch: touch, pointerId: pid, buttons: 0, tsMs: tsMs)
+    }
+    if activeTouches.isEmpty {
+      state = .cancelled
+    }
+  }
+
+  private func dispatch(_ type: String, touch: UITouch, pointerId: Int, buttons: Int, tsMs: Double) {
+    let root = enclosingRootView()
+    let coordView: UIView? = root ?? view?.window ?? view
+    let pt = touch.location(in: coordView)
+    let vpOrigin = root?.pageViewportOrigin ?? .zero
+    let scrollOffset = root?.pageScrollOffset ?? .zero
+    let cx = Double(pt.x - vpOrigin.x)
+    let cy = Double(pt.y - vpOrigin.y)
+    let px = cx + Double(scrollOffset.x)
+    let py = cy + Double(scrollOffset.y)
+    let payload: [String: Any] = [
+      "pointerId": pointerId,
+      "clientX": cx,
+      "clientY": cy,
+      "pageX": px,
+      "pageY": py,
+      "buttons": buttons,
+      "pointerType": Self.pointerType(of: touch),
+      "timeStamp": tsMs,
+    ]
+    onPointer(type, payload)
+  }
+
+  /// The view a hovering pointer over `hit` is reported over: the nearest view with pointer
+  /// handlers at or above it, not past `root` (nil: none), as a touch there would go to it.
+  static func pointerView(over hit: UIView?, root: UIView) -> UIView? {
+    var cur = hit
+    while let v = cur {
+      if v.bakeHasPointerHandler { return v }
+      if v === root { return nil }
+      cur = v.superview
+    }
+    return nil
+  }
+
+  /// A trackpad or mouse click (an indirect pointer, which hovers) is a mouse to the web, as
+  /// Safari on iPad reports it; a finger or pencil is a touch.
+  static func pointerType(of touch: UITouch) -> String {
+    touch.type == .indirectPointer ? "mouse" : "touch"
+  }
+
+  /// A touch belongs to the nearest view with pointer handlers above the view it hit, as the
+  /// other hosts send a press to the nearest node with pointer handlers: the views above it (the
+  /// page, whose node has them while the document listens for pointerdown) do not send it again.
+  static func owns(hit: UIView?, owner: UIView) -> Bool {
+    var cur = hit
+    while let v = cur, v !== owner {
+      if v.bakeHasPointerHandler { return false }
+      cur = v.superview
+    }
+    return cur != nil
+  }
+
+  private func isNearestPointerView(for touch: UITouch) -> Bool {
+    guard let mine = view else { return false }
+    return Self.owns(hit: touch.view, owner: mine)
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    super.touchesBegan(touches, with: event)
+    let wasEmpty = activeTouches.isEmpty
+    let tsMs = event.timestamp * 1000.0
+    for t in touches {
+      let key = ObjectIdentifier(t)
+      if activeTouches[key] == nil && !isNearestPointerView(for: t) {
+        ignore(t, for: event)
+        continue
+      }
+      let pid: Int
+      if let existing = activeTouches[key] {
+        pid = existing
+      } else {
+        // The one mouse is pointer 1, as on the web; each touch contact gets its own id.
+        pid = t.type == .indirectPointer ? 1 : nextPointerId
+        if t.type != .indirectPointer { nextPointerId += 1 }
+        activeTouches[key] = pid
+        activeTouchObjs[key] = t
+        watchScrollViews(above: t.view)
+      }
+      state = wasEmpty ? .began : .changed
+      dispatch("pointerdown", touch: t, pointerId: pid, buttons: 1, tsMs: tsMs)
+    }
+    if activeTouches.isEmpty && state == .possible {
+      state = .failed
+    }
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+    super.touchesMoved(touches, with: event)
+    var moved = false
+    let tsMs = event.timestamp * 1000.0
+    for t in touches {
+      if let pid = activeTouches[ObjectIdentifier(t)] {
+        if !moved {
+          state = .changed
+          moved = true
+        }
+        dispatch("pointermove", touch: t, pointerId: pid, buttons: 1, tsMs: tsMs)
+      }
+    }
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    super.touchesEnded(touches, with: event)
+    let tsMs = event.timestamp * 1000.0
+    for t in touches {
+      let key = ObjectIdentifier(t)
+      activeTouchObjs.removeValue(forKey: key)
+      if let pid = activeTouches.removeValue(forKey: key) {
+        dispatch("pointerup", touch: t, pointerId: pid, buttons: 0, tsMs: tsMs)
+      }
+    }
+    if activeTouches.isEmpty {
+      state = .ended
+    }
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    super.touchesCancelled(touches, with: event)
+    let tsMs = event.timestamp * 1000.0
+    for t in touches {
+      let key = ObjectIdentifier(t)
+      activeTouchObjs.removeValue(forKey: key)
+      if let pid = activeTouches.removeValue(forKey: key) {
+        dispatch("pointercancel", touch: t, pointerId: pid, buttons: 0, tsMs: tsMs)
+      }
+    }
+    if activeTouches.isEmpty {
+      state = .cancelled
+    }
+  }
+
+  override func reset() {
+    super.reset()
+    activeTouches.removeAll()
+    activeTouchObjs.removeAll()
+  }
+}
+
+/// Process-wide deep-link coordinator for `native.Linking.getInitialURL()` and the `url` host event.
+@MainActor
+public enum BakeNativeLinking {
+  private static var initialURLString: String?
+  private static var listeners: [UUID: @MainActor (String) -> Void] = [:]
+
+  public static var initialURL: String? { initialURLString }
+
+  /// Records the URL that launched the app (call from `SceneDelegate.scene(_:willConnectTo:options:)`).
+  public static func handleLaunch(options: UIScene.ConnectionOptions) {
+    if let url = options.urlContexts.first?.url {
+      initialURLString = url.absoluteString
+    } else if let activity = options.userActivities.first(where: { $0.activityType == NSUserActivityTypeBrowsingWeb }),
+              let url = activity.webpageURL {
+      initialURLString = url.absoluteString
+    }
+  }
+
+  /// Records an initial URL directly (useful in tests or custom delegates).
+  public static func setInitialURL(_ url: URL?) {
+    initialURLString = url?.absoluteString
+  }
+
+  /// Forwards incoming URL contexts (call from `SceneDelegate.scene(_:openURLContexts:)`).
+  public static func handleOpen(contexts: Set<UIOpenURLContext>) {
+    for ctx in contexts {
+      handleOpen(url: ctx.url)
+    }
+  }
+
+  /// Forwards a universal link activity (call from `SceneDelegate.scene(_:continue:)`).
+  public static func handleOpen(activity: NSUserActivity) {
+    if activity.activityType == NSUserActivityTypeBrowsingWeb, let url = activity.webpageURL {
+      handleOpen(url: url)
+    }
+  }
+
+  /// Dispatches an incoming URL to all active `BakeNativeRootView` instances via host event `"url"`.
+  public static func handleOpen(url: URL) {
+    let s = url.absoluteString
+    if initialURLString == nil {
+      initialURLString = s
+    }
+    for listener in listeners.values {
+      listener(s)
+    }
+  }
+
+  static func subscribe(_ handler: @escaping @MainActor (String) -> Void) -> UUID {
+    let id = UUID()
+    listeners[id] = handler
+    return id
+  }
+
+  static func unsubscribe(_ id: UUID) {
+    listeners.removeValue(forKey: id)
+  }
+}
+
+@MainActor
+enum BakeResourceLoader {
+  private static var registeredFontPaths: Set<String> = []
+
+  /// Registers all `.ttf` and `.otf` font files in `<bundleDir>/fonts/` via CoreText.
+  static func registerBundleFonts(in bundleDirectory: URL?) {
+    guard let bundleDirectory else { return }
+    let fontsDir = bundleDirectory.appendingPathComponent("fonts", isDirectory: true)
+    guard let entries = try? FileManager.default.contentsOfDirectory(
+      at: fontsDir,
+      includingPropertiesForKeys: nil,
+      options: [.skipsHiddenFiles]
+    ) else { return }
+
+    for url in entries {
+      let ext = url.pathExtension.lowercased()
+      guard ext == "ttf" || ext == "otf" else { continue }
+      let path = url.standardizedFileURL.path
+      if registeredFontPaths.contains(path) { continue }
+      registeredFontPaths.insert(path)
+      guard let provider = CGDataProvider(url: url as CFURL),
+            let cgFont = CGFont(provider) else { continue }
+      var cfErr: Unmanaged<CFError>?
+      _ = CTFontManagerRegisterGraphicsFont(cgFont, &cfErr)
+    }
+  }
+
+  /// Resolves an `asset://`, `file://`, relative (`assets/...`), or `http(s)://` URI to a URL.
+  static func resolveURL(_ src: String, bundleDirectory: URL?) -> URL? {
+    let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+      return URL(string: trimmed)
+    }
+    if trimmed.hasPrefix("file://") {
+      return URL(string: trimmed) ?? URL(fileURLWithPath: String(trimmed.dropFirst(7)))
+    }
+    if trimmed.hasPrefix("asset://") {
+      let name = String(trimmed.dropFirst(8)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+      if let bundleDirectory {
+        let inAssets = bundleDirectory.appendingPathComponent("assets").appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: inAssets.path) { return inAssets }
+        let direct = bundleDirectory.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: direct.path) { return direct }
+      }
+      if let res = Bundle.main.resourceURL {
+        let inAssets = res.appendingPathComponent("assets").appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: inAssets.path) { return inAssets }
+        let direct = res.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: direct.path) { return direct }
+      }
+      return nil
+    }
+    // Relative path (e.g. `assets/hero.png`, `./assets/clip.mp4`)
+    let rel = trimmed.hasPrefix("./") ? String(trimmed.dropFirst(2)) : trimmed
+    if !rel.hasPrefix("/") {
+      if let bundleDirectory {
+        let candidate = bundleDirectory.appendingPathComponent(rel)
+        if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+      }
+      if let res = Bundle.main.resourceURL {
+        let candidate = res.appendingPathComponent(rel)
+        if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+      }
+    }
+    if FileManager.default.fileExists(atPath: trimmed) {
+      return URL(fileURLWithPath: trimmed)
+    }
+    return nil
+  }
+
+  /// Finds the topmost presented view controller in the active window scene.
+  static func topViewController(from anchorView: UIView? = nil) -> UIViewController? {
+    var root: UIViewController?
+    if let window = anchorView?.window {
+      root = window.rootViewController
+    }
+    if root == nil {
+      let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+        ?? scenes.flatMap(\.windows).first
+      root = keyWindow?.rootViewController
+    }
+    var top = root
+    while let presented = top?.presentedViewController {
+      top = presented
+    }
+    return top
+  }
+
+  /// Parses a CSS color string (`#rgb`, `#rrggbb`, `#rrggbbaa`, `rgba(...)`, `rgb(...)`, named) into `UIColor`.
+  static func parseCssColor(_ raw: String?) -> UIColor? {
+    guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+    let lower = s.lowercased()
+    switch lower {
+    case "transparent": return .clear
+    case "white": return .white
+    case "black": return .black
+    case "red": return .systemRed
+    case "blue": return .systemBlue
+    case "green": return .systemGreen
+    case "gray", "grey": return .systemGray
+    default: break
+    }
+    if s.hasPrefix("#") {
+      s.removeFirst()
+      var hex: UInt64 = 0
+      guard Scanner(string: s).scanHexInt64(&hex) else { return nil }
+      switch s.count {
+      case 3:
+        let r = CGFloat((hex >> 8) & 0xF) / 15.0
+        let g = CGFloat((hex >> 4) & 0xF) / 15.0
+        let b = CGFloat(hex & 0xF) / 15.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1)
+      case 6:
+        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+        let b = CGFloat(hex & 0xFF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1)
+      case 8:
+        let r = CGFloat((hex >> 24) & 0xFF) / 255.0
+        let g = CGFloat((hex >> 16) & 0xFF) / 255.0
+        let b = CGFloat((hex >> 8) & 0xFF) / 255.0
+        let a = CGFloat(hex & 0xFF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: a)
+      default:
+        return nil
+      }
+    }
+    if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba("),
+       let open = lower.firstIndex(of: "("),
+       let close = lower.lastIndex(of: ")") {
+      let inner = lower[lower.index(after: open)..<close]
+      let parts = inner.split(whereSeparator: { $0 == "," || $0 == "/" || $0 == " " }).compactMap { Double($0) }
+      if parts.count >= 3 {
+        let a = parts.count >= 4 ? CGFloat(parts[3]) : 1.0
+        return UIColor(red: CGFloat(parts[0]) / 255.0, green: CGFloat(parts[1]) / 255.0, blue: CGFloat(parts[2]) / 255.0, alpha: a)
+      }
+    }
+    return nil
+  }
+
+  /// Safely encodes an arbitrary JSON-compatible Swift value into a JSON string.
+  static func jsonString(from value: Any) -> String {
+    if let s = value as? String {
+      if let data = try? JSONSerialization.data(withJSONObject: [s]),
+         let arr = String(data: data, encoding: .utf8),
+         arr.count >= 2 {
+        return String(arr.dropFirst().dropLast())
+      }
+      return "\"\(s)\""
+    }
+    if let b = value as? Bool { return b ? "true" : "false" }
+    if let n = value as? Int { return String(n) }
+    if let n = value as? Double { return n.isFinite ? String(n) : "null" }
+    if value is NSNull { return "null" }
+    if JSONSerialization.isValidJSONObject(value),
+       let data = try? JSONSerialization.data(withJSONObject: value, options: []),
+       let str = String(data: data, encoding: .utf8) {
+      return str
+    }
+    return "null"
+  }
+}
+#endif

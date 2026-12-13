@@ -1,0 +1,147 @@
+---
+title: Export a feature for another app
+description: Give an iOS or Android team a native package they can add without building your JavaScript project.
+---
+
+Use this workflow when a different team owns the host app.
+If you maintain both projects, you can also [load the bundle directly](/docs/guides/brownfield).
+
+## Choose a feature ID [#feature-identity]
+
+The host keeps its name, icon and splash screen. Feature packaging skips the standalone `native-app/` files.
+
+You can keep [`app`](/docs/reference/config#app) in a shared project. Its image paths must still be valid.
+
+Without `bakenative.package` in `package.json`, the CLI uses the target's `appId` as the feature ID when available.
+To give the feature its own ID, merge this entry into `package.json`.
+
+```json title="package.json"
+{
+  "bakenative": {
+    "package": {
+      "name": "Checkout",
+      "id": "com.example.checkout"
+    }
+  }
+}
+```
+
+For the standard iOS and Android exports below, check `id` in `BakeNativePackage.json`.
+The iOS `--embed-runtime` option produces a Swift package without this manifest.
+The host application's ID stays unchanged.
+
+## Export a Swift package or Android AAR [#ios-swiftpm]
+
+<Tabs items={['iOS', 'Android']}>
+<Tab value="iOS">
+
+```npm
+npx bake package ios --name Checkout
+```
+
+Build on an Apple silicon Mac with Xcode. Send the whole `dist/ios-package/` folder to the host team.
+It contains `Package.swift`, `Checkout.xcframework`, the shared `BakeNative.xcframework` runtime and `BakeNativePackage.json`.
+
+In Xcode, choose **File → Add Package Dependencies → Add Local**, select the folder and link the **Checkout** product.
+Present the generated view from SwiftUI.
+
+```swift
+import SwiftUI
+import Checkout
+
+struct Cart: View {
+  var body: some View { CheckoutView() }
+}
+```
+
+Use `CheckoutView(fitsContent: true)` for a card inside a scroll view.
+
+<Callout type="warn" title="Does the feature use custom native views?">
+  The standard iOS feature package cannot include these views yet.
+  Use [direct integration](/docs/guides/ios) or build a Swift package with `--embed-runtime` from a BakeNative checkout.
+  Link only one copy of the runtime in your app.
+</Callout>
+
+</Tab>
+<Tab value="Android">
+
+```npm
+npx bake package android --name Checkout
+```
+
+Send `checkout.aar`, `checkout.pom` and `BakeNativePackage.json` from `dist/android-package/`.
+The AAR contains the feature. The host supplies the runtime separately.
+
+Copy the AAR into `app/libs/` and add it alongside the [runtime dependency](/docs/guides/android).
+If you use a local AAR, add any dependencies listed in its POM yourself.
+
+```kotlin title="app/build.gradle.kts"
+dependencies {
+    implementation(files("libs/checkout.aar"))
+}
+```
+
+Import `Checkout` from the Android package listed in `BakeNativePackage.json` under `android.package`.
+In your activity, create the view and keep it until the activity closes.
+
+```kotlin
+private lateinit var root: com.bakenative.BakeNativeRootView
+
+override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    super.onCreate(savedInstanceState)
+    root = Checkout.createView(this)
+    setContentView(root)
+}
+
+override fun onDestroy() {
+    root.destroy()
+    super.onDestroy()
+}
+```
+
+</Tab>
+</Tabs>
+
+Open the host app and navigate to Checkout. It should work with the development server stopped.
+Keep the shipped package for [update compatibility checks](/docs/guides/updates).
+
+## Find the Android runtime [#android-aar]
+
+Use a Maven repository containing `com.bakenative:bakenative` at the version matching your BakeNative packages.
+Ask the host team for its URL or [build a local repository](/docs/installation#build-from-source).
+
+For a generated app, set the repository before running or packaging Android.
+Replace the example directory with the absolute path to your local `build/maven` folder or the repository URL.
+
+<Tabs items={['macOS or Linux', 'PowerShell']}>
+<Tab value="macOS or Linux">
+
+```sh
+export BAKE_ANDROID_MAVEN="/path/to/bakenative/build/maven"
+```
+
+</Tab>
+<Tab value="PowerShell">
+
+```powershell
+$env:BAKE_ANDROID_MAVEN = "C:\bakenative\build\maven"
+```
+
+</Tab>
+</Tabs>
+
+The generated project uses its BakeNative version by default. Set `BAKE_ANDROID_VERSION` to override it.
+Ensure the runtime includes the device architecture, typically `arm64-v8a` or `x86_64`.
+
+## Share one runtime across features
+
+```npm
+npx bake package ios,android --name Checkout
+```
+
+This exports both packages on macOS. The host should link the runtime once and check for [conflicting dependencies](/docs/guides/packaging#third-party-libraries).
+
+<Cards>
+  <Card title="Integrate directly on iOS" href="/docs/guides/ios" description="Use BakeNativeKit in UIKit or SwiftUI." />
+  <Card title="Integrate directly on Android" href="/docs/guides/android" description="Load your assets in an activity or Compose screen." />
+</Cards>

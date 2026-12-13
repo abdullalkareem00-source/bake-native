@@ -1,0 +1,2 @@
+/* expect: css-at-rule */
+@container (min-width: 10px) { .a { color: red; } }

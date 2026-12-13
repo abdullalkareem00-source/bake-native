@@ -1,0 +1,8 @@
+// Read by Waku's Cloudflare adapter at build time (name, compatibility date and
+// flags), which writes the deployable config to dist/server/wrangler.json.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bake-native-docs",
+  "compatibility_date": "2025-11-17",
+  "compatibility_flags": ["nodejs_als", "nodejs_compat"],
+}

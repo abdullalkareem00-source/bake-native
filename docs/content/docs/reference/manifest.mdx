@@ -1,0 +1,122 @@
+---
+title: Native bundle manifest (manifest.json)
+description: Check which files, capabilities and launch screens a native bundle needs.
+---
+
+<Availability scope="cli" targets="ios android mac windows" />
+
+Open `dist/<target>/manifest.json` after a native build. Check `target` first, then compare the required capabilities with the host you ship.
+
+```npm
+npx bake build --target ios
+```
+
+For a project with iOS enabled, look in `dist/ios/`. Substitute `android`, `mac` or `windows` for other native targets.
+
+<Callout title="Before shipping an update">
+  Use [the release check](/docs/guides/updates) to compare the bundle with a native package.
+  File hashes establish which bytes belong together. The `requires` block describes what must be available to run them.
+</Callout>
+
+## Top-level fields [#top-level-fields]
+
+| Field | Meaning |
+| --- | --- |
+| `target` | Target platform (`ios`, `android`, `mac`, `windows`) |
+| `renderer` | Compiler module, rendering target, text mode and supported renderer features |
+| `hostProtocol` | Target host protocol version |
+| `batchDigest` | Fingerprint of the renderer’s command format |
+| `hermesBytecode` | Hermes bytecode version of `app.hbc` from the bytecode header |
+| `react` or `octane` | Framework version used to compile the bundle |
+| `files` | SHA-256 digests by relative path for code, styles, snapshots, assets and fonts |
+| `chunks` | Sorted list of lazy bytecode chunks, omitted for single-chunk builds |
+| `resumable` | `true` when built with `--resumable` / `resumable` config (omitted otherwise) |
+| `resumableQrl` | Number of extracted Octane QRL handlers |
+| `resumableIdleMs` | Optional idle delay in milliseconds |
+| `assets` | Source paths mapped to hashed media filenames |
+| `fonts` | Font descriptors, sources and CSS in registration order |
+| `frame` | Default snapshot metadata ([`frame`](#frame)), or `null` when `bake: false` |
+| `requires` | Runtime and host capabilities required by this bundle ([`requires`](#requires)) |
+
+## Snapshot fields [#frame]
+
+Describes a first-screen snapshot (`frame.baked`, or entries in `frames` / `screens` / `notFound`). See [`.baked` format](/docs/reference/baked) for the binary layout.
+
+| Field | Meaning |
+| --- | --- |
+| `file` | Relative snapshot filename (e.g. `"frame.baked"`) |
+| `format` | Snapshot format identifier (`"baked"`) |
+| `hbcFnv` | 16-digit hexadecimal identity of the matching `app.hbc`. See [snapshot header](/docs/reference/baked). |
+| `target` | Target platform (`ios`, `android`, `mac`, `windows`), matching top-level `target` |
+| `width` | Reference viewport width (`--viewport`, e.g. `390` or `800`) stored in the `.baked` header |
+| `height` | Reference viewport height (`--viewport`, e.g. `844` or `600`) stored in the `.baked` header |
+| `nodes` | Node count in the `.baked` node table |
+| `bytes` | Total byte size of the `.baked` file |
+
+## Required host capabilities [#requires]
+
+The native package must supply the capabilities used by this bundle. Adding unrelated capabilities does not change those requirements.
+
+| Field | Meaning | Provided by |
+| --- | --- | --- |
+| `format` | Capability schema version (`1`) | Runtime |
+| `batch.stream` | Shared command encoding fingerprint | Runtime |
+| `batch.seed` | Built-in string count and hash | Runtime |
+| `batch.ops` | Supported command tags and field hashes | Runtime |
+| `events` | Events listened to in markup (`onClick` → `click`) | Core dispatches each |
+| `style` | CSS properties used in `app.css` and literal inline styles | Core supports each |
+| `package` | Package ID (packaged apps) | Package ID must match |
+| `native` | Required method signatures. Dynamic access can require the whole module. | Native package |
+| `nativeBuild` | Minimum package `nativeBuild` (when declared) | Package `>=` value |
+| `runtime` | Required runtime semver range (when declared) | Core version in range |
+| `nativeModules` | Required modules, including [spec value imports](/docs/reference/native-module-specs#module-export) used by the bundle | Root view registry |
+| `optionalNativeModules` | [Optional lookups](/docs/modules/system#optional) with `NativeModuleRegistry.get` | Optional registration |
+| `views` | Signatures of rendered native views | Host or package |
+| `permissions` | Required [permissions](/docs/reference/config#permissions) | Native package |
+| `runtimeCalls` | Members called on modules without a spec | App host |
+| `modules` | Modules linked by the host ([System modules](/docs/modules/system)) | Package `provides.modules` |
+| `globals` | Runtime features such as `lazy-chunks` or `resumable-qrl` | Runtime |
+
+BakeNative omits optional modules that don’t support the build target. If none remain, the manifest omits `optionalNativeModules` entirely.
+
+A used [no-op binding](/docs/modules/system#unsupported) remains required on targets with an implementation.
+For example, calling `Haptics.impact` through its spec requires Haptics on iOS and adds no Haptics requirement on Windows.
+
+## Languages and snapshots [#locales-and-frames]
+
+`locales` lists configured language tags with the default first.
+Read `frame` for the default snapshot. Do not assume that each language has a separate file.
+
+When a manifest includes a `frames` map, each entry identifies a snapshot by locale.
+Only load a file listed in `files` with a matching bytecode identity.
+
+## Launch screens [#defaultscreen-defaultgroup-groups-notfound-and-screens]
+
+See [Launch screens](/docs/guides/screens) for setup.
+The screen map can mix snapshots and screens that need JavaScript before they can render.
+
+| Field | Purpose |
+| --- | --- |
+| `defaultScreen` | Default launch screen ID |
+| `defaultGroup` | Optional default launch screen group name |
+| `groups` | Groups with separate defaults, selected with `setScreenGroup(...)` |
+| `notFound` | Optional terminal 404 snapshot (`frames/__notFound.baked`) |
+| `screens` | Screen IDs mapped to snapshot details or `{ baked: false }`. Entries can include `group`, `params` and `search`. |
+
+```json title="Example fields from a manifest"
+{
+  "defaultScreen": "/login",
+  "screens": {
+    "/login": { "file": "frames/login.baked", "format": "baked" },
+    "/live": { "baked": false }
+  }
+}
+```
+
+### Which screen opens?
+
+1. Without an explicit screen, the host selects the active group's default or the ungrouped `defaultScreen`.
+2. An explicit screen must be public or belong to the active group. Only allowed parameters apply.
+3. For an unknown or inactive screen, the host uses `notFound` if available. Otherwise it withholds the requested snapshot.
+
+A screen with `baked: false` starts through JavaScript. A baked default screen also has a root `frame.baked` copy.

@@ -1,0 +1,146 @@
+---
+title: Ship over-the-air updates
+description: Check a new bundle against the app users have installed, activate it on the next launch and keep a rollback path.
+---
+
+Check each update against the **package you shipped**. Your app controls downloading, verification and rollback.
+BakeNative provides compatibility checks and APIs to load a bundle from disk.
+
+## Check the bundle before publishing
+
+Save the [feature package](/docs/guides/binary-distribution) from the original release outside your build directory.
+These examples use a feature called Checkout in a folder named `shipped/`.
+
+<Tabs items={['iOS', 'Android']}>
+<Tab value="iOS">
+
+```npm
+npx bake build --target ios
+npx bake release check dist/ios --against shipped/Checkout.xcframework
+```
+
+</Tab>
+<Tab value="Android">
+
+```npm
+npx bake build --target android
+npx bake release check dist/android --against shipped/checkout.aar
+```
+
+</Tab>
+</Tabs>
+
+The check compares native requirements with the package's capabilities.
+Passing the whole bundle directory also checks file hashes and snapshot pairing.
+A nonzero exit code means you should stop and resolve the reported mismatch.
+
+## Switch bundles at launch
+
+<Steps>
+<Step>
+
+### Stage a complete copy
+
+Download the new bundle into a separate directory such as `updates/42`.
+Authenticate the release, then verify its files against the trusted manifest. Leave the active folder untouched.
+
+</Step>
+<Step>
+
+### Activate the verified folder
+
+Atomically replace the pointer to the active version after verification succeeds.
+For the exported Checkout feature, select the update before creating the next view.
+Pass the verified directory or clear the override to roll back.
+
+| Platform | Activate | Roll back |
+| --- | --- | --- |
+| iOS (main actor) | `Checkout.use(update: verifiedUpdate)` | `Checkout.use(update: nil)` |
+| Android | `Checkout.useUpdate(verifiedUpdate)` | `Checkout.useUpdate(null)` |
+
+<Accordions type="single">
+<Accordion title="Loading a bundle directly in an existing app">
+
+When you manage the root view yourself, pass the verified directory to a fresh view.
+Use your original bundled folder if verification fails.
+
+<Tabs items={['iOS', 'Android']}>
+<Tab value="iOS">
+
+```swift
+@MainActor
+func loadScreen(root: BakeNativeRootView, verifiedUpdate: URL?, size: CGSize) {
+  guard let dir = verifiedUpdate ?? Bundle.main.url(forResource: "ios", withExtension: nil) else {
+    assertionFailure("Missing embedded ios folder")
+    return
+  }
+  root.loadBundle(at: dir, initialSize: size)
+}
+```
+
+This assumes the [iOS folder reference](/docs/guides/ios) in your host app.
+
+</Tab>
+<Tab value="Android">
+
+```kotlin
+fun loadScreen(root: BakeNativeRootView, verifiedUpdate: File?, widthDp: Float, heightDp: Float) {
+    if (verifiedUpdate != null) {
+        root.loadBundle(verifiedUpdate, widthDp, heightDp)
+    } else {
+        root.loadBundleFromAssets("bakenative/my-app", widthDp, heightDp)
+    }
+}
+```
+
+Import `java.io.File` and use the [Android asset prefix](/docs/guides/android) from your host app.
+
+</Tab>
+</Tabs>
+</Accordion>
+</Accordions>
+
+</Step>
+<Step>
+
+### Test rollback
+
+After launching with a verified update, clear the active version and relaunch.
+You should see the embedded screen again. Keep that copy available even after a successful update.
+
+</Step>
+</Steps>
+
+<Callout type="warn" title="A skipped snapshot is different from a rollback">
+  A mismatched snapshot can cause the app to start from bytecode with `bakedLoaded` set to `false`.
+  The host still needs to select the previous bundle to undo an update.
+</Callout>
+
+## Download only changed chunks [#zero-cascade-delta-ota]
+
+When a build produces `chunks/*.hbc`, compare file hashes with the previous release.
+Reuse identical chunks in the new directory and download changed files, including the new `app.hbc` and manifest.
+Stable logical IDs let unchanged chunks keep their filenames when another screen changes.
+
+## Group compatible releases [#the-ota-fingerprint]
+
+Record the native interface fingerprint when you build the original app.
+Store this file alongside the shipped package.
+
+```npm
+npx bake release fingerprint --target ios,android --write fingerprint.json
+```
+
+Compare it with the sources for a proposed update. Use the same target list for both commands.
+
+```npm
+npx bake release fingerprint --target ios,android --compare fingerprint.json
+```
+
+Fingerprints cover runtime requirements, permissions and the native APIs your app uses.
+Implementation-only changes can leave them unchanged. Use `--native-version` to force a new group or `--extra-source` to include additional files.
+
+### When Hermes changes [#rebuilding-for-a-new-hermes-version]
+
+If the native app changes Hermes bytecode versions, rebuild the bundle for that app and repeat the compatibility check.
+Keep serving the previous compatible build to older installations.

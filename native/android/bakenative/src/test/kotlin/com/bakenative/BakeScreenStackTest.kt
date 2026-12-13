@@ -1,0 +1,230 @@
+package com.bakenative
+
+import android.os.Bundle
+import android.os.Looper
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.Toolbar
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.transition.Fade
+import androidx.transition.Slide
+import androidx.transition.TransitionSet
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class BakeScreenStackTest {
+    private val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+    private val activity = controller.get()
+    private val container = FrameLayout(activity).also { activity.setContentView(it) }
+    private val first = FrameLayout(activity).also { container.addView(it) }
+    private val views = mutableMapOf<String, View>("bn-screen-0" to first)
+    private val popped = mutableListOf<String>()
+    private val entered = mutableListOf<String>()
+    private var headerPage: View? = null
+    private val stack = BakeScreenStack(
+        activity, container, views::get, popped::add, entered::add,
+        onPageChanged = { headerPage = it },
+    )
+    private val manager = activity.supportFragmentManager
+    private val main = shadowOf(Looper.getMainLooper())
+
+    private fun push(held: Boolean = true) {
+        val args = listOf("detail", "default", mapOf("context" to mapOf("postpone" to held)))
+        assertEquals(true, stack.call("push", args))
+        assertEquals(false, stack.call("push", args))
+        views["detail"] = View(activity).also { container.addView(it) }
+        main.idleFor(150, TimeUnit.MILLISECONDS)
+    }
+
+    @Test
+    fun toolbarFollowsTheVisiblePageEvenWhenThePreviousHeaderUpdates() {
+        BakeNativeRootView.skipNativeInitForTest = true
+        val root = try {
+            BakeNativeRootView(activity)
+        } finally {
+            BakeNativeRootView.skipNativeInitForTest = false
+        }
+        val toolbar = Toolbar(activity).apply { title = "Host" }
+        root.hostToolbar = toolbar
+        val trips = root.host.createView(10) as BakeHeaderView
+        val city = root.host.createView(10) as BakeHeaderView
+        first.addView(trips)
+        val detail = FrameLayout(activity).apply { addView(city) }
+        root.host.setCustomPayload(trips, 0, """{"title":"Trips"}""")
+        root.host.setCustomPayload(city, 0, """{"title":"City","rightItems":[{"id":"save","title":"Save"}]}""")
+        root.showScreenHeader(first)
+        assertEquals("Trips", toolbar.title)
+        root.showScreenHeader(detail)
+        root.host.setCustomPayload(trips, 0, """{"title":"Updated"}""")
+        assertEquals("City", toolbar.title)
+        assertSame(first, trips.parent)
+        val save = ArrayList<View>()
+        toolbar.findViewsWithText(save, "Save", View.FIND_VIEWS_WITH_TEXT)
+        assertTrue(save.single() is Button)
+        root.showScreenHeader(first)
+        assertEquals("Updated", toolbar.title)
+        save.clear()
+        toolbar.findViewsWithText(save, "Save", View.FIND_VIEWS_WITH_TEXT)
+        assertTrue(save.isEmpty())
+        root.showScreenHeader(FrameLayout(activity))
+        assertEquals("Host", toolbar.title)
+        root.destroy()
+    }
+
+    @Test
+    fun onlyReleaseAfterLayoutAndReturnTheOriginalViewOnSystemBack() {
+        push()
+        val detail = requireNotNull(manager.findFragmentByTag("detail"))
+        assertFalse(detail.isResumed)
+        assertSame(first, headerPage)
+        assertTrue(entered.isEmpty())
+        stack.call("startPostponedEnterTransition", emptyList())
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertEquals(Lifecycle.State.RESUMED, detail.lifecycle.currentState)
+        assertEquals(listOf("detail"), entered)
+        assertSame(views["detail"], detail.view)
+        assertSame(detail.view, headerPage)
+        activity.onBackPressedDispatcher.onBackPressed()
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertSame(first, manager.findFragmentByTag("bn-screen-0")?.view)
+        assertSame(first, headerPage)
+        assertEquals(listOf("detail"), popped)
+        assertFalse(activity.isFinishing)
+    }
+
+    @Test
+    fun customAndFallbackTemplatesApplyPerEdgeInBothDirections() {
+        val host = BakeScreenStack(activity, container, views::get, popped::add, entered::add, mapOf(
+            "default" to { BakeScreenTransition(enter = Fade().setDuration(170)) },
+            "sheet" to { args -> BakeScreenTransition(
+                enter = Slide().setDuration((args["duration"] as Number).toLong()),
+                popExit = Slide().setDuration(100),
+            ) },
+        ))
+        host.call("push", listOf("sheet", "sheet", mapOf("context" to mapOf("duration" to 240))))
+        views["sheet"] = View(activity).also { container.addView(it) }
+        main.idleFor(1, TimeUnit.SECONDS)
+        val sheet = requireNotNull(manager.findFragmentByTag("sheet"))
+        assertEquals(240L, (sheet.enterTransition as Slide).duration)
+        host.call("push", listOf("more", "unknown", emptyMap<String, Any>()))
+        views["more"] = View(activity).also { container.addView(it) }
+        main.idleFor(1, TimeUnit.SECONDS)
+        val more = requireNotNull(manager.findFragmentByTag("more"))
+        assertEquals(170L, (more.enterTransition as Fade).duration)
+        host.call("pop", emptyList())
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertEquals(100L, (sheet.returnTransition as Slide).duration)
+        assertEquals(listOf("sheet", "more"), entered)
+        assertEquals(listOf("more"), popped)
+    }
+
+    @Test
+    fun aSecondPushRestoresTheIntermediatePageBeforeTheRoot() {
+        push(held = false)
+        main.idleFor(1, TimeUnit.SECONDS)
+        val detail = requireNotNull(views["detail"])
+        assertEquals(true, stack.call("push", listOf("editor", "default", emptyMap<String, Any>())))
+        views["editor"] = View(activity).also { container.addView(it) }
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertEquals(2, manager.backStackEntryCount)
+        assertTrue(popped.isEmpty())
+        stack.call("pop", emptyList())
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertSame(detail, manager.findFragmentByTag("detail")?.view)
+        assertSame(detail, headerPage)
+        assertEquals(listOf("editor"), popped)
+        activity.onBackPressedDispatcher.onBackPressed()
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertSame(first, manager.findFragmentByTag("bn-screen-0")?.view)
+        assertSame(first, headerPage)
+        assertEquals(listOf("editor", "detail"), popped)
+    }
+
+    @Test
+    fun aNewRuntimeDoesNotRestoreFragmentsFromTheOldViewTree() {
+        push(held = false)
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertEquals(1, manager.backStackEntryCount)
+        val saved = Bundle()
+        controller.pause().saveInstanceState(saved).stop().destroy()
+        val restored = Robolectric.buildActivity(FragmentActivity::class.java).create(saved)
+        val host = restored.get()
+        val newRoot = FrameLayout(host).also { host.setContentView(it) }
+        BakeScreenStack(host, newRoot, { null }, popped::add)
+        restored.start().resume().visible()
+        main.idle()
+        assertEquals(0, host.supportFragmentManager.backStackEntryCount)
+        assertTrue(host.supportFragmentManager.fragments.isEmpty())
+        assertTrue(popped.isEmpty())
+    }
+
+    @Test
+    fun cachedImageCanReleaseBeforeTheDestinationCommits() {
+        val context = mapOf("sourceId" to "thumb", "destinationId" to "hero", "postpone" to true)
+        views["thumb"] = ImageView(activity).also { first.addView(it, 60, 40) }
+        stack.call("push", listOf("photo", "zoom", mapOf("context" to context)))
+        stack.call("startPostponedEnterTransition", emptyList())
+        val photo = FrameLayout(activity).also { container.addView(it) }
+        views["photo"] = photo
+        views["hero"] = ImageView(activity).also { photo.addView(it, 300, 240) }
+        main.idleFor(1, TimeUnit.SECONDS)
+        val fragment = requireNotNull(manager.findFragmentByTag("photo"))
+        assertTrue(fragment.sharedElementEnterTransition is TransitionSet)
+        assertTrue(fragment.isResumed)
+        assertEquals("photo", views["hero"]?.transitionName)
+        assertEquals("thumb", views["thumb"]?.transitionName)
+    }
+
+    @Test
+    fun lazyImageAppearingAfterTheFragmentMountsStillParticipatesInZoom() {
+        val context = mapOf("sourceId" to "thumb", "destinationId" to "hero", "postpone" to true)
+        views["thumb"] = ImageView(activity).also { first.addView(it, 60, 40) }
+        stack.call("push", listOf("photo", "zoom", mapOf("context" to context)))
+        val photo = FrameLayout(activity).also { container.addView(it) }
+        views["photo"] = photo
+        main.idleFor(150, TimeUnit.MILLISECONDS)
+        val fragment = requireNotNull(manager.findFragmentByTag("photo"))
+        assertFalse(fragment.isResumed)
+        views["hero"] = ImageView(activity).also { photo.addView(it, 300, 240) }
+        stack.call("startPostponedEnterTransition", emptyList())
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertTrue(fragment.isResumed)
+        assertEquals("photo", views["hero"]?.transitionName)
+    }
+
+    @Test
+    fun popWhileWaitingForAnImageCancelsExactlyOnce() {
+        push()
+        stack.call("pop", emptyList())
+        stack.call("startPostponedEnterTransition", emptyList())
+        main.idleFor(4, TimeUnit.SECONDS)
+        assertSame(first, manager.findFragmentByTag("bn-screen-0")?.view)
+        assertSame(first, headerPage)
+        assertEquals(listOf("detail"), popped)
+        assertEquals(0, manager.backStackEntryCount)
+    }
+
+    @Test
+    fun missingImageCallbackCannotPermanentlyBlockNavigation() {
+        push()
+        main.idleFor(4, TimeUnit.SECONDS)
+        assertTrue(manager.findFragmentByTag("detail")?.isResumed == true)
+        stack.call("pop", emptyList())
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertEquals(listOf("detail"), popped)
+    }
+}

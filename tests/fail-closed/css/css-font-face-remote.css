@@ -1,0 +1,2 @@
+/* expect: css-font-face-remote */
+@font-face { font-family: Brand; src: url(https://fonts.example.com/brand.woff2) format("woff2"); }

@@ -1,0 +1,33 @@
+//! BakeNative Signal Engine mutable-tree core (`bake-core`).
+//!
+//! Combines:
+//! - Stable-address `Box<Node>` tree with atomic refcounts & thread-safe `release_queue`
+//! - Vendored Taffy 0.16.0 layout (`disable_rounding()`, 13 Blink patches) + fixed-box `<Text>` skip
+//! - Numeric `StyleKey` fast path (RN + Web) + zero-clone `bake-css` cascade (inline wins)
+//! - Extensible `CustomView(type_id)` registry (charts, video, SVG, controls, native views)
+//! - Binary `.baked` (`BN2B`) fail-closed reader/writer
+//! - Controls, popovers/dialogs/anchor positioning, sticky, a11y, motion, 2D hit-testing & focus
+
+#![allow(unsafe_op_in_unsafe_fn)]
+
+pub mod a11y;
+pub mod baked;
+pub mod controls;
+pub mod css_bridge;
+pub mod custom_view;
+pub mod doc;
+pub mod events;
+pub mod ffi;
+pub mod layout;
+pub mod motion;
+pub mod node;
+mod node_release;
+pub mod overlay;
+pub mod screen;
+pub mod sticky;
+pub mod style;
+pub mod style_keys;
+pub mod table;
+pub mod tags;
+#[cfg(feature = "url-ffi")]
+pub mod url_ffi;

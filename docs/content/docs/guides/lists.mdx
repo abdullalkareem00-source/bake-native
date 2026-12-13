@@ -1,0 +1,179 @@
+---
+title: Render large lists efficiently
+description: Use List in React or Octane to show thousands of rows. Give the list its own scroll area or let the whole page scroll.
+---
+
+<Availability scope="renderer" />
+
+**Use `List` for long, vertical lists with equal-height rows.** Choose which part of the screen should scroll.
+
+| What should scroll? | How to set it up |
+| --- | --- |
+| [Only the list](#native-recycler-lists), with the title staying in place | Give `List` a height. |
+| [The whole page](#page-scroll-lists), including the title | Leave `style` off `List`. |
+
+## Scroll only the list [#native-recycler-lists]
+
+Replace the root component in a [starter app](/docs/quick-start). The list below shows six 48-pixel rows at a time.
+
+| Platform | What scrolls inside the 288-pixel area |
+| --- | --- |
+| iOS | A native `UICollectionView` |
+| Android | A native `RecyclerView` |
+| macOS and Windows | A GPUI list |
+| Web | A scrollable element |
+
+<FrameworkTabs label="Contacts">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+import { List } from '@bake-native/react';
+
+const names = Array.from({ length: 1000 }, (_, i) => 'Contact ' + (i + 1));
+
+export default function App() {
+  return (
+    <>
+      <h2>Contacts</h2>
+      <List
+        style={{ height: 288 }}
+        data={names}
+        itemHeight={48}
+        renderItem={({ item, index }) => (
+          <div style={{ height: 48, paddingLeft: 12 }}>{item}{index === 0 ? ' (you)' : ''}</div>
+        )}
+      />
+    </>
+  );
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+import { List } from '@bake-native/octane';
+
+const names = Array.from({ length: 1000 }, (_, i) => 'Contact ' + (i + 1));
+
+export function App() @{
+  <>
+    <h2>Contacts</h2>
+    <List
+      style={{ height: '288px' }}
+      data={names}
+      itemHeight={48}
+      renderItem={({ item, index }) => (
+        <div style={{ height: '48px', paddingLeft: '12px' }}>{item}{index === 0 ? ' (you)' : ''}</div>
+      )}
+    />
+  </>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+[Run the example](/docs/quick-start#run-the-counter) on a phone, a desktop or in a browser.
+Swipe or scroll inside the list until **Contact 1000** appears. **Contacts** should stay in place.
+
+![React and Octane in Chromium with the Contacts heading above the last six rows](/images/list-contacts-web.webp)
+
+The callback receives one object. `item` is the entry in `data`, and `index` starts at zero.
+Only the first contact should show **(you)**, even after scrolling to the end and back.
+
+## Scroll with the page [#page-scroll-lists]
+
+Remove the `style` prop from `List` in the example above. Keep the height on each row.
+Scroll again and the title moves offscreen with the first contact.
+
+<Callout title="Why does the title stay in place?">
+  Setting any `style` object on `List`, even an empty one, selects an independent scroll area by default.
+  Put page spacing on a wrapper instead.
+</Callout>
+
+`List` renders a small set of rows near the visible area and reuses them as you scroll. This is called virtualization.
+
+<Callout type="warn" title="Keep the row height constant">
+  Include padding, borders and separators in `itemHeight`. Use a single column with equal-height rows.
+  For a list inside another scrolling container, give the list its own height.
+</Callout>
+
+## Show a short horizontal row [#horizontal]
+
+Import `ScrollView` and `Text` from `@bake-native/react` or `@bake-native/octane`.
+Give each card a width. This renders every child, so use it for short rows.
+
+```tsx
+<ScrollView horizontal style={{ height: 64 }} contentContainerStyle={{ display: 'flex', gap: 8 }}>
+  <Text style={{ width: 180, flexShrink: 0 }}>Recent</Text>
+  <Text style={{ width: 180, flexShrink: 0 }}>Favorites</Text>
+  <Text style={{ width: 180, flexShrink: 0 }}>Nearby</Text>
+</ScrollView>
+```
+
+## Keep state with the item [#keep-state-with-the-item]
+
+Store selections, drafts and expanded flags outside the row, keyed by a stable item ID.
+A row can show different items as you scroll. In Octane the row component stays mounted, so local state can move to another contact.
+
+## List props [#list-props]
+
+Keep the default `initialCount` unless you need to tune rendering. For a native list with its own height, allow enough rows to cover the viewport, including partially visible rows.
+Larger `overscan` values can keep more rows in memory.
+
+<TypeTable id="list-options" type={{
+  data: { type: 'readonly Item[]', required: true, description: 'The rows to display. Use an empty array while loading.' },
+
+  itemHeight: { type: 'number', required: true, description: 'Height in pixels of one complete row. Use a positive number known at build time.' },
+
+  renderItem: { type: '({ item, index }) => JSX', required: true, description: 'Render a single row using its value and zero-based index.' },
+
+  style: { type: 'object', description: 'Set a height for independent scrolling or omit for page scrolling.' },
+
+  initialCount: { type: 'number', default: '24', description: 'Initial row count before measurement. For a native list with a height, this sets the reusable row count, capped by the data length.' },
+
+  overscan: { type: 'number', default: '1', description: 'Extra viewports around the visible rows. Applies to page scrolling and all web lists. Has no effect on a fixed-height native list.' },
+}} />
+
+<Accordions type="single">
+<Accordion title="Customize row keys and reuse in React">
+
+Use `keyExtractor` to identify each item when a row component is remounted.
+
+```tsx
+<List
+  data={names}
+  itemHeight={48}
+  keyExtractor={(name) => name}
+  renderItem={({ item }) => <div style={{ height: 48 }}>{item}</div>}
+/>
+```
+
+This example uses unique names. For real contacts, use a stable ID string as the key.
+
+Pass `recycleItems` to keep a row component mounted across items. This bypasses `keyExtractor`.
+
+Use `recycleViews={false}` on a page-scrolling list to recreate native views when the item changes.
+These three options are specific to React.
+
+</Accordion>
+<Accordion title="Use a native recycler with a custom renderer entry">
+
+For a custom signal host, import `List` from `@bake-native/react/signal`.
+Pass `data`, `itemHeight` and `renderItem`. Use `poolSize` to limit the number of reusable row slots.
+
+In Octane, import `createOctaneSignalAdapter` from `@bake-native/octane/signal`.
+Call the adapter's `list({ data, itemHeight, poolSize, renderSlot })`.
+Each `renderSlot(indexSignal, data, slotIndex)` receives a changing row index and a fixed slot index.
+
+Both pools default to 20 slots, capped at the number of items.
+
+</Accordion>
+</Accordions>
+
+## Compare scrolling performance
+
+<CoinListChart device="iphone12" />
+
+See the [benchmark setup](/docs/concepts/comparison) before comparing these measurements with your app.

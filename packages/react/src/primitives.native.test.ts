@@ -1,0 +1,417 @@
+// node --test packages/react/src/primitives.native.test.ts
+//
+// The primitives on a native target. primitives.css carries the View and Text defaults there, so
+// an element sends only its own style (primitives.test.ts covers the web, where they are inline).
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+
+// The build defines the target; primitives.js reads it when it loads.
+globalThis.__BAKE_TARGET__ = 'ios';
+const { createElement: h, createRef, useState } = await import('react');
+const { reactRenderer } = await import('./native-reconciler.js');
+const { Pressable, SafeAreaView, Text, View } = await import('./primitives.js');
+const { CustomView, Switch, TextInput, defineCustomView } = await import('./components.js');
+const { createMockHost, createSignalSession } = await import('@bake-native/core/host');
+const { StyleSheet, hostStyle, styleKind } = await import('./style.js');
+
+function nativeRoot(classify = (name) => name === 'onClick' && { type: 'click', priority: 'discrete' }) {
+  const batches = [];
+  const root = reactRenderer.createRoot({
+    id: 'native',
+    events: { classify },
+    updates: { classify: () => 'update' },
+    getPublicInstance: (_, id) => ({ id }),
+    prepareBatch: (_container, batch) => ({ apply: () => batches.push(batch) }),
+  });
+  return { root, batches };
+}
+const created = (batch) =>
+  batch.commands.filter((c) => c.op === 'create' && c.type !== '#text').map((c) => [c.type, c.props]);
+
+test('SafeAreaView adds only the requested insets after resolving RN padding', () => {
+  const { root, batches } = nativeRoot();
+  const ref = createRef<any>();
+  root.render(
+    () => [
+      h(SafeAreaView, { key: 'all' }),
+      h(SafeAreaView, { key: 'none', edges: [], style: { paddingTop: 4 } }),
+      h(SafeAreaView, { key: 'top', edges: ['top'], style: { padding: 8 } }),
+      h(SafeAreaView, { key: 'right', edges: ['right'], style: [{ paddingHorizontal: 8 }, { paddingRight: '10%' }] }),
+      h(SafeAreaView, { key: 'bottom', edges: ['bottom'], style: { paddingVertical: 6 } }),
+      h(SafeAreaView, { key: 'left', edges: ['left'], ref, testID: 'card', accessibilityLabel: 'Card' }),
+    ],
+    {},
+  );
+  assert.deepEqual(created(batches[0]), [
+    [
+      'bake-container',
+      {
+        style: {
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingRight: 'env(safe-area-inset-right)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+          paddingLeft: 'env(safe-area-inset-left)',
+        },
+      },
+    ],
+    ['bake-container', { style: { paddingTop: 4 } }],
+    [
+      'bake-container',
+      {
+        style: {
+          paddingTop: 'calc(env(safe-area-inset-top) + 8px)',
+          paddingRight: 8,
+          paddingBottom: 8,
+          paddingLeft: 8,
+        },
+      },
+    ],
+    ['bake-container', { style: { paddingRight: 'calc(env(safe-area-inset-right) + 10%)', paddingLeft: 8 } }],
+    ['bake-container', { style: { paddingTop: 6, paddingBottom: 'calc(env(safe-area-inset-bottom) + 6px)' } }],
+    [
+      'bake-container',
+      {
+        style: { isolation: 'isolate', paddingLeft: 'env(safe-area-inset-left)' },
+        'data-testid': 'card',
+        'aria-label': 'Card',
+      },
+    ],
+  ]);
+  assert.equal(typeof ref.current?.setTransform, 'function');
+  root.dispose();
+  assert.equal(ref.current, null);
+});
+
+test('View and Text send their own style and no defaults', () => {
+  const styles = StyleSheet.create({ row: { flexDirection: 'row', padding: 4 }, title: { fontSize: 16 } });
+  const { root, batches } = nativeRoot();
+  root.render(
+    () =>
+      h(
+        View,
+        { className: 'card', nativeID: 'card' },
+        h(
+          View,
+          { style: styles.row },
+          h(Text, { style: styles.title }, 'Title ', h(Text, { style: { fontWeight: 'bold' } }, 'bold')),
+        ),
+        h(View, { style: [{ width: 10 }, false, { opacity: 0.5 }] }),
+        h(Text, null, 'plain'),
+      ),
+    {},
+  );
+  assert.deepEqual(created(batches[0]), [
+    ['bake-container', { className: 'card', id: 'card' }],
+    [
+      'bake-container',
+      { style: { flexDirection: 'row', paddingTop: 4, paddingRight: 4, paddingBottom: 4, paddingLeft: 4 } },
+    ],
+    ['bake-text', { style: { fontSize: '1rem' } }],
+    // A Text inside a Text is the same host element: primitives.css tells them apart.
+    ['bake-text', { style: { fontWeight: 'bold' } }],
+    ['bake-container', { style: { width: 10, opacity: 0.5 } }],
+    ['bake-text', {}],
+  ]);
+  root.dispose();
+});
+
+test('a View with a ref adds its stacking context; Pressable keeps its defaults inline', () => {
+  const { root, batches } = nativeRoot();
+  root.render(
+    () =>
+      h(
+        View,
+        null,
+        h(View, { ref: createRef(), style: { width: 10 } }),
+        h(Pressable, { style: { borderRadius: 4 } }, 'Go'),
+      ),
+    {},
+  );
+  const [, [, written], [type, button]] = created(batches[0]);
+  assert.deepEqual(written, { style: { isolation: 'isolate', width: 10 } });
+  assert.equal(type, 'button');
+  assert.deepEqual(button.style, {
+    boxSizing: 'border-box',
+    display: 'flex',
+    flexDirection: 'column',
+    flexShrink: 0,
+    alignContent: 'flex-start',
+    position: 'relative',
+    minHeight: 0,
+    minWidth: 0,
+    borderStyle: 'solid',
+    borderWidth: 0,
+    appearance: 'none',
+    backgroundColor: 'transparent',
+    borderRadius: 4,
+    textAlign: 'start',
+    paddingTop: 0,
+    paddingRight: 0,
+    paddingBottom: 0,
+    paddingLeft: 0,
+  });
+  root.dispose();
+});
+
+test('a StyleSheet.create style is frozen and converted once for each primitive', () => {
+  const styles = StyleSheet.create({ card: { flex: 1, padding: 4, paddingHorizontal: 8 }, title: { fontSize: 18 } });
+  assert.ok(Object.isFrozen(styles.card));
+  assert.throws(() => {
+    styles.card.padding = 12;
+  }, TypeError);
+  const view = styleKind('View'),
+    text = styleKind('Text');
+  const card = hostStyle(view, styles.card);
+  assert.deepEqual(card, {
+    paddingTop: 4,
+    paddingRight: 8,
+    paddingBottom: 4,
+    paddingLeft: 8,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+  });
+  assert.equal(hostStyle(view, styles.card), card);
+  // Another primitive checks the style for itself: a Text-only property on a View still fails.
+  assert.deepEqual(hostStyle(text, styles.title), { fontSize: '1.125rem' });
+  assert.throws(
+    () => hostStyle(view, styles.title),
+    /Unsupported View style "fontSize". Apply this property to a Text child\./,
+  );
+  // A style the sheet did not make is converted on each render, with what it holds then.
+  const inline = { width: 10 };
+  assert.notEqual(hostStyle(view, inline), hostStyle(view, inline));
+  inline.width = 20;
+  assert.deepEqual(hostStyle(view, inline), { width: 20 });
+  assert.equal(hostStyle(view, undefined), undefined);
+});
+
+test('a render that changes nothing of a view sends nothing for it', async () => {
+  const styles = StyleSheet.create({ row: { flexDirection: 'row' } });
+  const { root, batches } = nativeRoot();
+  let count;
+  function Screen() {
+    const [n, setN] = useState(0);
+    count = setN;
+    return h(
+      View,
+      { className: 'screen' },
+      h(View, { style: styles.row }, h(Text, { style: { fontSize: 16 } }, 'Count')),
+      h(Text, null, String(n)),
+    );
+  }
+  root.render(Screen, {});
+  root.runInput(() => count(1));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(
+    batches
+      .slice(1)
+      .flatMap((batch) => batch.commands)
+      .map((c) => [c.op, c.props]),
+    [['update', { value: '1' }]],
+  );
+  root.dispose();
+});
+
+test('unsupported input fails on a native target as on the web', () => {
+  const { root } = nativeRoot();
+  assert.throws(
+    () => root.render(() => h(View, { style: { fontSize: 22 } }), {}),
+    /Unsupported View style "fontSize". Apply this property to a Text child\./,
+  );
+  assert.throws(
+    () => root.render(() => h(Text, { style: { margin: 'wide' } }, 'x'), {}),
+    /Unsupported value for style "margin"/,
+  );
+  assert.throws(() => root.render(() => h(Text, { ref: createRef() }, 'x'), {}), /ref/);
+  assert.throws(() => root.render(() => h(View, { onPress() {} }), {}), /onPress/);
+  root.dispose();
+  // `bake build` calls these in the place of the components (host-calls.ts). A view it read in
+  // full is checked first, by the same function, and then hands React its props.
+  assert.throws(() => View.$$bakeHost({ style: { fontSize: 22 } }), /Unsupported View style "fontSize"/);
+  assert.throws(() => View.$$bakeAsWritten({ style: { width: 'wide' } }), /Unsupported value for style "width"/);
+  assert.throws(() => View.$$bakeAsWritten({ className: 5 }), /className/);
+  assert.throws(
+    () => Text.$$bakeAsWritten({ style: { color: 10n }, children: 'x' }),
+    /Unsupported value for style "color"/,
+  );
+  const props = { className: 'card', style: { width: 10, opacity: 0.5 }, children: 'x' };
+  assert.equal(View.$$bakeAsWritten(props), props);
+  // A value the adapter supports and leaves out (`null`) takes the conversion, in a checked
+  // bundle as in a release bundle, so both render the same element.
+  assert.deepEqual(View.$$bakeAsWritten({ style: { width: 10, height: null } }), { style: { width: 10 } });
+});
+
+test('TextInput and Switch bind native DOM events (input, submit, change) and unwrap RN callbacks', () => {
+  const { root, batches } = nativeRoot((name) =>
+    /^on[A-Z]/.test(name) ? { type: name.slice(2).toLowerCase(), priority: 'discrete' } : null,
+  );
+  const texts: string[] = [];
+  const changes: string[] = [];
+  const submits: string[] = [];
+  const switches: boolean[] = [];
+
+  root.render(
+    () =>
+      h(
+        View,
+        null,
+        h(TextInput, {
+          testID: 'pair-input',
+          value: '',
+          keyboardType: 'url',
+          returnKeyType: 'go',
+          onChangeText: (text: string) => texts.push(text),
+          onChange: (e: any) => changes.push(String(e?.target?.value ?? '')),
+          onSubmitEditing: (e: any) => submits.push(String(e?.nativeEvent?.text ?? '')),
+        }),
+        h(Switch, {
+          testID: 'fast-switch',
+          value: true,
+          onValueChange: (next: boolean) => switches.push(next),
+        }),
+      ),
+    {},
+  );
+
+  const commands = batches[0].commands;
+  const inputCreate = commands.find((c) => c.op === 'create' && c.props?.['data-testid'] === 'pair-input');
+  const switchCreate = commands.find((c) => c.op === 'create' && c.props?.['data-testid'] === 'fast-switch');
+  assert.equal(inputCreate.type, 'bake-textinput');
+  assert.equal(inputCreate.props.keyboardType, 'url');
+  assert.equal(inputCreate.props.returnKeyType, 'go');
+  assert.equal(switchCreate.type, 'bake-switch');
+  assert.equal(switchCreate.props.checked, true);
+  assert.equal(switchCreate.props.value, true);
+
+  const inputEvents = commands.filter((c) => c.op === 'event' && c.id === inputCreate.id);
+  const switchEvents = commands.filter((c) => c.op === 'event' && c.id === switchCreate.id);
+  assert.deepEqual(
+    inputEvents.map((e) => e.type).sort(),
+    ['input', 'submit'],
+  );
+  assert.deepEqual(
+    switchEvents.map((e) => e.type),
+    ['change'],
+  );
+
+  const inputListener = inputEvents.find((e) => e.type === 'input').listener.id;
+  const submitListener = inputEvents.find((e) => e.type === 'submit').listener.id;
+  const switchListener = switchEvents.find((e) => e.type === 'change').listener.id;
+
+  root.dispatchEvent(inputListener, { type: 'input', target: { value: 'codex-relay://pair' } });
+  root.dispatchEvent(submitListener, { type: 'submit', target: { value: 'codex-relay://pair' } });
+  root.dispatchEvent(switchListener, { type: 'change', target: { checked: false } });
+
+  assert.deepEqual(texts, ['codex-relay://pair']);
+  assert.deepEqual(changes, ['codex-relay://pair']);
+  assert.deepEqual(submits, ['codex-relay://pair']);
+  assert.deepEqual(switches, [false]);
+  root.dispose();
+});
+
+test('a host-defined view sends only named props and delivers the selected detail to its current callback', () => {
+  const bn = createMockHost();
+  const session = createSignalSession(bn);
+  const { root, batches } = nativeRoot(
+    (name) => name === 'onCustomEvent' && { type: 'customevent', priority: 'discrete' },
+  );
+  const GreetingView = defineCustomView({ name: 'GreetingView', props: ['text'], events: ['select'] });
+  const selected = [];
+  const element = (id) => ({ id });
+  function render(text) {
+    root.render(
+      () =>
+        h(GreetingView, {
+          text,
+          testID: 'greeting',
+          privateValue: 'local',
+          onSelect: (detail) => selected.push([text, detail]),
+          onDelete: () => assert.fail('not an exposed event'),
+        }),
+      {},
+    );
+    for (const batch of batches.splice(0)) session.applyBatch(batch, root, element);
+    const view = bn.root().children[0];
+    assert.equal(view.customTypeId, GreetingView.customTypeId);
+    assert.deepEqual(JSON.parse(view.customPayload), { text });
+    session.dispatchFromNative(root, element, null, bn.key(view), 'delete', 0, '{}');
+    session.dispatchFromNative(root, element, null, bn.key(view), 'select', 0, '{"text":"native"}');
+  }
+  render('before');
+  render('after');
+  assert.deepEqual(selected, [
+    ['before', { text: 'native' }],
+    ['after', { text: 'native' }],
+  ]);
+  root.dispose();
+});
+
+test('CustomView delivers native custom events (barcodeScanned, permission) through signal-driver + native-reconciler', () => {
+  const bn = createMockHost();
+  const prevBn = globalThis.__bn;
+  globalThis.__bn = bn;
+  try {
+    const session = createSignalSession(bn);
+    const { root, batches } = nativeRoot((name) => {
+      if (name === 'onCustomEvent') return { type: 'customevent', priority: 'discrete' };
+      return null;
+    });
+    const events: Array<{ type: string; detail: any }> = [];
+
+    root.render(
+      () =>
+        h(CustomView, {
+          customTypeId: 201,
+          customPayload: { active: true, facing: 'back' },
+          onCustomEvent: (e: any) => events.push({ type: e.type, detail: e.detail }),
+        }),
+      {},
+    );
+
+    const elementFn = (id: number) => ({ id });
+    for (const batch of batches) {
+      session.applyBatch(batch, root, elementFn);
+    }
+
+    const camNode = bn.root().children[0];
+    assert.equal(camNode.customTypeId, 201);
+    assert.ok(
+      camNode.handlers !== 0,
+      'CustomView with onCustomEvent must register a non-zero handler mask so Android/iOS bind nodePtr',
+    );
+
+    const key = bn.key(camNode);
+    assert.equal(
+      session.dispatchFromNative(
+        root,
+        elementFn,
+        null,
+        key,
+        'barcodeScanned',
+        0,
+        JSON.stringify({ type: 'qr', data: 'codex-relay://pair?serverUrl=https://relay.test' }),
+      ),
+      1,
+    );
+    assert.equal(
+      session.dispatchFromNative(
+        root,
+        elementFn,
+        null,
+        key,
+        'permission',
+        0,
+        JSON.stringify({ granted: true, status: 'granted', canAskAgain: true }),
+      ),
+      1,
+    );
+    assert.deepEqual(events, [
+      { type: 'barcodeScanned', detail: { type: 'qr', data: 'codex-relay://pair?serverUrl=https://relay.test' } },
+      { type: 'permission', detail: { granted: true, status: 'granted', canAskAgain: true } },
+    ]);
+    root.dispose();
+  } finally {
+    globalThis.__bn = prevBn;
+  }
+});

@@ -1,0 +1,13 @@
+[package]
+name = "bake-css"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "BakeNative CSS engine: WebKit-modeled cascade, computed values and StyleBinary (port of BakeNativeCSS)"
+publish = false
+
+[lib]
+name = "bake_css"
+path = "src/lib.rs"
+
+[dependencies]

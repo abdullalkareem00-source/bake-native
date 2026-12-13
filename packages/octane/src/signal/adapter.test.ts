@@ -1,0 +1,114 @@
+import { test } from 'vitest';
+import assert from 'node:assert/strict';
+
+import { createMockHost, STYLE_KEY, TAG_ID } from '@bake-native/core/host';
+import { createOctaneSignalAdapter } from '@bake-native/octane/signal';
+
+test('Octane direct adapter: fine-grained signal writes directly to Node with viewsCreatedOnAdopt === 0', () => {
+  // Phase 1: Bake pass
+  const bakerBn = createMockHost();
+  const baker = createOctaneSignalAdapter(bakerBn);
+
+  function buildApp(adapter) {
+    const label = adapter.createSignal('Price: $100');
+    const offset = adapter.createSignal({ tx: 0, ty: 0 });
+    const alpha = adapter.createSignal(1.0);
+    const active = adapter.createSignal(false);
+
+    const tree = adapter.hydrateRoot(() =>
+      adapter.element(
+        'View',
+        {
+          style: () => [{ flex: 1 }, active() && { backgroundColor: '#111827' }],
+          transform: offset,
+          opacity: alpha,
+        },
+        () => [
+          adapter.element('Text', {
+            style: { width: 120, height: 22 },
+            text: label,
+            onPress: () => label.set('Price: $105'),
+          }),
+        ],
+      ),
+    );
+    return { tree, label, offset, alpha, active };
+  }
+
+  buildApp(baker);
+  assert.equal(bakerBn._stats.nodesCreated, 2);
+
+  // Phase 2: Hydrate against baked tree -> viewsCreatedOnAdopt MUST be 0!
+  const liveBn = createMockHost({ initialTree: bakerBn.root() });
+  const live = createOctaneSignalAdapter(liveBn);
+  const { tree, label, offset, alpha } = buildApp(live);
+
+  assert.equal(tree.hydrated, true);
+  assert.equal(liveBn._stats.nodesCreated, 0, 'Octane hydration must create 0 views');
+
+  // Phase 3: Direct signal updates bypass tree diff & BakeBuffer
+  const viewNode = bakerBn.root().children[0];
+  const txtNode = viewNode.children[0];
+
+  label.set('Price: $102');
+  assert.equal(txtNode.text, 'Price: $102');
+
+  offset.set({ tx: 24, ty: 8 });
+  assert.deepEqual(viewNode.transform, [1, 0, 0, 1, 24, 8]);
+  assert.ok(liveBn._stats.transformCalls >= 2);
+
+  alpha.set(0.5);
+  assert.equal(viewNode.directOpacity, 0.5);
+
+  // Event dispatch triggers signal
+  assert.equal(live.dispatch(liveBn.key(txtNode), 'press', 0), true);
+  assert.equal(txtNode.text, 'Price: $105');
+  assert.equal(liveBn._stats.nodesCreated, 0);
+});
+
+test('Octane list binds recycled slots directly via signals', () => {
+  const bn = createMockHost();
+  const adapter = createOctaneSignalAdapter(bn);
+  const items = Array.from({ length: 1000 }, (_, i) => `Coin ${i}`);
+
+  adapter.hydrateRoot(() =>
+    adapter.list({
+      data: items,
+      itemHeight: 64,
+      poolSize: 16,
+      renderSlot: (rowSignal, data) => {
+        const txtSig = adapter.createSignal(data[rowSignal()]);
+        rowSignal.subscribe((idx) => txtSig.set(data[idx]));
+        return adapter.element('Text', { text: txtSig, style: { width: 120, height: 20 } });
+      },
+    }),
+  );
+
+  const listNode = bn.root().children[0];
+  assert.equal(listNode.children.length, 16);
+  assert.equal(listNode.styles.get(STYLE_KEY.listItemCount).value, 1000);
+  const slot2Text = listNode.children[2].children[0];
+  assert.equal(slot2Text.text, 'Coin 2');
+
+  // Native recycler binds slot 2 -> row 420
+  assert.equal(adapter.dispatch(bn.key(listNode), 'bind', 2 * 16777216 + 420), true);
+  assert.equal(slot2Text.text, 'Coin 420');
+});
+
+test('Octane keeps the adopted parent when a new sibling precedes a retained button and a stale tail disappears', () => {
+  const host = createMockHost();
+  function mount(tags: string[]) {
+    const app = createOctaneSignalAdapter(host);
+    app.hydrateRoot(() => app.element('View', {}, () => tags.map((tag) => app.element(tag))));
+  }
+  mount(['button', 'section']);
+  const parent = host.root().children[0];
+  const button = parent.children[0];
+  host.setHydrationTree(host.root());
+  mount(['span', 'button']);
+  assert.equal(host.root().children[0], parent);
+  assert.equal(parent.children.length, 2);
+  assert.equal(parent.children[0].kind, TAG_ID.span);
+  assert.equal(parent.children[1], button);
+  assert.equal(host._stats.nodesCreated, 4);
+});

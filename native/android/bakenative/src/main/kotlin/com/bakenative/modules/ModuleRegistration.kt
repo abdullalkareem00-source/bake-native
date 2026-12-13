@@ -1,0 +1,52 @@
+package com.bakenative.modules
+
+import com.bakenative.BakeNativeRootView
+
+// The root view passes structured values both ways: arguments arrive as lists, maps and primitives.
+internal class PromiseHandle(private val resolveValue: (Any?) -> Unit, private val rejectError: (String) -> Unit) {
+    fun resolve(value: Any?) = resolveValue(if (value == Unit) null else value)
+    fun reject(error: Throwable) {
+        val failure = BakeNativeModuleError.from(error)
+        rejectError(failure.code + ": " + failure.message)
+    }
+}
+
+internal fun BakeNativeRootView.installGeneratedModule(
+    module: BakeNativeModule,
+    subscriptions: MutableMap<String, BakeNativeSubscription>,
+) {
+    val members = module.members().associateBy { it.name }
+    // Compute each constant once. A throwing getter must not abort setup before JS can catch it.
+    val constants = mutableMapOf<String, Any?>()
+    val failures = mutableMapOf<String, BakeNativeModuleError>()
+    for ((key, member) in members) {
+        val get = member.value ?: continue
+        try {
+            constants[key] = get()
+        } catch (error: Throwable) {
+            if (error is VirtualMachineError || error is ThreadDeath) throw error
+            failures[key] = BakeNativeModuleError.from(error)
+        }
+    }
+    registerModuleConstants(module.name, constants)
+    registerFailedConstants(module.name, failures.keys)
+    registerModule(module.name) { method, args ->
+        failures[method]?.let { throw it }
+        val member = members[method] ?: throw BakeNativeModuleError("E_UNKNOWN_FUNCTION", method)
+        when {
+            member.call != null -> member.call.invoke(args) ?: Unit
+            member.subscribe != null -> {
+                val path = module.name + "." + method
+                subscriptions.remove(path)?.cancel()
+                if (args.firstOrNull() == true) {
+                    subscriptions[path] = member.subscribe.invoke { value -> post { sendEvent(path, value) } }
+                }
+                Unit
+            }
+            else -> null
+        }
+    }
+    registerAsyncModule(module.name) { method, args, resolve, reject ->
+        checkNotNull(members.getValue(method).callAsync)(args, PromiseHandle(resolve, reject))
+    }
+}

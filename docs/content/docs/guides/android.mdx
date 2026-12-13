@@ -1,0 +1,140 @@
+---
+title: Android with Views or Compose
+description: Load a BakeNative bundle in an activity or Jetpack Compose and release it when the screen closes.
+---
+
+<Availability scope="core" targets="android" />
+
+```npm
+npx bake build --target android
+```
+
+Run this in your [BakeNative project](/docs/quick-start). Start with a screen that needs no custom native modules.
+
+Copy the **contents** of `dist/android/` to `app/src/main/assets/bakenative/my-app/` in the host app.
+Check that `app.hbc` sits directly inside `my-app/`.
+
+## Link the runtime
+
+Use your team's [Maven repository](/docs/guides/binary-distribution#android-aar) or a local build.
+Replace the example path and version with the ones you use. Keep your existing repositories and dependencies.
+
+```kotlin title="settings.gradle.kts"
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url = uri("/path/to/bakenative/build/maven") }
+    }
+}
+```
+
+```kotlin title="app/build.gradle.kts"
+android {
+    compileSdk = 37
+    defaultConfig { minSdk = 29 }
+}
+dependencies {
+    implementation("com.bakenative:bakenative:0.0.1")
+}
+```
+
+Sync Gradle. Use an emulator or phone with an architecture supported by the runtime AAR.
+
+## Open the screen [#jetpack-compose]
+
+<Tabs items={['Activity', 'Jetpack Compose']}>
+<Tab value="Activity">
+
+Add the activity to your app package and declare it in `AndroidManifest.xml`.
+
+```kotlin title="CheckoutActivity.kt"
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
+import com.bakenative.BakeNativeRootView
+
+class CheckoutActivity : ComponentActivity() {
+    private lateinit var root: BakeNativeRootView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        root = BakeNativeRootView(this)
+        setContentView(root)
+        root.initialProps = mapOf("user" to "ada")
+        root.onMetricsUpdated = { metrics ->
+            android.util.Log.i("Checkout", "New views: " + metrics.viewsCreatedOnAdopt)
+        }
+        val dm = resources.displayMetrics
+        root.loadBundleFromAssets(
+            "bakenative/my-app", dm.widthPixels / dm.density, dm.heightPixels / dm.density
+        )
+        onBackPressedDispatcher.addCallback(this) {
+            if (!root.handleBackPress()) finishAfterTransition()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        root.onTrimMemory()
+    }
+
+    override fun onDestroy() {
+        root.destroy()
+        super.onDestroy()
+    }
+}
+```
+
+```xml title="Inside the application element"
+<activity android:name=".CheckoutActivity" android:exported="false" />
+```
+
+From your existing activity, call `startActivity(android.content.Intent(this, CheckoutActivity::class.java))`.
+
+</Tab>
+<Tab value="Jetpack Compose">
+
+Call `CheckoutScreen()` from your existing destination. Compose owns the view's lifetime.
+
+```kotlin title="CheckoutScreen.kt"
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import com.bakenative.BakeNativeRootView
+
+@Composable
+fun CheckoutScreen() {
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { context ->
+            val dm = context.resources.displayMetrics
+            BakeNativeRootView(context).apply {
+                initialProps = mapOf("user" to "ada")
+                loadBundleFromAssets(
+                    "bakenative/my-app", dm.widthPixels / dm.density, dm.heightPixels / dm.density
+                )
+            }
+        },
+        onRelease = { it.destroy() },
+        onReset = null
+    )
+}
+```
+
+</Tab>
+</Tabs>
+
+Open Checkout. Confirm that the screen responds to taps and that images appear.
+If images are missing, check the asset prefix and copy the entire bundle again.
+
+<Callout type="info" title="When the host handles system bars">
+  Pass the remaining insets to `setSafeAreaInsets(top, right, bottom, left)` in dp.
+  For a card inside a scrolling parent, [measure the content height](/docs/guides/brownfield#embedded-views-height-from-content).
+</Callout>
+
+<Cards>
+  <Card title="Send data between screens" href="/docs/guides/brownfield#example-an-order-screen" description="Pass initial values and register callbacks before loading." />
+  <Card title="Export a feature AAR" href="/docs/guides/binary-distribution" description="Hand off a compiled screen to the Android team." />
+</Cards>

@@ -1,0 +1,155 @@
+---
+title: Universal UI components
+description: Look up layout, controls, input events, headers and tab bars for React and Octane.
+---
+
+<Availability scope="renderer" />
+
+Use your renderer’s `/ui` entry point. Follow [Build a settings screen](/docs/guides/ui) for a complete example with state and a screenshot.
+
+<FrameworkTabs label="Component imports">
+<FrameworkTab value="React">
+
+```tsx
+import { Host, Column, Text, Switch } from '@bake-native/react/ui';
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx
+import { Host, Column, Text, Switch } from '@bake-native/octane/ui';
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+Use explicit props. The native build checks supported names and literal values and rejects spread props.
+
+## Layout and text [#layout]
+
+```tsx
+<Host matchContents>
+  <Column spacing={12} alignment="start">
+    <Text textStyle={{ fontWeight: 'bold' }}>Delivery</Text>
+    <Switch label="Contactless" value={enabled} onValueChange={setEnabled} />
+  </Column>
+</Host>
+```
+
+Use `const [enabled, setEnabled] = useState(true)` inside your component. Import `useState` from `react` or `octane`.
+
+| Component | Props and behavior |
+| --- | --- |
+| `Host` | Wrap the controls. `matchContents` sizes the host to its contents. `colorScheme` accepts `'light'` or `'dark'`. |
+| `Column` and `Row` | Arrange children vertically or horizontally. `spacing` uses CSS pixels. Cross-axis `alignment` accepts `'start'`, `'center'` or `'end'`. |
+| `Spacer` | Set `size` for a fixed gap or use `flexible` to take the remaining space. |
+| `Text` | Put the label between the tags. Set `numberOfLines` to limit lines and `textStyle` for typography. |
+
+`textStyle` accepts `color`, `fontFamily`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight` and `textAlign`.
+
+<Accordions type="single">
+<Accordion title="Which components accept style, hidden and testID?">
+
+- `Host`, `Column`, `Row`, `Text`, `Button` and `TextInput` accept `style` and `hidden`.
+- `Header` and `TabBar` also accept `hidden`. All components except those two and `Picker.Item` accept `testID`.
+- On iOS and macOS, style `Host` with CSS. For children inside it, use a literal style object with pixel lengths.
+- Child styles support `padding` and its four sides, `width`, `height`, their minimum and maximum sizes, `opacity`, `backgroundColor` and `borderRadius`.
+
+</Accordion>
+</Accordions>
+
+## Buttons, toggles and sliders [#controls]
+
+Keep the current value in state. Pass the setter to `onValueChange` so the next render reflects the user’s choice.
+
+| Component | Props and callback |
+| --- | --- |
+| `Button` | Pass `label` or text children. `onPress()` runs on activation. Choose `variant="filled"`, `"outlined"` or `"text"`. |
+| `Switch` | Set `label` and a boolean `value`. `onValueChange` receives the next boolean. |
+| `Checkbox` | Takes the same props as `Switch`. On iOS it appears as a switch. |
+| `Slider` | Set numeric `value`, `min`, `max` and optional `step`. `onValueChange` receives a number. The default range is 0 to 1. |
+
+These four controls accept `disabled`. To disable a picker, use `enabled={false}`.
+
+## Picker [#picker]
+
+Import `Picker` from the same `/ui` entry. Start with `const [size, setSize] = useState(1)`.
+
+```tsx
+<Picker selectedValue={size} onValueChange={setSize} accessibilityLabel="Size">
+  <Picker.Item label="Small" value={1} />
+  <Picker.Item label="Large" value={2} />
+</Picker>
+```
+
+`Picker.Item` takes a string `label` and a string or number `value`. Select **Large** to receive the number `2`.
+
+Use `appearance="menu"` across platforms. `appearance="wheel"` shows a wheel inside an iOS host.
+
+## TextInput [#text-input]
+
+Import `TextInput` and declare `const [name, setName] = useState('')`.
+
+```tsx
+<TextInput
+  accessibilityLabel="Name"
+  placeholder="Your name"
+  value={name}
+  onChangeText={setName}
+  maxLength={40}
+  enterKeyHint="done"
+/>
+```
+
+| Task | Props |
+| --- | --- |
+| Keep text in state | `value` and `onChangeText(text)`. Use `defaultValue` for an initial value without controlling every edit. |
+| Label or limit the field | `placeholder`, `accessibilityLabel`, `maxLength`, `secureTextEntry` |
+| Show multiple lines | `multiline` and `rows` |
+| Suggest keyboard behavior | `inputMode`, `enterKeyHint`, `autoCapitalize`, `autoCorrect`, `autoComplete` |
+| Respond to editing | `onFocus()`, `onBlur()`, `onSubmitEditing({ text })` |
+
+<Callout type="warn" title="Keep password fields on one line">
+  Use a single line for `secureTextEntry` or `onSubmitEditing`. On Android, Windows and web, multiline fields display plain text and omit the submit handler.
+  Apple hosts keep secure fields on one line.
+</Callout>
+
+Keyboard hints depend on the platform and input method. The [focus controller](/docs/reference/built-in-apis#keyboard) moves between ordinary text inputs and textareas.
+It skips SwiftUI fields inside an iOS or macOS `Host`.
+
+## Header and TabBar [#navigation]
+
+Place both beside `Host`. [See header and tab examples](/docs/guides/ui#header-tabbar).
+
+| Component | Props and events |
+| --- | --- |
+| `Header` | `title`, `subtitle`, `backTitle`, `leftItems`, `rightItems` and `onItemPress(id)` |
+| Header appearance | `largeTitle`, `transparent`, `blurEffect`, `shadowVisible`, `backgroundColor`, `tintColor` and `titleColor` |
+| `TabBar` | `tabs`, `selected` and `onSelect(id, { reselect })`. Update `selected` and render the selected screen yourself. |
+| Tab appearance | `labeled`, `tintColor`, `inactiveTintColor`, `backgroundColor` and `minimizeBehavior` |
+
+Give each item a unique string `id`. Both accept `title`, `systemImage`, `badge` and `disabled`. Tabs also accept `label` and `icon`.
+
+<Accordions type="single">
+<Accordion title="Tab icons and minimization">
+
+Use a built-in `icon` name from `TAB_ICONS`. The options are `home`, `search`, `person`, `settings`, `bell`, `heart`, `star`, `list`, `chart`, `chat`, `inbox`, `grid`, `box` and `bag`.
+
+For custom artwork, pass an object with `sf`, `sfSelected`, `path` and `pathSelected`.
+`minimizeBehavior` accepts `'automatic'`, `'never'`, `'onScrollDown'` and `'onScrollUp'`. Current hosts ignore this setting.
+
+</Accordion>
+</Accordions>
+
+## Platform differences [#platforms]
+
+| Target | Controls inside Host |
+| --- | --- |
+| iOS | SwiftUI controls. See [SwiftUI components](/docs/guides/swift-ui) for native sheets and modifiers. |
+| macOS | The GPUI desktop host maps SwiftUI elements to its own controls. Native SwiftUI sheets are unavailable. |
+| Android | Shared elements and styles, with a native range control for `Slider`. |
+| Windows and web | Elements styled with CSS, including the slider. |
+
+The tab bar uses platform controls on iOS, Android and macOS, and CSS on Windows and web.
+Appearance options depend on the host. Test navigation on the [platforms you ship](/docs/quick-start#run-the-counter).

@@ -1,0 +1,9 @@
+{
+  "name": "location",
+  "version": "1.1.2",
+  "description": "One-shot current GPS coordinates and continuous location update streams.",
+  "bake": ">=0.0.1",
+  "dependencies": [
+    "permissions"
+  ]
+}

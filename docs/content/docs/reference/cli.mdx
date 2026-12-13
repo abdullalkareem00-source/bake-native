@@ -1,0 +1,191 @@
+---
+title: Bake CLI
+description: Find the command to run, check, build or package an app, and interpret its output.
+---
+
+<Availability scope="cli" />
+
+Run commands from your app directory. Start with [`bake check`](#bake-check) to catch unsupported markup, CSS and native calls before building.
+
+## Find a command
+
+| I want to | Command |
+| --- | --- |
+| Check my setup | `bake doctor ios` or `bake doctor android` |
+| Find a device | `bake devices` |
+| [Run an app](#bake-run) | `bake run` followed by `ios`, `android`, `mac`, `windows` or `web` |
+| [Preview changes](#bake-dev) | `bake dev` |
+| [Inspect a debug app](/docs/guides/dev-tool) | `bake inspect tree`, `bake inspect errors`, `bake inspect perf` |
+| [Check source files](#bake-check) | `bake check` |
+| [Build bundles](#options) | `bake build` |
+| [Package an app or feature](#packaging) | `bake package` with a platform or output format |
+| [Check an update](/docs/guides/updates) | `bake release check` or `bake release fingerprint` |
+| [Install a module](/docs/modules/registry) | `bake add` |
+| [Create a module or view](/docs/guides/native-modules) | `bake module new` or `bake view new` |
+| [Publish a registry](/docs/modules/create-registry) | `bake registry build` |
+
+<Callout title="Find the available flags">
+  Add `--help` to a command or subcommand, for example `bake run --help`.
+</Callout>
+
+## Create an app [#create-an-app]
+
+```npm
+npm create bake-app my-app
+```
+
+Choose your framework, starter and targets. See [Quick start](/docs/quick-start) for installation or [create from source](/docs/quick-start#source-starter).
+
+<Accordions type="single">
+<Accordion title="Creator options for scripts and CI">
+
+| Option | Purpose |
+| --- | --- |
+| `--template` | Choose `blank`, `tabs` or `shadcn`. |
+| `--renderer` | Choose `react` or `octane`. |
+| `--targets` | List platforms separated by commas, such as `web,ios`. |
+| `--dir` | Choose an empty or new directory. |
+| `--app-id` | Set the native application identifier. |
+| `--registry` | Choose the source for the default modules. |
+| `--bakenative` | Point native host builds at a local BakeNative checkout. |
+| `--yes` | Skip prompts. Defaults are React, blank and all targets. |
+
+</Accordion>
+</Accordions>
+
+## Run an app [#bake-run]
+
+Choose [one platform](/docs/quick-start#run-the-counter) by name or with `-t` / `--target`. The CLI accepts `macos` as an alias for `mac`.
+
+```npm
+npx bake run ios --release
+```
+
+Replace `ios` with `android`, `mac`, `windows` or `web`. The CLI builds the native host when needed.
+
+| Run mode | Mobile and desktop | Web |
+| --- | --- | --- |
+| Default | Debug build with live updates | Vite dev server with hot module replacement |
+| `--no-dev` | Launch a debug build once | Serve static files without watching |
+| `--release` | Launch a release build once | Serve the production build from `dist/web` by default |
+
+On web, the browser opens unless you pass `--json`. Use `--port 0` for a free port or omit it to try 5180. Stop the server with Ctrl+C.
+
+For [phones and simulators](/docs/guides/run-mobile), use the device options for your platform.
+On [desktop](/docs/guides/desktop), `--host` selects an existing debug host for live updates and conflicts with `--release`.
+
+## Preview changes [#bake-dev]
+
+Use `bake dev` to preview changes with an existing host. Without `--target`, it chooses web if available, otherwise the first configured target.
+Rebuild the host after changing native code.
+
+| Target | Options |
+| --- | --- |
+| Web | `--port` defaults to `5180`. Use `0` for a free port or `--open` to open a browser. |
+| iOS | `--udid` selects a booted simulator. `--bundle-id` selects the app and `--ios-host` installs a simulator build. |
+| Android | `--serial` selects a connected device. `--package` selects the installed app. |
+| macOS or Windows | `--host` selects a desktop executable. On macOS it can also point to an app bundle. |
+
+Use `--json` for a stream of events and `--once` for one build and launch.
+
+## Check source files [#bake-check]
+
+```npm
+npx bake check --json
+```
+
+Checks all configured targets, or all five without a config. It needs no Hermes compiler and writes no bundles to `dist/`.
+Pass `--target ios,android` to check just those platforms if your project declares both.
+
+### Octane compilation rules [#aot-fast-path-check]
+
+```npm
+npx bake check --aot
+```
+
+For Octane’s compilation check alone, omit `--target` and `--style`.
+
+| Rule | Fix |
+| --- | --- |
+| `aot-trackable-expression` | Move time, randomness, mutations and I/O out of template expressions. |
+| `aot-for-key` | Use a stable item key such as `key item.id`. |
+| `aot-control-flow` | Use `@if`, `@switch` or `@for` and explicit host props. |
+| `aot-template-program` | Give each loop row a single root. Move complex branches into a component. |
+| `aot-static-style` | Use complete class names and explicit style keys. |
+| `aot-signals` | Bind signal handles directly. Read `.get()` inside handlers. |
+
+Findings fail builds by default. To allow one site, put `// bake-allow <rule> -- <reason>` on the preceding line.
+
+`--no-strict-aot` makes findings warnings. `--strict-aot` overrides `bakenative.strictAot: false` in `package.json`.
+
+## Build bundles [#options]
+
+```npm
+npx bake build
+```
+
+With a config, this builds every declared target. Without one, it defaults to `web,mac`.
+
+Web produces a site in `dist/web/`. Each native directory contains bytecode, CSS and a [manifest](/docs/reference/manifest).
+
+| Option | Effect |
+| --- | --- |
+| `-t`, `--target` | Comma-separated selection from `web`, `ios`, `android`, `mac`, `windows` |
+| `--root`, `--out` | Change the project root and output directory. Defaults are `.` and `dist`. |
+| `--style` | Load a stylesheet before `src/styles.css`. Repeat for multiple files. |
+| `--viewport` | Set reference dimensions for the snapshot, such as `390x844`. The device still determines the layout. |
+| `--resumable` | On baked native builds without hot reload, defer the main chunk until an interaction needs it. See [startup options](/docs/reference/config#resumable). |
+| `--resumable-idle` | Enable the same native startup mode with an idle timer in milliseconds, minimum `1`. |
+| `--hermesc`, `--hermesc-flags` | Choose the Hermes compiler and its flags. Builds default to `-O`, development to `-O0`. |
+
+Keep the compiler's optional toolchain dependency installed. An explicit `--hermesc` takes precedence over `BAKE_HERMESC` and the installed compiler.
+
+<Accordions type="single">
+<Accordion title="Compiler lookup and timeouts">
+
+If the packaged compiler is missing, the CLI checks `BAKE_HERMES_ARTIFACTS`, then `native/hermes/artifacts` in a source checkout.
+It looks for the executable under `bin/` and also checks `windows/x64/hermesc.exe` on Windows.
+
+Set `BAKE_TOOL_TIMEOUT_HERMESC` in seconds (default 600) or `BAKE_TOOL_TIMEOUT` for all tools. Use `0` to disable the timeout.
+
+</Accordion>
+</Accordions>
+For startup options see [snapshot settings](/docs/reference/config#bake).
+
+## Package an app or feature [#packaging]
+
+| Command | Output or check |
+| --- | --- |
+| `bake package ios` | XCFramework. Use `--standalone` for an app. |
+| `bake package android` | AAR. Use `--standalone` for an app. |
+| `bake package ios,android` | Both feature packages |
+| `bake package spm` | Swift package and zipped XCFrameworks. Set `--name`, `--runtime`, `--embed-runtime` or `--remote-url` as needed. |
+| `bake package check`, `bake package host-check` | Inspect an AAR or check package compatibility in a host. |
+| `bake release check BUNDLE --against PACKAGE` | Compare the bundle with the supplied native package. |
+
+### Desktop apps [#desktop-standalone-packages]
+
+Run `bake package desktop --target mac` on macOS or `bake package desktop --target windows` on Windows.
+Find the app in `dist/standalone/`. See [desktop prerequisites](/docs/guides/desktop) and [installer settings](/docs/reference/config#desktop-installers-and-resources-inside-targets).
+
+## Manage native code
+
+| Command | Purpose |
+| --- | --- |
+| `bake module status`, `bake module diff` | Review installed versions and local edits. |
+| `bake module upgrade`, `bake module remove` | Update or remove module sources. Use `--dry-run` to preview changes. |
+| `bake module gen`, `bake view gen` | Generate bindings from specifications. Use `--check` to find stale output. |
+| `bake module types` | Generate TypeScript declarations. |
+| `bake native link` | Generate registration for a specific native target. |
+
+## JSON reports and exit codes [#json-report-and-exit-codes]
+
+For `build` and `check`, `--json` prints one report. Read `ok` and `diagnostics` first. Check `targets` and any `aot.findings`.
+
+Each target reports its status and elapsed milliseconds. Native builds also report bytecode size and snapshot results when available.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | All targets passed |
+| `1` | A check or build failed |
+| `2` | Invalid arguments, configuration error or unexpected exception |

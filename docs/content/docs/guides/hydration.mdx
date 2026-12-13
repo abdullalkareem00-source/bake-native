@@ -1,0 +1,97 @@
+---
+title: Hydration and startup
+description: Check whether JavaScript reused the first screen, fix mismatches and decide when to load app code.
+---
+
+<Availability scope="core" targets="ios android mac windows" />
+
+## Check whether the first screen was reused
+
+Hydration connects JavaScript to the views from a saved first screen. In a normal build, this happens automatically.
+
+On iOS and Android, the screen can appear before JavaScript starts. On macOS and Windows, the host prepares the views first and opens the window after evaluating the bundle.
+Use the callbacks below to check reuse on mobile.
+
+<Tabs items={['iOS', 'Android']}>
+<Tab value="iOS">
+
+In the [iOS host](/docs/guides/ios), register this callback before `root.loadBundle`.
+
+```swift
+root.onHydrated = { metrics in
+  print("Snapshot", metrics.bakedLoaded, "New views", metrics.viewsCreatedOnAdopt)
+}
+```
+
+</Tab>
+<Tab value="Android">
+
+In the [Android host](/docs/guides/android), register this callback before `root.loadBundleFromAssets`.
+
+```kotlin
+root.onMetricsUpdated = { metrics ->
+    android.util.Log.i("Startup",
+        "Snapshot ${metrics.bakedLoaded} New views ${metrics.viewsCreatedOnAdopt}")
+}
+```
+
+</Tab>
+</Tabs>
+
+Cold launch the app and check the final log entry. For a screen with a snapshot, look for **Snapshot true** and **New views 0**.
+Android can report `-1` before hydration finishes.
+
+<AdoptVsRebuildDiagram />
+
+## Fix a mismatch
+
+| What you see | What to check |
+|---|---|
+| `bakedLoaded` is false | Confirm that the host loaded the matching snapshot and bytecode. Check whether the route uses `bake: false`. |
+| `viewsCreatedOnAdopt` is positive | Check for different tags, conditional children or a different initial route. |
+| The initial content varies between launches | Use stable placeholder values. Read the clock, storage and network after the first render. |
+
+In React or Octane, import `useState` and `useEffect` from your framework. Start with predictable text and update it after mount.
+
+```tsx
+const [openedAt, setOpenedAt] = useState('Opening…');
+useEffect(() => {
+  setOpenedAt(new Date().toISOString());
+}, []);
+```
+
+Render `<p>{openedAt}</p>` on both passes. See [runtime values](/docs/concepts/instant-first-frame#runtime-values) for other sources of variation.
+
+The same effect replaces the placeholder with a timestamp on every platform. Check the native logs above to confirm view reuse.
+
+![Opened at shows an ISO timestamp after mounting in Chromium](/images/hydration-web.jpg)
+
+## Defer app code until interaction [#resumable-boot-shells-and-lazy-hbc-chunks]
+
+Add this option to the existing object in `bake.config.ts`. Keep your renderer and targets.
+
+```ts title="bake.config.ts"
+resumable: { idleMs: 50 },
+```
+
+This example lets the app load after 50 milliseconds or earlier if the user interacts.
+Use `resumable: true` to omit the timer. Without a snapshot, the app starts immediately.
+
+```npm
+npx bake build
+```
+
+Copy the entire output, including `chunks/`, to the host. Relaunch and test both an immediate tap and a delayed tap.
+Compare the result with the same build without `resumable`.
+
+<Callout type="info" title="When should I use a timer?">
+  Use a timer if an effect needs to start even when nobody taps the screen.
+  [Resumability](/docs/concepts/resumability) explains how React and Octane handle the first interaction.
+</Callout>
+
+## Start Hermes earlier on iOS
+
+The iOS host normally draws the snapshot before starting Hermes.
+Pass `deferHermes: false` to `loadBundle` to start it immediately, or call `root.startHermesIfNeeded()` after loading.
+
+See [launch screens and deep links](/docs/guides/screens) to prepare a snapshot for each entry route.

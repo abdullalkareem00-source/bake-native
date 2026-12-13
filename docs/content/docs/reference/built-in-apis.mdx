@@ -1,0 +1,130 @@
+---
+title: Built-in APIs
+description: Find the platform, screen size, keyboard, dialogs and language APIs included with React and Octane.
+---
+
+<Availability scope="core" />
+
+Import shared functions from `@bake-native/core`. Both renderers re-export them. You can use these APIs without running `bake add`.
+
+```ts title="src/display.ts"
+import { Dimensions, PixelRatio, Platform } from '@bake-native/core';
+
+export function showDisplay() {
+  const { width, height } = Dimensions.get('window');
+  return alert(Platform.OS + ' · ' + width + ' × ' + height + ' · ' + PixelRatio.get() + 'x');
+}
+```
+
+Import `showDisplay` from `./display` in your root component. [Run the app](/docs/quick-start#run-the-counter) and press the button to see the current platform, viewport size and scale.
+
+```tsx
+<button onClick={showDisplay}>Show display</button>
+```
+
+## Platform and screen size [#platform]
+
+The [default native targets](/docs/reference/config#targets) start at iOS 16, Android API 29 and macOS 14.
+For Windows, see [desktop requirements](/docs/guides/desktop). Check individual modules for higher requirements.
+
+| API | Result |
+| --- | --- |
+| `Platform.OS` | `ios`, `android`, `macos`, `windows` or `web` |
+| `Platform.select(options)` | The matching OS value, then `native` on native targets, then `default`. Missing matches return `undefined`. |
+| `Dimensions.get('window')` | Current width, height, scale and font scale. `'screen'` currently returns the same metrics. |
+| `PixelRatio.get()` | Physical pixels per layout unit |
+| `PixelRatio.getPixelSizeForLayoutSize(n)` | Rounded physical pixel count |
+| `PixelRatio.roundToNearestPixel(n)` | Layout size aligned to a physical pixel |
+
+`Platform.Version`, `Platform.isTV` and `PixelRatio.getFontScale()` currently return `1`, `false` and `1` respectively.
+Use [AppInfo](/docs/modules/device#app-info) for the native OS version. On web, it reads the user agent and can return an empty version.
+
+<Callout title="Choosing a value or excluding code?">
+  Use `Platform.select({ macos: 'Mac', default: 'Other' })` for a runtime choice.
+  To exclude unsupported code at build time, [branch on `import.meta.env.BAKE_TARGET`](/docs/guides/web-apis#platform-branches). Its macOS value is `mac`.
+</Callout>
+
+## Dialogs and web APIs [#dialogs]
+
+```ts
+export async function askForName() {
+  const name = await prompt('Display name', 'Ada');
+  if (name && await confirm('Use ' + name + '?')) await alert('Welcome, ' + name);
+}
+```
+
+Call this from a press handler and use `await` on every target. `prompt` returns a string or `null` on cancellation. `confirm` returns a boolean.
+
+| Task | Built-in API |
+| --- | --- |
+| Show a message | `Alert.alert(title, message)` returns `void`. The browser dialog blocks until dismissed. |
+| Send requests or receive messages | [fetch, AbortController and WebSocket](/docs/guides/web-apis#networking) |
+| Generate an ID or random bytes | [crypto.randomUUID and crypto.getRandomValues](/docs/guides/web-apis#generate-an-id-and-confirm-an-action) |
+| Pause work when hidden | [The visibilitychange event](/docs/guides/web-apis#app-in-the-background) |
+| Look up other globals | [JavaScript support by target](/docs/reference/support#javascript-globals) |
+
+## Keyboard and focus [#keyboard]
+
+```ts
+import { FocusedInput, Keyboard, KeyboardController } from '@bake-native/core';
+
+export function nextOrDone() {
+  if (!KeyboardController.setFocusTo('next')) Keyboard.dismiss();
+}
+
+export function watchFocus() {
+  const sub = FocusedInput.addListener(field => console.log(field ? 'Editing' : 'Idle'));
+  return () => sub.remove();
+}
+```
+
+Call `nextOrDone` from a submit handler. Start `watchFocus` in an effect and return its cleanup function.
+
+| API | Use it to |
+| --- | --- |
+| `FocusedInput.current()` | Get the focused field or `null`. A field exposes `focus()`, `blur()` and `getBoundingClientRect()`. |
+| `KeyboardController.canFocus(direction)` | Check `'next'`, `'prev'` or `'current'` before moving focus. |
+| `Keyboard.isVisible()` and `getHeight()` | Read visibility and height reported by the host. A hardware keyboard can leave the height at zero. |
+| `Keyboard.getState()` | Read `visible`, `height`, `targetHeight`, `bottomInset`, `progress`, `duration` and `state`. |
+| `Keyboard.addListener('change', handler)` | Receive state and `endCoordinates`. Call `remove()` on the subscription to stop. |
+| `Keyboard.setAvoidanceMode(mode)` | On iOS and Android, choose `'auto'` or `'manual'` to manage the keyboard inset. |
+
+iOS and Android report keyboard events. Browsers estimate overlap from `visualViewport` when available.
+The macOS and Windows hosts leave keyboard visibility and height at their defaults of `false` and `0`.
+
+## Language, text and transforms [#language]
+
+Measure text in an effect or event handler after the first render. Measuring during the build-time snapshot throws because the text system is unavailable.
+
+| API from `@bake-native/core` | Result |
+| --- | --- |
+| `locale()` and `dir()` | The screen’s language tag and writing direction (`ltr` or `rtl`). Windows supports left-to-right layouts. |
+| `setLocale(tag)` | Save a configured locale for the next launch. Pass `null` to follow the device again. An unknown tag throws `RangeError`. |
+| `measureText('Hello', '16px Inter')` | Width of a single line in pixels. Use `createMeasureContext()` to measure several strings with one font. |
+| `transform().translate(8, 0).scale(2)` | A chainable transform for [view refs](/docs/guides/styling-and-controls#element-apis). `rotate(45)` uses degrees. |
+
+## Components and hooks [#components]
+
+Import these from `@bake-native/react` or `@bake-native/octane`. Use [Universal UI](/docs/reference/universal-ui) for controls inside a `Host`.
+
+| Task | Renderer exports |
+| --- | --- |
+| Lay out a screen | `View`, `SafeAreaView`, `Text`, `StyleSheet.create`, `useWindowDimensions` |
+| Handle input | `Pressable`, `TextInput`, `Switch`, `TouchableOpacity`, `TouchableHighlight` |
+| Show progress or content | `ActivityIndicator`, `Modal`, `Chart`, [Image and ImageBackground](/docs/guides/media#images) |
+| Scroll through content | [List](/docs/guides/lists) for long lists ([props](/docs/guides/lists#list-props)), [ScrollView](/docs/guides/lists#horizontal) for short content |
+| Keep fields visible | `KeyboardAvoidingView`, `KeyboardAwareScrollView`, `KeyboardStickyView`, `KeyboardToolbar` |
+| Follow keyboard state | `useKeyboardState`, `useKeyboardAnimation`, `useKeyboardHandler` |
+| Observe editing | `useFocusedInput`, `useFocusedInputHandler` |
+
+## When do I need a module? [#modules]
+
+| Task | Use |
+| --- | --- |
+| Receive launch data or host events | [host.props and host.on](/docs/guides/brownfield#example-an-order-screen) |
+| Call a host method | [NativeModuleRegistry](/docs/guides/native-modules#the-spec) |
+| Open another screen in your app | [Launch screens](/docs/guides/screens) or a [router](/docs/guides/router) |
+| Open settings or handle incoming links | [Linking module](/docs/modules/system#linking). The core `Linking` wrapper delegates to a host when available. Its event listener is inactive. |
+| Share text or links | [Share module](/docs/modules/system#share). Without a host implementation, core `Share.share` can return `sharedAction` without opening a sheet. |
+| Track app state changes | [Lifecycle module](/docs/modules/primitives#lifecycle). Core `AppState` reports `active` and its listener doesn’t receive transitions. |
+| Persist preferences | [KvStorage](/docs/modules/storage-and-crypto#keyvalue-storage). The desktop host’s built-in `Storage` keeps data in memory. |

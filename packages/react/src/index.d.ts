@@ -1,0 +1,361 @@
+import type { ReactElement, ReactNode, Ref } from 'react';
+import type { KeyboardState, SafeAreaEdge, StyleProp, StyleSheetStatic, TextStyle, ViewRef, ViewStyle } from '@bake-native/core';
+export * from './keyboard.js';
+
+export * from '@bake-native/core';
+
+export const StyleSheet: StyleSheetStatic;
+
+type AccessibilityRole =
+  | 'none'
+  | 'presentation'
+  | 'button'
+  | 'header'
+  | 'heading'
+  | 'image'
+  | 'img'
+  | 'link'
+  | 'text'
+  | 'alert'
+  | 'alertdialog'
+  | 'dialog'
+  | 'status'
+  | 'log'
+  | 'tooltip'
+  | 'checkbox'
+  | 'combobox'
+  | 'listbox'
+  | 'option'
+  | 'list'
+  | 'listitem'
+  | 'menu'
+  | 'menuitem'
+  | 'menuitemcheckbox'
+  | 'menuitemradio'
+  | 'progressbar'
+  | 'meter'
+  | 'radio'
+  | 'radiogroup'
+  | 'search'
+  | 'searchbox'
+  | 'spinbutton'
+  | 'switch'
+  | 'tab'
+  | 'tablist'
+  | 'tabpanel'
+  | 'toolbar'
+  | 'adjustable'
+  | 'slider'
+  | 'textbox'
+  | 'navigation'
+  | 'main'
+  | 'banner'
+  | 'contentinfo'
+  | 'region'
+  | 'complementary'
+  | 'form'
+  | 'article'
+  | 'separator'
+  | 'group'
+  | 'table'
+  | 'grid'
+  | 'row'
+  | 'cell'
+  | 'gridcell'
+  | 'columnheader'
+  | 'paragraph'
+  | 'figure'
+  | 'note';
+
+export interface AccessibilityValue {
+  min?: number;
+  max?: number;
+  now?: number;
+  text?: string;
+}
+
+export interface LayoutRectangle {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface LayoutChangeEvent {
+  readonly type: 'layout';
+  readonly nativeEvent: { readonly layout: LayoutRectangle; readonly target: number | null };
+}
+
+interface KeyboardEventLike {
+  readonly key?: string;
+  readonly code?: string;
+  readonly shiftKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly altKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly isComposing?: boolean;
+  readonly defaultPrevented?: boolean;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+}
+
+export interface ViewProps {
+  /** The view's `ViewRef`: `setTransform` and `setOpacity` from a frame loop, without a render. */
+  ref?: Ref<ViewRef>;
+  onLayout?: (event: LayoutChangeEvent) => void;
+  onKeyDown?: (event: KeyboardEventLike) => void;
+  children?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  className?: string;
+  nativeID?: string;
+  testID?: string;
+  accessible?: boolean;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
+  accessibilityRole?: AccessibilityRole;
+  accessibilityState?: {
+    busy?: boolean;
+    checked?: boolean | 'mixed';
+    disabled?: boolean;
+    expanded?: boolean;
+    selected?: boolean;
+  };
+  accessibilityValue?: AccessibilityValue;
+  accessibilityLiveRegion?: 'none' | 'polite' | 'assertive';
+  accessibilityElementsHidden?: boolean;
+  importantForAccessibility?: 'auto' | 'yes' | 'no' | 'no-hide-descendants';
+  role?: AccessibilityRole;
+  'aria-label'?: string;
+  'aria-describedby'?: string;
+  'aria-description'?: string;
+  'aria-disabled'?: boolean | 'true' | 'false';
+  'aria-checked'?: boolean | 'true' | 'false' | 'mixed';
+  'aria-pressed'?: boolean | 'true' | 'false' | 'mixed';
+  'aria-expanded'?: boolean | 'true' | 'false';
+  'aria-selected'?: boolean | 'true' | 'false';
+  'aria-current'?: boolean | 'true' | 'false' | 'page' | 'step' | 'location' | 'date' | 'time';
+  'aria-busy'?: boolean | 'true' | 'false';
+  'aria-invalid'?: boolean | 'true' | 'false';
+  'aria-required'?: boolean | 'true' | 'false';
+  'aria-haspopup'?: boolean | 'false' | 'true' | 'menu' | 'listbox' | 'tree' | 'grid' | 'dialog';
+  'aria-live'?: 'off' | 'none' | 'polite' | 'assertive';
+  'aria-modal'?: boolean | 'true' | 'false';
+  'aria-level'?: number;
+  'aria-valuemin'?: number;
+  'aria-valuemax'?: number;
+  'aria-valuenow'?: number;
+  'aria-valuetext'?: string;
+  /** Hides the view and its subtree from VoiceOver, TalkBack and other assistive technology, as on a `div`. */
+  'aria-hidden'?: boolean | 'true' | 'false';
+}
+
+export interface TextProps extends Omit<ViewProps, 'onLayout' | 'onKeyDown' | 'ref' | 'aria-hidden'> {
+  style?: StyleProp<TextStyle>;
+  numberOfLines?: number;
+}
+
+export interface ImageProps extends Omit<ViewProps, 'children' | 'onLayout' | 'onKeyDown' | 'ref' | 'aria-hidden'> {
+  source?: string | { uri: string } | null;
+  resizeMode?: 'cover' | 'contain' | 'stretch' | 'center';
+  alt?: string;
+  onLoad?: (event: unknown) => void;
+  onError?: (event: unknown) => void;
+}
+
+export interface ImageBackgroundProps extends ViewProps {
+  source?: string | { uri: string } | null;
+  resizeMode?: 'cover' | 'contain' | 'stretch' | 'center';
+  imageStyle?: StyleProp<ViewStyle>;
+  alt?: string;
+}
+
+export interface PressEvent {
+  readonly type: 'press';
+  readonly nativeEvent: {
+    readonly locationX?: number;
+    readonly locationY?: number;
+    readonly pageX?: number;
+    readonly pageY?: number;
+    readonly timestamp?: number;
+  };
+}
+
+export interface PressableStateCallbackType {
+  readonly pressed: boolean;
+}
+
+export interface PressableProps extends Omit<ViewProps, 'ref' | 'aria-hidden' | 'style' | 'children'> {
+  style?: StyleProp<ViewStyle> | ((state: PressableStateCallbackType) => StyleProp<ViewStyle>);
+  children?: ReactNode | ((state: PressableStateCallbackType) => ReactNode);
+  onPress?: (event: PressEvent) => void;
+  onPressIn?: (event: unknown) => void;
+  onPressOut?: (event: unknown) => void;
+  disabled?: boolean;
+}
+
+export interface TouchableOpacityProps extends Omit<PressableProps, 'style' | 'children'> {
+  style?: StyleProp<ViewStyle>;
+  children?: ReactNode;
+  activeOpacity?: number;
+}
+
+export interface TouchableHighlightProps extends Omit<PressableProps, 'style' | 'children'> {
+  style?: StyleProp<ViewStyle>;
+  children?: ReactNode;
+  underlayColor?: string;
+}
+
+export interface ScrollViewHandle {
+  scrollTo(options?: { x?: number; y?: number; animated?: boolean }): void;
+  scrollToEnd(options?: { animated?: boolean }): void;
+  getScrollableNode(): unknown;
+}
+
+export interface ScrollViewProps extends Omit<ViewProps, 'ref'> {
+  ref?: Ref<ScrollViewHandle>;
+  horizontal?: boolean;
+  contentContainerStyle?: StyleProp<ViewStyle>;
+  onScroll?: (event: unknown) => void;
+  showsHorizontalScrollIndicator?: boolean;
+  showsVerticalScrollIndicator?: boolean;
+}
+
+export interface TextInputHandle {
+  focus(): void;
+  blur(): void;
+}
+
+export interface TextInputProps extends Omit<ViewProps, 'children' | 'ref' | 'aria-hidden'> {
+  ref?: Ref<TextInputHandle>;
+  style?: StyleProp<TextStyle>;
+  value?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  placeholderTextColor?: string;
+  editable?: boolean;
+  readOnly?: boolean;
+  autoFocus?: boolean;
+  multiline?: boolean;
+  numberOfLines?: number;
+  secureTextEntry?: boolean;
+  keyboardType?: string;
+  returnKeyType?: string;
+  maxLength?: number;
+  onChangeText?: (text: string) => void;
+  onChange?: (event: unknown) => void;
+  onKeyDown?: (event: KeyboardEventLike) => void;
+  onSubmitEditing?: (event: unknown) => void;
+  onFocus?: (event: unknown) => void;
+  onBlur?: (event: unknown) => void;
+}
+
+export interface SwitchProps extends Omit<ViewProps, 'children' | 'ref' | 'aria-hidden'> {
+  value?: boolean;
+  onValueChange?: (value: boolean) => void;
+  disabled?: boolean;
+}
+
+export interface ActivityIndicatorProps extends Omit<ViewProps, 'children' | 'ref' | 'aria-hidden'> {
+  animating?: boolean;
+  size?: 'small' | 'large' | number;
+  color?: string;
+}
+
+export interface ModalProps extends Omit<ViewProps, 'ref' | 'aria-hidden'> {
+  visible?: boolean;
+  transparent?: boolean;
+  onRequestClose?: () => void;
+  onKeyDown?: (event: KeyboardEventLike) => void;
+}
+
+export interface ChartProps extends ViewProps {
+  points?: Float32Array | readonly number[];
+  lineColor?: string;
+}
+
+export interface CustomViewEvent<Detail = unknown> {
+  readonly type: string;
+  readonly detail: Detail;
+  readonly nativeEvent: unknown;
+}
+
+export interface CustomViewProps extends ViewProps {
+  customTypeId?: number | string;
+  customPayload?: unknown;
+  onCustomEvent?: (event: CustomViewEvent) => void;
+  [key: string]: unknown;
+}
+
+type CustomEventName<Key> = Key extends `on${infer Name}` ? Uncapitalize<Name> : never;
+
+export interface DefineCustomViewSpec<Props extends ViewProps = ViewProps> {
+  /** View name matching `BakeNativeCustomViewRegistry.register(name:)` on native hosts. */
+  readonly name: string;
+  /** Optional explicit numeric typeId override (defaults to `customViewTypeId(name)`). */
+  readonly typeId?: number;
+  /** Props copied to the native payload unless serializePayload is provided. */
+  readonly props?: readonly (keyof Props & string)[];
+  /** Native event names. For example, select calls onSelect(detail) unless onEvent is provided. */
+  readonly events?: readonly CustomEventName<keyof Props>[];
+  /** Convert typed component props into the JSON-serializable payload sent to `applyCustomPayload`. */
+  readonly serializePayload?: (props: Props) => unknown;
+  /** Handle typed native events emitted by `onCustomEvent` / `setCustomEventEmitter`. */
+  readonly onEvent?: (event: CustomViewEvent<Record<string, unknown> | null>, props: Props) => void;
+  /** Render the web implementation when running on `web`. */
+  readonly renderWeb?: (props: Props, ref: unknown) => ReactElement | string | null;
+}
+
+export type DefinedCustomViewComponent<Props extends ViewProps = ViewProps> = ((
+  props: Props,
+) => ReactElement | null) & {
+  displayName?: string;
+  readonly customTypeId: number;
+};
+
+export function View(props: ViewProps): ReactElement;
+export interface SafeAreaViewProps extends ViewProps {
+  /** Physical edges to pad. Defaults to all four. */
+  edges?: readonly SafeAreaEdge[];
+}
+export function SafeAreaView(props: SafeAreaViewProps): ReactElement;
+export interface KeyboardAvoidingViewProps extends ViewProps {
+  behavior?: 'height' | 'position' | 'padding';
+  keyboardVerticalOffset?: number;
+  enabled?: boolean;
+  contentContainerStyle?: StyleProp<ViewStyle>;
+}
+export function KeyboardAvoidingView(props: KeyboardAvoidingViewProps): ReactElement;
+export interface KeyboardStickyViewOffset {
+  closed?: number;
+  opened?: number;
+}
+export interface KeyboardStickyViewProps extends ViewProps {
+  offset?: KeyboardStickyViewOffset;
+  enabled?: boolean;
+}
+export function KeyboardStickyView(props: KeyboardStickyViewProps): ReactElement;
+export function Text(props: TextProps): ReactElement;
+export function Image(props: ImageProps): ReactElement;
+export function ImageBackground(props: ImageBackgroundProps): ReactElement;
+export function Pressable(props: PressableProps): ReactElement;
+export function TouchableOpacity(props: TouchableOpacityProps): ReactElement;
+export function TouchableHighlight(props: TouchableHighlightProps): ReactElement;
+export function ScrollView(props: ScrollViewProps): ReactElement;
+export function TextInput(props: TextInputProps): ReactElement;
+export function Switch(props: SwitchProps): ReactElement;
+export function ActivityIndicator(props: ActivityIndicatorProps): ReactElement | null;
+export function Modal(props: ModalProps): ReactElement | null;
+export function Chart(props: ChartProps): ReactElement;
+export function CustomView(props: CustomViewProps): ReactElement;
+export function defineCustomView<Props extends ViewProps = ViewProps>(
+  spec: DefineCustomViewSpec<Props>,
+): DefinedCustomViewComponent<Props>;
+export function useKeyboardState(): KeyboardState;
+export function useWindowDimensions(): {
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  readonly fontScale: number;
+};
+export { List } from './list.js';
+export type { ListProps, ListRenderItem } from './list.js';

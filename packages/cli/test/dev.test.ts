@@ -1,0 +1,598 @@
+// pnpm exec vitest run packages/cli/test/dev.test.ts
+//
+// `bake dev` on a temporary app: a saved change rebuilds, and the running app shows it.
+//   web       a headless Chrome / Edge ($BAKE_TEST_BROWSER) opens the dev server; after a saved
+//             change the page's report must carry the new text, from the same page load (a hot
+//             update: `hmr`, and the same `page`) with the state its component had. Octane and
+//             React. A new file loads the page again. Skipped without a browser.
+//   windows   the host exe ($BAKE_WINDOWS_HOST, else the staged examples/windows app) shows the new
+//             bundle, whose top-level console.log must appear in its log: a host that connects to
+//             bake dev's control server takes it in the running app (`hmr`, a level), an older one
+//             is started again. Skipped off Windows, without a host exe or without hermesc.
+//   mac       the host binary ($BAKE_MAC_HOST, else examples/mac's debug build) shows the new
+//             bundle the same way (restarted, it reports `bake-dev shown` for its directory).
+//             Skipped off macOS, without a host or without hermesc.
+//   ios       only with BAKE_TEST_IOS_UDID=<a booted simulator> (the host app installed, or
+//             BAKE_TEST_IOS_HOST=<App.app> to install): updated or relaunched on the new bundle.
+//   android   only with BAKE_TEST_ANDROID_SERIAL=<device> (a debug build of examples/android
+//             installed): updated in the running Activity, or pushed and restarted.
+// All also check that a burst of saves makes one build, that a failing build (a syntax error on
+// web, a fail-closed finding on the others) keeps the running app, and that the fix reloads it.
+// Save → screen times go to the test's diagnostics. The device selection rules are unit-tested.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { test, onTestFinished } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { defaultHermesc } from '../dist/internal.js';
+import { adbDevices, pickAndroid, pickSimulator } from '../src/devices.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = resolve(here, '../../..');
+const bake = join(here, '../dist/bake.js');
+
+/** App.tsrx whose bundle logs `bake-dev-marker <label>` when it loads and shows `Hello <label>`. */
+const app = (label, extra = '') => `${extra}
+console.log('bake-dev-marker ${label}');
+
+export function App() @{
+  <div>{'Hello ${label}'}</div>
+}
+`;
+
+function tempApp(t, text, file = 'src/App.tsrx') {
+  const root = mkdtempSync(join(tmpdir(), 'bake-dev-'));
+  symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'junction');
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, file), text);
+  return root;
+}
+
+const save = (root, text) => writeFileSync(join(root, 'src/App.tsrx'), text);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Runs `bake dev --json`; `next(pred)` resolves with the first event from now on that matches. */
+function startDev(t, root, args) {
+  const child = spawn(process.execPath, [bake, 'dev', '--json', '--root', root, ...args], {
+    cwd: repo,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const events = [];
+  const waiters = [];
+  let rest = '';
+  let stderr = '';
+  child.stderr.on('data', (c) => (stderr += c));
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const e = JSON.parse(line);
+      events.push(e);
+      for (const w of [...waiters])
+        if (w.pred(e)) {
+          waiters.splice(waiters.indexOf(w), 1);
+          w.resolve(e);
+        }
+    }
+  });
+  const exited = new Promise((r) => child.once('exit', r));
+  // Killing bake dev on Windows skips its exit handler: stop the apps it started too.
+  onTestFinished(async () => {
+    child.kill('SIGINT');
+    await Promise.race([exited, sleep(5000)]);
+    child.kill();
+    for (const e of events)
+      if (e.event === 'launch')
+        try {
+          process.kill(e.pid);
+        } catch {}
+    await sleep(300);
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+  const next = (pred, what, ms = 90_000) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () =>
+          reject(
+            new Error(
+              `timed out waiting for ${what}\nevents:\n${events.map((e) => JSON.stringify(e)).join('\n')}\nstderr:\n${stderr}`,
+            ),
+          ),
+        ms,
+      );
+      waiters.push({
+        pred,
+        resolve: (e) => {
+          clearTimeout(timer);
+          resolve(e);
+        },
+      });
+    });
+  return { events, next };
+}
+
+test('dev exits when a second target fails after the web server starts', (t) => {
+  const root = tempApp(t, app('startup'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const target = process.platform === 'darwin' ? 'windows' : 'mac';
+  const result = spawnSync(
+    process.execPath,
+    [bake, 'dev', '--root', root, '--target', 'web,' + target, '--port', '0', '--once'],
+    { encoding: 'utf8', timeout: 15000 },
+  );
+  assert.ifError(result.error);
+  assert.match(result.stdout, /http:\/\/localhost:/);
+  assert.match(result.stderr, new RegExp('bake dev --target ' + target));
+  assert.ok(result.status > 0);
+});
+
+test('web: saves build with no page open, and the server gives the page of the last build', async (t) => {
+  const root = tempApp(t, app('v1'));
+  writeFileSync(join(root, 'vite.config.ts'), 'throw new Error("unexpected standalone Vite config")');
+  writeFileSync(
+    join(root, 'bake.config.ts'),
+    `export default { vite: { plugins: [{
+      name: 'test-dev', apply: 'serve',
+      transformIndexHtml(html: string) { return html.replace('</head>', '<meta name="bake-plugin"></head>') },
+    }] } };`,
+  );
+  const dev = startDev(t, root, ['-t', 'web', '--port', '0']);
+  const { url } = await dev.next((e) => e.event === 'serve', 'the server');
+  await dev.next((e) => e.event === 'build' && e.build === 1 && e.ok, 'the first build');
+  // No page reports these rounds: each save is still built, one after the other.
+  for (const build of [2, 3]) {
+    const built = dev.next((e) => e.event === 'build' && e.build === build, 'build ' + build);
+    await sleep(200);
+    save(root, app('v' + build));
+    assert.equal((await built).ok, true);
+  }
+  const page = await fetch(url);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /<script[^>]+type="module"/);
+  assert.match(html, /<meta name="bake-plugin">/);
+});
+
+function browser() {
+  return [
+    process.env.BAKE_TEST_BROWSER,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+  ]
+    .filter(Boolean)
+    .find((p) => existsSync(p));
+}
+
+function windowsHost() {
+  // As bake dev looks for it: explicit override, else the newest checkout build.
+  if (process.env.BAKE_WINDOWS_HOST && existsSync(process.env.BAKE_WINDOWS_HOST)) return process.env.BAKE_WINDOWS_HOST;
+  return [
+    join(repo, 'examples/windows/dist/BakeNative/bakenative-app.exe'),
+    join(repo, 'native/rust/target/release/bakenative-app.exe'),
+  ]
+    .filter((p) => existsSync(p))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+}
+
+const shown = (target, build, text) => (e) =>
+  e.event === 'shown' && e.target === target && e.build === build && (!text || e.text?.includes(text));
+
+/** A headless browser on `url`, closed with the test. */
+function openPage(url) {
+  const profile = mkdtempSync(join(tmpdir(), 'bake-dev-browser-'));
+  const page = spawn(
+    browser(),
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      `--user-data-dir=${profile}`,
+      url,
+    ],
+    { stdio: 'ignore' },
+  );
+  onTestFinished(async () => {
+    page.kill();
+    // On Windows the browser's other processes outlive the one that was started, and hold the
+    // profile open: they are found by the profile they were started with. One that was starting
+    // as the others were stopped is found by the next pass.
+    for (let pass = 0; pass < 4; pass++) {
+      if (process.platform === 'win32')
+        spawnSync(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*${basename(profile)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
+          ],
+          { stdio: 'ignore', timeout: 60000 },
+        );
+      await sleep(400);
+      try {
+        rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        break;
+      } catch {
+        // Still held: stop what holds it and try again. A profile that stays is in the
+        // temporary directory.
+      }
+    }
+  }, 120_000);
+}
+
+/**
+ * An app whose root shows `<label> mounts <n>`: n is the count of App instances this page load
+ * made (state set when the component mounts). A hot update that keeps the component's state shows
+ * the new label with the same n; a remount counts one more; a page that loads again starts at 1.
+ */
+const counted = {
+  octane: {
+    file: 'src/App.tsrx',
+    app: (label, extra = '') => `import { useState } from 'octane';
+${extra}
+export function App() @{
+  const [mounts] = useState(() => (window.__mounts = (window.__mounts ?? 0) + 1));
+  <div>{'${label} mounts ' + mounts}</div>
+}
+`,
+    broken: (text) => text.replace('</div>', '</span>'),
+  },
+  react: {
+    file: 'src/App.tsx',
+    app: (label, extra = '') => `import { useState } from 'react';
+${extra}
+export function App() {
+  const [mounts] = useState(() => ((window as any).__mounts = ((window as any).__mounts ?? 0) + 1));
+  return <div>${label} mounts {mounts}</div>;
+}
+`,
+    broken: (text) => text.replace('</div>', '</span>'),
+  },
+};
+
+test(
+  'web loads the configured plural rules before a module reads a missing Intl API',
+  { skip: !browser() && 'no Chrome / Edge (set BAKE_TEST_BROWSER)', timeout: 120_000 },
+  async (t) => {
+    const root = tempApp(
+      t,
+      `import './without-plurals.js';
+import { result } from './plural.js';
+export function App() @{
+  <div>{result}</div>
+}
+`,
+    );
+    writeFileSync(join(root, 'bake.config.ts'), "export default {locales: ['ko', 'en']};");
+    writeFileSync(join(root, 'src/without-plurals.js'), "Reflect.deleteProperty(Intl, 'PluralRules');");
+    writeFileSync(
+      join(root, 'src/plural.js'),
+      "export const result = ['ko','en'].map(tag => new Intl.PluralRules(tag).select(1)).join(' ');",
+    );
+    const dev = startDev(t, root, ['-t', 'web', '--port', '0']);
+    const { url } = await dev.next((e) => e.event === 'serve', 'the server');
+    openPage(url);
+    const first = await dev.next(shown('web', 1), 'the localized screen');
+    assert.equal(first.text, 'other one');
+  },
+);
+
+for (const renderer of ['octane', 'react'])
+  test(
+    `web (${renderer}): a saved change is a hot update that keeps the component's state; a new file loads the page again`,
+    { skip: !browser() && 'no Chrome / Edge (set BAKE_TEST_BROWSER)', timeout: 180_000 },
+    async (t) => {
+      const { file, app, broken } = counted[renderer];
+      const root = tempApp(t, app('v1'), file);
+      const write = (text) => writeFileSync(join(root, file), text);
+      const dev = startDev(t, root, ['-t', 'web', '--port', '0']);
+      const { url } = await dev.next((e) => e.event === 'serve', 'the server');
+      openPage(url);
+      const first = await dev.next(shown('web', 1, 'v1 mounts 1'), 'the first screen');
+      assert.equal(first.hmr, false, 'a page load');
+      assert.ok(first.page, 'the page names its load');
+
+      // A saved change: the same page load shows it, and the mounted component kept its state.
+      const updated = dev.next(shown('web', 2), 'the hot update to v2');
+      write(app('v2'));
+      const r2 = await updated;
+      assert.equal(r2.text, 'v2 mounts 1', 'the new component with the state it had');
+      assert.equal(r2.hmr, true);
+      assert.equal(r2.page, first.page, 'the page did not load again');
+      console.info(`web (${renderer}) save → screen ${Math.round(r2.ms)} ms`);
+
+      // A syntax error: the round fails, the page keeps what it shows, and the fix is a hot
+      // update on the state the component still has.
+      const failed = dev.next((e) => e.event === 'build' && !e.ok, 'the failed build');
+      write(broken(app('v3')));
+      const f = await failed;
+      assert.equal(f.build, 3);
+      assert.ok(f.targets.web.diagnostics.length > 0, JSON.stringify(f));
+      await sleep(300);
+      assert.equal(
+        dev.events.some((e) => e.event === 'shown' && e.build === 3),
+        false,
+        'the failed round reached no page',
+      );
+      const fixed = dev.next(shown('web', 4), 'the hot update after the fix');
+      write(app('v4'));
+      const r4 = await fixed;
+      assert.equal(r4.text, 'v4 mounts 1', 'the state survived the failed round');
+      assert.equal(r4.hmr, true);
+      assert.equal(r4.page, first.page);
+
+      // A new file: the module graph changed, and the page loads again.
+      const reloaded = dev.next(shown('web', 5), 'the reload for the new file');
+      writeFileSync(join(root, 'src/more.ts'), `export const more = 'more';\n`);
+      write(app('v5', `import { more } from './more';\nconsole.log(more);`));
+      const r5 = await reloaded;
+      assert.equal(r5.text, 'v5 mounts 1', 'a new page load starts over');
+      assert.equal(r5.hmr, false);
+      assert.notEqual(r5.page, first.page, 'the page loaded again');
+      assert.equal(dev.events.filter((e) => e.event === 'build').length, 5, 'one build per save');
+    },
+  );
+
+test(
+  'web: a saved change updates the page; a failed build keeps it',
+  { skip: !browser() && 'no Chrome / Edge (set BAKE_TEST_BROWSER)' },
+  async (t) => {
+    const root = tempApp(t, app('v1'));
+    const dev = startDev(t, root, ['-t', 'web', '--port', '0']);
+    const { url } = await dev.next((e) => e.event === 'serve', 'the server');
+    openPage(url);
+    await dev.next(shown('web', 1, 'Hello v1'), 'the first screen');
+
+    // Three saves inside the debounce window: one build, and the page shows it.
+    const reloaded = dev.next(shown('web', 2, 'Hello v2'), 'the update to v2');
+    save(root, app('draft-a'));
+    save(root, app('draft-b'));
+    save(root, app('v2'));
+    const r2 = await reloaded;
+    console.info(`web save → screen ${Math.round(r2.ms)} ms`);
+
+    // A syntax error: the build fails and the page keeps build 2.
+    const failed = dev.next((e) => e.event === 'build' && !e.ok, 'the failed build');
+    save(root, app('v3').replace('</div>', '</span>'));
+    const f = await failed;
+    assert.equal(f.build, 3);
+    assert.ok(f.targets.web.diagnostics.length > 0, JSON.stringify(f));
+
+    const fixed = dev.next(shown('web', 4, 'Hello v4'), 'the update after the fix');
+    // An atomic replacement can preserve an old mtime. It must still count as a new save.
+    const replacement = join(root, 'src/App.tsrx.tmp');
+    writeFileSync(replacement, app('v4'));
+    utimesSync(replacement, 1, 1);
+    renameSync(replacement, join(root, 'src/App.tsrx'));
+    const r4 = await fixed;
+    console.info(`web save → screen after a fix ${Math.round(r4.ms)} ms`);
+    assert.equal(dev.events.filter((e) => e.event === 'build').length, 4, 'one build per burst of saves');
+  },
+);
+
+test(
+  'windows: a saved change reaches the app (a hot update, or a restart of an older host); a fail-closed finding keeps it',
+  {
+    skip:
+      process.platform !== 'win32'
+        ? 'Windows only'
+        : !windowsHost()
+          ? 'no host exe (set BAKE_WINDOWS_HOST or run `pnpm windows -- --no-run`)'
+          : !defaultHermesc() && 'no hermesc',
+  },
+  async (t) => {
+    const root = tempApp(t, app('w1'));
+    const dev = startDev(t, root, ['-t', 'windows', '--host', windowsHost()]);
+    const marker = (label) =>
+      dev.next(
+        (e) => e.event === 'log' && e.target === 'windows' && e.line.includes(`bake-dev-marker ${label}`),
+        `the ${label} bundle's log`,
+      );
+    const first = await Promise.all([dev.next(shown('windows', 1), 'the first screen'), marker('w1')]).then(([s]) => s);
+
+    const loaded = marker('w2');
+    const reloaded = dev.next(shown('windows', 2), 'w2 on screen');
+    save(root, app('draft-a'));
+    save(root, app('w2'));
+    const r2 = await reloaded;
+    await loaded;
+    const launches = () => dev.events.filter((e) => e.event === 'launch');
+    if (r2.hmr) {
+      // A host connected to bake dev: the running app took the update.
+      assert.ok(r2.level >= 1 && r2.level <= 3, JSON.stringify(r2));
+      assert.equal(launches().length, 1, 'the app was not started again');
+      console.info(
+        `windows save → screen ${Math.round(r2.ms)} ms (build ${Math.round(r2.buildMs)} ms, hot update level ${r2.level})`,
+      );
+    } else {
+      assert.notEqual(r2.pid, first.pid);
+      assert.match(r2.hbc, /[\\/]2[\\/]windows[\\/]app\.hbc$/);
+      console.info(
+        `windows save → screen ${Math.round(r2.ms)} ms (build ${Math.round(r2.buildMs)} ms, launch ${Math.round(r2.launchMs)} ms)`,
+      );
+    }
+    const running = launches().at(-1).pid;
+
+    // An unsupported global fails closed: the build reports it and the app keeps running.
+    const failed = dev.next((e) => e.event === 'build' && !e.ok, 'the failed build');
+    save(root, app('w3', `const title = document.title;\nconsole.log(title);`));
+    const f = await failed;
+    assert.equal(f.targets.windows.errors[0].id, 'global-document', JSON.stringify(f.targets.windows));
+    await sleep(300);
+    assert.doesNotThrow(() => process.kill(running, 0), 'the app from build 2 is still running');
+    assert.equal(
+      dev.events.some((e) => e.event === 'exit'),
+      false,
+    );
+
+    const fixedLoad = marker('w4');
+    const fixed = dev.next(shown('windows', 4), 'w4 on screen');
+    save(root, app('w4'));
+    const r4 = await fixed;
+    await fixedLoad;
+    assert.equal(Boolean(r4.hmr), Boolean(r2.hmr));
+    if (!r4.hmr) assert.notEqual(r4.pid, r2.pid);
+    console.info(`windows save → screen after a fix ${Math.round(r4.ms)} ms`);
+    assert.equal(dev.events.filter((e) => e.event === 'build').length, 4, 'one build per burst of saves');
+  },
+);
+
+function macHost() {
+  return [process.env.BAKE_MAC_HOST, join(repo, 'examples/mac/.build/debug/MacApp')]
+    .filter(Boolean)
+    .find((p) => existsSync(p));
+}
+
+/** mac, ios, android: save → the app shows the new build (a hot update, or a restart of a host
+ *  that does not connect to bake dev); a fail-closed finding keeps it. */
+async function nativeRound(t, target, args) {
+  const root = tempApp(t, app('n1'));
+  const dev = startDev(t, root, ['-t', target, ...args]);
+  // mac and ios forward the bundle's console (BakeNativeDev); android's goes to logcat only.
+  const marker = (label) =>
+    target === 'android'
+      ? Promise.resolve()
+      : dev.next(
+          (e) => e.event === 'log' && e.target === target && e.line.includes(`bake-dev-marker ${label}`),
+          `the ${label} bundle's log`,
+        );
+  const lastBuild = () => Math.max(0, ...dev.events.filter((e) => e.event === 'build').map((e) => e.build));
+  // The first screen of a build after `after` (a loaded machine may split a burst of saves).
+  const shownAfter = (after, what) =>
+    dev.next((e) => e.event === 'shown' && e.target === target && e.build > after, what, 120_000);
+  const first = await Promise.all([shownAfter(0, 'the first screen'), marker('n1')]).then(([s]) => s);
+  assert.ok(first.appMs >= 0, JSON.stringify(first));
+
+  const loaded = marker('n2');
+  const reloaded = shownAfter(first.build, 'the restart onto n2');
+  save(root, app('draft-a'));
+  save(root, app('n2'));
+  const r2 = await reloaded;
+  await loaded;
+  if (r2.hmr) {
+    assert.ok(r2.level >= 1 && r2.level <= 3, JSON.stringify(r2));
+    console.info(
+      `${target} save → screen ${Math.round(r2.ms)} ms (build ${Math.round(r2.buildMs)} ms, hot update level ${r2.level})`,
+    );
+  } else {
+    if (target === 'mac') assert.notEqual(r2.pid, first.pid);
+    console.info(
+      `${target} save → screen ${Math.round(r2.ms)} ms (build ${Math.round(r2.buildMs)} ms, restart → screen ${Math.round(r2.launchMs)} ms, process start → first JS commit ${r2.appMs} ms)`,
+    );
+  }
+  const running = dev.events.filter((e) => e.event === 'launch').at(-1)?.pid;
+  await sleep(300);
+  const good = lastBuild();
+
+  // An unsupported global fails closed: the build reports it and the app keeps running.
+  const failed = dev.next((e) => e.event === 'build' && !e.ok, 'the failed build');
+  save(root, app('n3', `const title = document.title;\nconsole.log(title);`));
+  const f = await failed;
+  assert.equal(f.targets[target].errors[0].id, 'global-document', JSON.stringify(f.targets[target]));
+  await sleep(500);
+  assert.equal(
+    dev.events.some((e) => (e.event === 'launch' || e.event === 'shown') && e.build > good),
+    false,
+    'the failed build never launched',
+  );
+  if (target === 'mac') {
+    assert.doesNotThrow(() => process.kill(running, 0), 'the app from the last good build is still running');
+    assert.equal(
+      dev.events.some((e) => e.event === 'exit'),
+      false,
+    );
+  }
+
+  const fixedLoad = marker('n4');
+  const fixed = shownAfter(f.build, 'the restart after the fix');
+  save(root, app('n4'));
+  const r4 = await fixed;
+  await fixedLoad;
+  console.info(`${target} save → screen after a fix ${Math.round(r4.ms)} ms`);
+}
+
+test(
+  'mac: a saved change reaches the app (a hot update, or a restart); a fail-closed finding keeps it',
+  {
+    skip:
+      process.platform !== 'darwin'
+        ? 'macOS only'
+        : !macHost()
+          ? 'no Mac host (set BAKE_MAC_HOST or `swift build --package-path examples/mac --product MacApp`)'
+          : !defaultHermesc() && 'no hermesc',
+  },
+  (t) => nativeRound(t, 'mac', ['--host', macHost()]),
+);
+
+test(
+  'ios: a saved change reaches the simulator app (a hot update, or a relaunch)',
+  {
+    skip: !process.env.BAKE_TEST_IOS_UDID
+      ? 'set BAKE_TEST_IOS_UDID=<booted simulator> to run'
+      : !defaultHermesc() && 'no hermesc',
+  },
+  (t) =>
+    nativeRound(t, 'ios', [
+      '--udid',
+      process.env.BAKE_TEST_IOS_UDID,
+      ...(process.env.BAKE_TEST_IOS_HOST ? ['--ios-host', process.env.BAKE_TEST_IOS_HOST] : []),
+    ]),
+);
+
+test(
+  'android: a saved change reaches the Activity (a hot update, or a restart on the pushed bundle)',
+  {
+    skip: !process.env.BAKE_TEST_ANDROID_SERIAL
+      ? 'set BAKE_TEST_ANDROID_SERIAL=<device> to run'
+      : !defaultHermesc() && 'no hermesc',
+  },
+  (t) => nativeRound(t, 'android', ['--serial', process.env.BAKE_TEST_ANDROID_SERIAL]),
+);
+
+test('device selection: an explicit id, else the only one; never a guess', () => {
+  const devices = {
+    'com.apple.CoreSimulator.SimRuntime.iOS-26-4': [
+      { udid: 'A', name: 'iPhone A', state: 'Booted' },
+      { udid: 'B', name: 'iPhone B', state: 'Shutdown' },
+    ],
+    'com.apple.CoreSimulator.SimRuntime.iOS-27-2': [{ udid: 'C', name: 'iPhone C', state: 'Booted' }],
+  };
+  assert.equal(pickSimulator(devices, 'C').udid, 'C');
+  assert.throws(
+    () => pickSimulator(devices),
+    /several simulators are booted; pass --udid:\n  A  iPhone A \(iOS-26-4\)\n  C/,
+  );
+  assert.throws(() => pickSimulator(devices, 'B'), /B is not booted \(bake dev never boots one\)/);
+  assert.equal(pickSimulator({ x: [devices['com.apple.CoreSimulator.SimRuntime.iOS-26-4'][0]] }).udid, 'A');
+  assert.throws(() => pickSimulator({}), /no booted iOS simulator/);
+
+  const adb = adbDevices('List of devices attached\nemulator-5588\tdevice\nemulator-5590\toffline\nR5CT\tdevice\n\n');
+  assert.deepEqual(adb, [
+    { serial: 'emulator-5588', state: 'device' },
+    { serial: 'emulator-5590', state: 'offline' },
+    { serial: 'R5CT', state: 'device' },
+  ]);
+  assert.equal(pickAndroid(adb, 'R5CT'), 'R5CT');
+  assert.throws(() => pickAndroid(adb), /several Android devices are attached; pass --serial/);
+  assert.throws(() => pickAndroid(adb, 'emulator-5590'), /emulator-5590 is offline/);
+  assert.throws(() => pickAndroid(adb, 'nope'), /adb does not list nope/);
+  assert.equal(pickAndroid(adb.slice(0, 2)), 'emulator-5588');
+  assert.throws(() => pickAndroid([]), /no Android device/);
+});

@@ -1,0 +1,6 @@
+module CBakeNativeRust {
+  header "bake_core.h"
+  header "bake_jsi_c.h"
+  header "bake_svg.h"
+  export *
+}

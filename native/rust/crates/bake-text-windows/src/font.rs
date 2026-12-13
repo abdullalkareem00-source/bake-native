@@ -1,0 +1,221 @@
+//! CSS font matching on DirectWrite collections: family list → `IDWriteFont` (custom collection
+//! first, then the system one), with the generic families Chromium uses on Windows.
+
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::core::{BOOL, Interface, PCWSTR};
+
+/// A resolved font: the face that shapes, measures and draws, its design metrics, and the family
+/// it came from (the base for system fallback).
+///
+/// `face` never carries DirectWrite simulations: `GetFirstMatchingFont` (and the system fallback)
+/// return a regular face with `DWRITE_FONT_SIMULATIONS_BOLD` for `font-weight: 700` when the
+/// family has no bold face, and a simulated face has wider advances (about +3.7%) than the face
+/// itself. Chromium (and the Apple hosts) shape with the face as it is; a synthetic bold or
+/// oblique is a paint effect that never moves a glyph (Chromium: Skia fake bold / skew, checked on
+/// Windows with web fonts and regular-only system families). `synthetic` is what CSS asks for on
+/// this face (Chromium's rule: bold for weight >= 600 on a face lighter than 600, oblique for
+/// italic on an upright face); [`Font::draw_face`] picks the simulated face per run when CSS
+/// `font-synthesis` allows it, and drawing keeps the shaped advances.
+#[derive(Clone)]
+pub struct Font {
+    pub font: IDWriteFont,
+    pub face: IDWriteFontFace,
+    pub metrics: DWRITE_FONT_METRICS,
+    pub family: Vec<u16>,
+    pub collection: IDWriteFontCollection,
+    /// The face's own weight and style (what `face` is).
+    pub weight: DWRITE_FONT_WEIGHT,
+    pub style: DWRITE_FONT_STYLE,
+    /// The weight and style CSS asked for (the system fallback matches against these).
+    pub wanted_weight: DWRITE_FONT_WEIGHT,
+    pub wanted_style: DWRITE_FONT_STYLE,
+    /// Simulations CSS implies on this face (bold, oblique), before `font-synthesis`.
+    pub synthetic: DWRITE_FONT_SIMULATIONS,
+    /// The face with each non-empty subset of `synthetic` (at most three).
+    simulated: Vec<(DWRITE_FONT_SIMULATIONS, IDWriteFontFace)>,
+    /// An app face instance (face order, used `wght` bits); `None` for system fonts.
+    pub app: Option<(usize, u32)>,
+}
+
+// DirectWrite objects from a shared factory are free-threaded.
+unsafe impl Send for Font {}
+unsafe impl Sync for Font {}
+
+/// Chromium's synthetic bold threshold (`BoldThreshold()`, `SkFontStyle::kSemiBold_Weight`).
+const BOLD_THRESHOLD: i32 = 600;
+
+impl Font {
+    /// `font` as matched for a CSS request of `weight` / `italic` (its simulations stripped).
+    pub fn from_font(
+        font: IDWriteFont,
+        family: Vec<u16>,
+        collection: IDWriteFontCollection,
+        weight: i64,
+        italic: bool,
+    ) -> windows::core::Result<Font> {
+        unsafe {
+            let reference = font.cast::<IDWriteFont3>()?.GetFontFaceReference()?;
+            let face3 = reference.CreateFontFaceWithSimulations(DWRITE_FONT_SIMULATIONS_NONE)?;
+            let (own_weight, own_style) = (face3.GetWeight(), face3.GetStyle());
+            let face: IDWriteFontFace = face3.cast()?;
+            let mut metrics = DWRITE_FONT_METRICS::default();
+            face.GetMetrics(&mut metrics);
+            let wanted_weight = DWRITE_FONT_WEIGHT(weight.clamp(1, 999) as i32);
+            let mut synthetic = DWRITE_FONT_SIMULATIONS_NONE;
+            if wanted_weight.0 >= BOLD_THRESHOLD && own_weight.0 < BOLD_THRESHOLD {
+                synthetic |= DWRITE_FONT_SIMULATIONS_BOLD;
+            }
+            if italic && own_style == DWRITE_FONT_STYLE_NORMAL {
+                synthetic |= DWRITE_FONT_SIMULATIONS_OBLIQUE;
+            }
+            let mut simulated: Vec<(DWRITE_FONT_SIMULATIONS, IDWriteFontFace)> = Vec::new();
+            for sims in [DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_OBLIQUE, synthetic] {
+                if sims.0 != 0 && sims.0 & !synthetic.0 == 0 && !simulated.iter().any(|(s, _)| *s == sims) {
+                    simulated.push((sims, reference.CreateFontFaceWithSimulations(sims)?.cast()?));
+                }
+            }
+            Ok(Font {
+                weight: own_weight,
+                style: own_style,
+                wanted_weight,
+                wanted_style: if italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL },
+                synthetic,
+                simulated,
+                font,
+                face,
+                metrics,
+                family,
+                collection,
+                app: None,
+            })
+        }
+    }
+
+    /// An app face instance (`crate::faces`): `make` creates the face (variation axes
+    /// applied) with the given simulations; `synthetic` comes from the face's descriptors.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn app(
+        font: IDWriteFont,
+        collection: IDWriteFontCollection,
+        family: Vec<u16>,
+        weight: i64,
+        italic: bool,
+        synthetic: DWRITE_FONT_SIMULATIONS,
+        key: (usize, u32),
+        make: impl Fn(DWRITE_FONT_SIMULATIONS) -> windows::core::Result<IDWriteFontFace>,
+    ) -> windows::core::Result<Font> {
+        unsafe {
+            let face = make(DWRITE_FONT_SIMULATIONS_NONE)?;
+            let mut metrics = DWRITE_FONT_METRICS::default();
+            face.GetMetrics(&mut metrics);
+            let mut simulated: Vec<(DWRITE_FONT_SIMULATIONS, IDWriteFontFace)> = Vec::new();
+            for sims in [DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_OBLIQUE, synthetic] {
+                if sims.0 != 0 && sims.0 & !synthetic.0 == 0 && !simulated.iter().any(|(s, _)| *s == sims) {
+                    simulated.push((sims, make(sims)?));
+                }
+            }
+            Ok(Font {
+                weight: font.GetWeight(),
+                style: font.GetStyle(),
+                wanted_weight: DWRITE_FONT_WEIGHT(weight.clamp(1, 999) as i32),
+                wanted_style: if italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL },
+                synthetic,
+                simulated,
+                font,
+                face,
+                metrics,
+                family,
+                collection,
+                app: Some(key),
+            })
+        }
+    }
+
+    /// The same face (and instance): characters of both may share a shaped item.
+    pub fn same(&self, other: &Font) -> bool {
+        self.font == other.font && self.app == other.app
+    }
+
+    /// The face to draw with when CSS allows a synthetic bold (`font-synthesis-weight: auto`)
+    /// and / or oblique (`font-synthesis-style: auto`): the same glyphs as `face`, drawn at the
+    /// shaped advances.
+    pub fn draw_face(&self, weight: bool, style: bool) -> &IDWriteFontFace {
+        let mut sims = 0;
+        if weight {
+            sims |= self.synthetic.0 & DWRITE_FONT_SIMULATIONS_BOLD.0;
+        }
+        if style {
+            sims |= self.synthetic.0 & DWRITE_FONT_SIMULATIONS_OBLIQUE.0;
+        }
+        self.simulated.iter().find(|(s, _)| s.0 == sims).map_or(&self.face, |(_, f)| f)
+    }
+
+    pub fn has(&self, c: u32) -> bool {
+        unsafe { self.font.HasCharacter(c).map(|b| b.as_bool()).unwrap_or(false) }
+    }
+
+    /// px per design unit at `size`.
+    pub fn scale(&self, size: f64) -> f64 {
+        size / self.metrics.designUnitsPerEm as f64
+    }
+
+    /// Advance of the glyph for `c` in design units (0 when the face lacks it).
+    pub fn design_advance(&self, c: u32) -> f64 {
+        unsafe {
+            let mut glyph = 0u16;
+            if self.face.GetGlyphIndices(&c, 1, &mut glyph).is_err() || glyph == 0 {
+                return 0.0;
+            }
+            let mut m = DWRITE_GLYPH_METRICS::default();
+            if self.face.GetDesignGlyphMetrics(&glyph, 1, &mut m, false).is_err() {
+                return 0.0;
+            }
+            m.advanceWidth as f64
+        }
+    }
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The family Chromium's default Windows settings use for a generic family name.
+fn generic(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" | "ui-rounded" => "Segoe UI",
+        "sans-serif" => "Arial",
+        "serif" | "ui-serif" | "-webkit-standard" => "Times New Roman",
+        "monospace" | "ui-monospace" => "Consolas",
+        "cursive" => "Comic Sans MS",
+        "fantasy" => "Impact",
+        _ => return None,
+    })
+}
+
+/// Default when no family in the list is installed (Chromium's standard font on Windows).
+pub const DEFAULT_FAMILY: &str = "Times New Roman";
+
+pub fn find(collection: &IDWriteFontCollection, family: &str, weight: i64, italic: bool) -> Option<Font> {
+    let name = wide(family);
+    unsafe {
+        let mut index = 0;
+        let mut exists = BOOL(0);
+        collection.FindFamilyName(PCWSTR(name.as_ptr()), &mut index, &mut exists).ok()?;
+        if !exists.as_bool() {
+            return None;
+        }
+        let style = if italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
+        let font = collection
+            .GetFontFamily(index)
+            .ok()?
+            .GetFirstMatchingFont(DWRITE_FONT_WEIGHT(weight.clamp(1, 999) as i32), DWRITE_FONT_STRETCH_NORMAL, style)
+            .ok()?;
+        Font::from_font(font, name, collection.clone(), weight, italic).ok()
+    }
+}
+
+/// The CSS family name without quotes, and its Windows equivalent when generic.
+pub fn family_candidates(raw: &str) -> String {
+    let name = raw.trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace());
+    generic(&name.to_ascii_lowercase()).map_or_else(|| name.to_string(), str::to_string)
+}

@@ -1,0 +1,200 @@
+---
+title: App settings (bake.config.ts)
+description: Configure platforms, app icons, splash screens, permissions, fonts and build behavior in one file.
+---
+
+<Availability scope="cli" />
+
+Put `bake.config.ts` next to `package.json`.
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: [{ target: 'ios', minimumOSVersion: '16.0' }, 'android', 'mac', 'windows', 'web'],
+  fonts: ['geist'],
+  permissions: { camera: 'Scan a receipt.' },
+});
+```
+
+<Callout title="Do I need app?">
+  Use [`app`](#app) for standalone apps. Embedded features can omit it.
+  One project can keep `app` and ship both ways.
+</Callout>
+
+## Choose platforms [#targets]
+
+`targets` accepts platform names or objects with a `target` field. List each platform once. Omitting the field in a config selects `['web']`.
+
+| Platform | Optional fields on its target object |
+| --- | --- |
+| `web` | Use the string `'web'`. |
+| `ios` | `minimumOSVersion` defaults to `'16.0'`. Add `infoPlist` values as strings, booleans or string arrays. |
+| `android` | Set `minSdk`, extra `usesPermissions` or `usesFeatures` entries such as `{ name: 'android.hardware.camera', required: false }`. |
+| `mac` | `minimumSystemVersion` defaults to `'14.0'`. Add `dmg` and `resources` for packaging. |
+| `windows` | Add `nsis` and `resources` for packaging. |
+
+[Run one platform](/docs/quick-start#run-the-counter) with `bake run`. `bake dev` defaults to web or the first target.
+
+`bake build` and `bake check` cover every target unless you pass [`--target`](/docs/reference/cli#options).
+
+### Android API level [#android]
+
+Set `android: { minSdk: 31 }` at the top level or `{ target: 'android', minSdk: 31 }` in `targets`.
+Valid levels are 29–37, with 29 as the default. Android `filter: blur()` and `filter: drop-shadow()` require API 31 or later.
+
+### Desktop installers and resources [#desktop-installers-and-resources-inside-targets]
+
+For installers, set `app` in `bake.config.ts` and a three-part numeric `version` in `package.json`. Each version part must fit in 16 bits.
+
+| Target option | Result |
+| --- | --- |
+| `dmg: true` | Create a macOS disk image. An object can set `volumeName`, `background`, `window`, `iconSize`, `textSize`, `appPosition` and `applicationsPosition`. |
+| `nsis: true` | Create a per-user Windows installer with NSIS 3+. Set `installMode: 'perMachine'` and optional `hooks` in an object to customize it. |
+| `nsis: { script: './installer.nsi' }` | Supply a full script. Omit `hooks` and `installMode`. |
+| `resources: { data: './assets/data' }` | Copy files under `Contents/Resources/data` on macOS or next to the executable in `data` on Windows. |
+
+## App identity, icons and splash screens [#app]
+
+[Set up a mobile app](/docs/guides/run-mobile#app-icon-and-splash-screen) with `bake run` or [package it](/docs/guides/packaging) with `--standalone`.
+
+| Field | What to provide |
+| --- | --- |
+| `app.name` | Display name |
+| `app.appId` | Reverse-DNS ID such as `com.example.receipts` |
+| `app.icon` | Relative PNG path, 1024 × 1024 on iOS |
+| `app.splash.image` | Optional relative PNG path |
+| `app.splash.backgroundColor` | Opaque `#RRGGBB`, default `#ffffff` when splash is configured |
+| `app.android.adaptiveIcon` | Both `foregroundImage` (PNG) and `backgroundColor` (`#RRGGBB`) |
+
+Override `appId`, `icon` or individual splash fields under `app.ios` or `app.android`.
+Each declared native target needs an ID when `app` is present.
+
+The CLI validates `app` when loading the config, including PNG paths relative to `bake.config.ts`.
+This also applies to [feature packages](/docs/guides/binary-distribution#feature-identity).
+
+### macOS and Windows [#macos-and-windows]
+
+Use `app.mac.icon` for an ICNS file and `app.windows.icon` for an ICO file.
+Both platforms support individual `appId` overrides. Set `app.publisher` and `app.copyright` for distribution metadata.
+
+Under `app.desktop.window`, set `titleBar` to `'system'` or `'hidden'` and `alwaysOnTop` to a boolean.
+Disabling `startVisible` or `showInTaskbar` requires `app.desktop.tray` so the user can reopen the window.
+Use `tray.click: 'toggle'` or include a `show` or `toggle` item in `tray.menu`.
+
+## Declare permissions [#permissions]
+
+A reason string adds an iOS usage description and the corresponding Android permissions.
+
+Use `{ usage, ios, android }` for overrides. Set one platform to `false` to omit it.
+Per-target permissions override the shared values.
+
+| Need | Keys |
+| --- | --- |
+| Photos and audio | `camera`, `photos`, `microphone` |
+| Location | `location`, `locationAlways` |
+| Personal data | `contacts`, `calendars`, `biometrics` |
+| Other | `bluetooth`, `notifications` |
+
+Permissions with an iOS usage description need a nonempty reason. For notifications, `true` is sufficient for the declaration.
+
+Request access at runtime where required. A missing declaration for a protected module member can trigger `permission-missing`.
+
+## Style the app
+
+### Fonts [#fonts]
+
+Use `geist`, `geist-italic`, `geist-mono` or `geist-mono-italic` in `fonts`.
+A custom face takes `family`, a relative `src`, optional `weight` (number or range) and `style` (`normal` or `italic`).
+
+```ts
+const fonts = [{ family: 'Brand', src: './assets/Brand.ttf', weight: 400 }] as const;
+```
+
+Use TTF or OTF for all targets. Android excludes WOFF2. [Load fonts in CSS](/docs/guides/styling-and-controls#fonts).
+
+### CSS for web only [#css]
+
+Set `css: { webOnly: [':has()', '::placeholder', 'appearance: button', '@container'] }` to filter unsupported generated rules on native targets.
+Entries can match properties, declarations, selectors or at-rules. For hand-written CSS, use `@supports not (-bake-native: true)`.
+
+## Configure startup
+
+### Languages [#locales]
+
+Set `locales: ['en', 'ko']` to declare distinct BCP 47 tags, default first. Without a list the default is English.
+
+Windows rejects right-to-left locales. Check [which snapshots were emitted](/docs/reference/manifest#locales-and-frames).
+
+### Launch screens [#screens]
+
+Use `screens: ['login', 'main']` to start on the first named screen.
+
+For separate entries, try `screens: { login: { entry: './src/Login.tsx', default: true } }`.
+Mark at most one default. Otherwise the first key wins.
+
+Screen IDs must match `^[a-z0-9][a-z0-9_-]*$`.
+
+Use `login` here and `/login` for [routes](/docs/guides/screens).
+
+### First screen [#bake]
+
+`bake` defaults to `true`. On native targets, only Octane apps without Strong mode can set `bake: false` for the whole app.
+
+React and Strong Octane require a predictable first screen. Show a placeholder and load host data in an effect, or [opt out for an individual screen](/docs/guides/screens).
+
+### Deferred startup [#resumable]
+
+Deferred startup requires a baked native build without hot reload. It conflicts with `bake: false` on any target.
+
+| Setting | When the main chunk loads |
+| --- | --- |
+| `resumable: false` (default) | Immediately |
+| `resumable: true` | On the first interaction that needs the main chunk. Octane can handle some taps separately. |
+| `resumable: { idleMs: 50 }` | On the first interaction that needs it or after 50 ms, whichever comes first. Use a positive integer. |
+
+Without a usable snapshot, the main chunk loads immediately.
+
+## Choose how code builds
+
+### Framework [#renderer]
+
+The CLI infers React from `src/App.tsx` and Octane from `src/App.tsrx`.
+If both exist, set `renderer` to `'react'` or `'octane'`.
+
+### Octane compiler [#compiler]
+
+`compiler.strong` enables Strong mode. `compiler.strongDependencies` accepts `require` and an `allow` list.
+Set `bakenative.strictAot` in `package.json` for the [AOT checks](/docs/reference/cli#aot-fast-path-check).
+
+### Direct signal updates [#direct]
+
+Octane can update inline `transform` and `opacity` bindings directly by default.
+Use `direct: false` or `direct: { exclude: ['src/legacy/**'] }` to opt out.
+
+### Module registries [#registries]
+
+Set `registries: { acme: 'https://example.com/r' }` to enable `bake add acme/name`.
+Values may also be local directories or objects with `url` and `headers`.
+Use environment placeholders in headers for [private registries](/docs/modules/registry#other-registries).
+
+### Vite
+
+Configure [Vite](/docs/guides/vite) here. BakeNative ignores `vite.config.ts`.
+
+### License notices [#notices]
+
+Use `notices` for additional licenses. Each entry requires `name`, `license` and a relative `file` path.
+
+`version` and `url` are optional. See [packaging](/docs/guides/packaging).
+
+## Validate changes
+
+```npm
+npx bake check
+```
+
+Keep one default export in a single `bake.config` file with extension `.ts`, `.mts`, `.cts`, `.js` or `.mjs`.
+
+The CLI only searches the app root. Unknown keys and duplicate targets produce configuration errors.
+Keep native package metadata under `bakenative.package` in `package.json`.

@@ -1,0 +1,593 @@
+// The reference: a variant's dist/web in Playwright Chromium at exactly the viewport (CSS px),
+// device scale and colour scheme the native host reported. Writes the element dump (same paths
+// as the native dumps: element-child indices under #root) and a viewport PNG.
+import { writeFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import { serve } from '../../parity/lib/serve.ts';
+
+export const CHROMIUM_ARGS = [
+  '--force-color-profile=srgb', // the native captures are sRGB
+  '--disable-lcd-text', // grayscale glyph AA, like the native renderers
+  '--hide-scrollbars',
+];
+
+/**
+ * The arguments for a reference at `scale` device px per CSS px. `deviceScaleFactor` emulation
+ * alone (Emulation.setDeviceMetricsOverride in the headless shell) lays out and snaps paint in
+ * CSS px and scales the result: a box at y 10.5 is drawn at 11 CSS px (33 device px) at 3x,
+ * which no Chrome on a 3x screen does. With the same scale forced
+ * (`--force-device-scale-factor`, the path of a real high-DPI screen: zoom-for-DSF, layout in
+ * device px) boxes and text snap to whole device px (31.5 → 32), as in headed Chrome at 3x.
+ * Measured with Chromium 159 (pixel snapping). The emulated scale is
+ * kept as well: it fixes the viewport in CSS px exactly; equal to the forced one it changes
+ * nothing else.
+ */
+export function chromiumArgs(scale) {
+  return scale && scale !== 1 ? [...CHROMIUM_ARGS, `--force-device-scale-factor=${scale}`] : CHROMIUM_ARGS;
+}
+
+/** Hides glyphs without changing layout or any other paint. */
+export const NO_TEXT_CSS =
+  '*, *::before, *::after { -webkit-text-fill-color: transparent !important; text-shadow: none !important; ' +
+  'text-decoration-color: transparent !important; } ::placeholder { color: transparent !important; }';
+
+/** In the page: every element under #root (skipping elements that never render a box), its
+ *  document-space rect, a CSS selector, and the paint-relevant computed values. */
+const MEASURE = () => {
+  const root = document.getElementById('root');
+  // Document x from the left end of what the root scrolls over, as the native hosts have it: a
+  // right-to-left document wider than the viewport overflows on the left, where Chromium's
+  // document x (and scrollX) is negative; the hosts scroll from 0 there (the core moves the page
+  // right by that overflow and starts scrolled by it).
+  const de0 = document.documentElement;
+  const left = getComputedStyle(de0).direction === 'rtl' ? Math.max(0, de0.scrollWidth - de0.clientWidth) : 0;
+  const sx = window.scrollX + left,
+    sy = window.scrollY;
+  const SKIP = new Set(['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META', 'TITLE']);
+  // Skip Radix's web-only hidden form-submission BubbleInput (`<input type="checkbox|radio"
+  // aria-hidden="true" tabindex="-1">` at opacity:0, pointer-events:none); native omits it because
+  // native targets have no HTML form submission (packages/react/src/radix/form-control.js).
+  const isRadixBubbleInput = (el) => {
+    if (el.tagName !== 'INPUT') return false;
+    if (el.type !== 'checkbox' && el.type !== 'radio') return false;
+    if (el.getAttribute('aria-hidden') !== 'true' || el.getAttribute('tabindex') !== '-1') return false;
+    const st = getComputedStyle(el);
+    return st.opacity === '0' && st.pointerEvents === 'none';
+  };
+  const h = (v) =>
+    Math.round(Math.max(0, Math.min(255, v)))
+      .toString(16)
+      .padStart(2, '0');
+  // Chromium computes a colour in the space it was written in (Tailwind v4 writes lab() and
+  // oklch()). A 2D canvas paints the opaque colour into sRGB, as the page does; the alpha is the
+  // one in the text.
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const painted = new Map();
+  const srgb = (c) => {
+    if (!painted.has(c)) {
+      const alpha = /\/\s*([\d.]+%?)\s*\)$/.exec(c)?.[1] ?? '1';
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = c.replace(/\s*\/\s*[\d.]+%?\s*\)$/, ')');
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
+      painted.set(
+        c,
+        '#' + h(r) + h(g) + h(b) + h((alpha.endsWith('%') ? parseFloat(alpha) / 100 : parseFloat(alpha)) * 255),
+      );
+    }
+    return painted.get(c);
+  };
+  const hex = (c) => {
+    const m = c.match(/rgba?\(([^)]+)\)/);
+    if (!m) return /^(?:lab|lch|oklab|oklch|color)\(/.test(c) ? srgb(c) : c;
+    const [r, g, b, a = '1'] = m[1].split(/[ ,/]+/).filter(Boolean);
+    return '#' + h(+r) + h(+g) + h(+b) + h(+a * 255);
+  };
+  const lines = (el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const tops = new Set();
+    // Lines a clipping box hides (after a -webkit-line-clamp) are not drawn.
+    const box = el.getBoundingClientRect();
+    const clips = getComputedStyle(el).overflowY !== 'visible';
+    for (const q of r.getClientRects())
+      if (q.width > 0 && q.height > 0 && !(clips && (q.top + q.bottom) / 2 >= box.bottom)) tops.add(Math.round(q.top));
+    return tops.size;
+  };
+  const out = [];
+  // Translucent boxes the top layer puts over an element: the ::backdrop of every open popover
+  // (or modal dialog) above the element's own layer. Its glyphs are the text colour with those
+  // composited over it; compare.ts judges them with that colour (`overlays`). The DOM has no
+  // top layer order: document order of the open ones stands for it.
+  const layers = [...document.querySelectorAll(':popover-open, dialog:modal')];
+  const backdrops = layers.map((l) => hex(getComputedStyle(l, '::backdrop').backgroundColor));
+  const overlaysOf = (el) => {
+    let own = -1;
+    for (let e = el; e && own < 0; e = e.parentElement) own = layers.indexOf(e);
+    return backdrops.filter((b, k) => k > own && b.length === 9 && b.slice(7) !== '00');
+  };
+  // Under a CSS transform (its own or an ancestor's): Chromium paints the box where the
+  // transform puts it, not snapped to device px (compare.ts compares these unsnapped).
+  const transformed = (el) => {
+    for (let e = el; e && e !== root; e = e.parentElement) if (getComputedStyle(e).transform !== 'none') return true;
+    return false;
+  };
+  // `clip`: the part of the document the element's overflow ancestors leave visible (their
+  // padding boxes intersected), when it cuts the element: a row scrolled out of a list is laid
+  // out but not drawn, so compare.ts does not judge pixels by it.
+  const cut = (a, b) => {
+    const x = Math.max(a[0], b[0]),
+      y = Math.max(a[1], b[1]);
+    return [
+      x,
+      y,
+      Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - x),
+      Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - y),
+    ];
+  };
+  function walkChildren(children, parentEl, path, sel, clip, startIndex = 0) {
+    let i = startIndex;
+    for (const c of children) {
+      if (SKIP.has(c.tagName.toUpperCase()) || isRadixBubbleInput(c)) continue;
+      // Content Chromium does not render but still lays out (the body of a closed <details> is
+      // content-visibility: hidden) has no view on native: report no box for it.
+      const shown = c.checkVisibility ? c.checkVisibility() : true;
+      const r = shown ? c.getBoundingClientRect() : { left: -sx, top: -sy, width: 0, height: 0 };
+      const p = path ? path + '/' + i : String(i);
+      i++;
+      const tag = c.tagName.toLowerCase();
+      const nth = [...parentEl.children].indexOf(c) + 1;
+      // Scoped-style hash classes (tsrx-<hash>) are left out: they change with the source.
+      const names =
+        typeof c.className === 'string'
+          ? c.className
+              .trim()
+              .split(/\s+/)
+              .filter((k) => k && !/^tsrx-/.test(k))
+          : [];
+      const cls = names.length ? '.' + names.join('.') : '';
+      const s =
+        (sel ? sel + ' > ' : parentEl === root ? '#root > ' : 'body > ') +
+        tag +
+        (c.id ? '#' + c.id : '') +
+        cls +
+        `:nth-child(${nth})`;
+      const cs = getComputedStyle(c);
+      // An element in the top layer (an open popover, a modal dialog) or fixed to the viewport
+      // (no transformed ancestor making a containing block) is not clipped by the overflow
+      // boxes it sits in: the clip starts over for it and its subtree.
+      const escapes = c.matches(':popover-open, :modal') || (cs.position === 'fixed' && !transformed(parentEl));
+      const cclip = escapes ? null : clip;
+      const text = c.children.length ? '' : (c.textContent ?? '').trim();
+      const n = {
+        path: p,
+        tag,
+        sel: s,
+        rect: [r.left + sx, r.top + sy, r.width, r.height],
+        text,
+        color: hex(cs.color),
+        background: hex(cs.backgroundColor),
+        fontSize: parseFloat(cs.fontSize),
+        fontWeight: Number(cs.fontWeight),
+        lineHeight: cs.lineHeight,
+        display: cs.display,
+        smoothing: cs.getPropertyValue('-webkit-font-smoothing') || 'auto',
+      };
+      if (text) n.lines = lines(c);
+      // Glyphs in colours other than the element's: generated text (`::before` / `::after` with a
+      // `color` of its own) and text shadows. compare.ts judges each glyph pixel by the colour
+      // that explains Chromium's pixel there.
+      const pseudo = [];
+      for (const which of ['::before', '::after']) {
+        const ps = getComputedStyle(c, which);
+        if (ps.display !== 'none' && !/^(none|normal|""|'')$/.test(ps.content) && hex(ps.color) !== n.color)
+          pseudo.push(hex(ps.color));
+      }
+      if (pseudo.length) n.pseudoColors = pseudo;
+      const shadows =
+        cs.textShadow === 'none' ? [] : [...cs.textShadow.matchAll(/rgba?\([^)]+\)/g)].map((m) => hex(m[0]));
+      if (shadows.length) n.textShadowColors = shadows;
+      const overlays = layers.length ? overlaysOf(c) : [];
+      if (cclip) {
+        const v = cut(n.rect, cclip);
+        if (v.some((q, k) => Math.abs(q - n.rect[k]) > 0.01)) n.clip = cclip;
+      }
+      if (transformed(c)) n.transformed = true;
+      // Chromium draws an image here (compare.ts image allowance): a <video> showing its poster
+      // is one too (the core draws it through the <img> content image path, bake_document::media).
+      if (tag === 'img' || (tag === 'video' && c.poster && c.readyState < 2) || /url\(/.test(cs.backgroundImage))
+        n.image = true;
+      // Text directly in an element that also has element children (`<p>a <b>b</b></p>`): its
+      // glyphs are judged with the element's colour (compare.ts textAA).
+      if (!text && c.children.length) {
+        const own = [...c.childNodes]
+          .filter((k) => k.nodeType === 3)
+          .map((k) => k.textContent)
+          .join('')
+          .trim();
+        if (own) n.ownText = own;
+      }
+      // `occluders`: boxes painted over this text node's visible part (a fixed footer over a row
+      // that scrolled under it). Sampled with hit testing on a grid over the node's box in the
+      // viewport: where the topmost element is not this node, one of its ancestors or one of its
+      // descendants, the outermost box of that element that does not contain the node covers it.
+      // compare.ts gives those pixels to the covering box, not to this node.
+      if (n.text || n.ownText) {
+        const vx0 = Math.max(r.left, 0),
+          vy0 = Math.max(r.top, 0),
+          vx1 = Math.min(r.right, innerWidth),
+          vy1 = Math.min(r.bottom, innerHeight);
+        const seen = new Map();
+        const scrimSeen = new Set();
+        if (vx1 - vx0 > 1 && vy1 - vy0 > 1) {
+          const C = 8,
+            R = 6;
+          for (let iy = 0; iy < R; iy++)
+            for (let ix = 0; ix < C; ix++) {
+              const px = vx0 + ((vx1 - vx0) * (ix + 0.5)) / C,
+                py = vy0 + ((vy1 - vy0) * (iy + 0.5)) / R;
+              const e = document.elementFromPoint(px, py);
+              if (!e || e === c || c.contains(e) || e.contains(c)) continue;
+              let top = e,
+                paints = false;
+              const paintsHere = (x) =>
+                /^(IMG|SVG|CANVAS|VIDEO)$/i.test(x.tagName) ||
+                /url\(|gradient\(/.test(getComputedStyle(x).backgroundImage) ||
+                !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(getComputedStyle(x).backgroundColor);
+              paints = paintsHere(top);
+              // Up to the outermost box that does not contain the node and whose own box holds the
+              // point: a dropdown hanging out of its header covers the text with the dropdown's box,
+              // not the header's (which does not reach the text).
+              const holds = (x) => {
+                const q = x.getBoundingClientRect();
+                return px >= q.left && px < q.right && py >= q.top && py < q.bottom;
+              };
+              while (top.parentElement && !top.parentElement.contains(c) && holds(top.parentElement)) {
+                top = top.parentElement;
+                paints = paints || paintsHere(top);
+              }
+              // A box that hit testing finds but that paints nothing (a transparent overlay) hides nothing.
+              if (!paints) continue;
+              // A solid-color translucent backdrop/scrim element (e.g. Radix Dialog overlay or RN
+              // Modal backdrop) dims the text underneath rather than occluding it with opaque paint:
+              // treat it as a translucent overlay (like ::backdrop) so textAA composites the scrim
+              // color over the text instead of revoking text AA ownership.
+              const ecs = getComputedStyle(e);
+              const eBg = hex(ecs.backgroundColor);
+              const isTranslucentScrim =
+                e === top &&
+                !/^(IMG|SVG|CANVAS|VIDEO)$/i.test(e.tagName) &&
+                !/url\(|gradient\(/.test(ecs.backgroundImage) &&
+                eBg.length === 9 &&
+                eBg.slice(7) !== '00' &&
+                eBg.slice(7) !== 'ff' &&
+                !(e.children.length === 0 && (e.textContent ?? '').trim());
+              if (isTranslucentScrim) {
+                if (!scrimSeen.has(e)) {
+                  scrimSeen.add(e);
+                  overlays.push(eBg);
+                }
+                continue;
+              }
+              if (!seen.has(top)) {
+                const q = top.getBoundingClientRect();
+                seen.set(top, [q.left + sx, q.top + sy, q.width, q.height]);
+              }
+            }
+        }
+        if (seen.size) n.occluders = [...seen.values()];
+      }
+      if (overlays.length) n.overlays = overlays;
+      out.push(n);
+      let inner = cclip;
+      if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+        const pad = [r.left + sx + c.clientLeft, r.top + sy + c.clientTop, c.clientWidth, c.clientHeight];
+        inner = cclip ? cut(pad, cclip) : pad;
+      }
+      walkChildren(c.children, c, p, s, inner, 0);
+    }
+    return i;
+  }
+  // Modal overlays (e.g. Radix DismissableLayer on DropdownMenu/Select/Dialog) set
+  // `document.body.style.pointerEvents = 'none'` so background layers cannot receive clicks.
+  // That does not make opaque layers transparent, so temporarily lift body's inline
+  // `pointer-events: none` while sampling `document.elementFromPoint` for `occluders`
+  // (restored immediately in `finally`), so full-screen opaque sections still occlude
+  // background text behind them.
+  const bodyPE = document.body.style.getPropertyValue('pointer-events');
+  const bodyPEPriority = document.body.style.getPropertyPriority('pointer-events');
+  if (bodyPE === 'none') document.body.style.removeProperty('pointer-events');
+  try {
+    const rootCount = walkChildren(root.children, root, '', '', null, 0);
+    // React/Radix portals append to `document.body` outside `#root`, while native renders portals
+    // after `#root`'s children in the same tree. Walk body portal siblings (skipping web-only
+    // 0x0 Radix focus-guard sentinels) right after `#root` so portal structure, rects, fonts, and
+    // text AA are compared 1:1.
+    const bodyPortals = [...document.body.children].filter(
+      (c) => c !== root && !SKIP.has(c.tagName.toUpperCase()) && !c.hasAttribute('data-radix-focus-guard'),
+    );
+    walkChildren(bodyPortals, document.body, '', '', null, rootCount);
+  } finally {
+    if (bodyPE === 'none') document.body.style.setProperty('pointer-events', bodyPE, bodyPEPriority);
+  }
+  const de = document.documentElement;
+  // `scroll`: the page's own scroll offset; the viewport capture starts there (compare.ts
+  // moves the document-space rects by it to find a node's pixels).
+  return {
+    nodes: out,
+    document: [Math.max(de.scrollWidth, innerWidth), Math.max(de.scrollHeight, innerHeight)],
+    scroll: [sx, sy],
+    bodyBackground: getComputedStyle(document.body).backgroundColor,
+  };
+};
+
+/**
+ * @param {object} o  webDir, width, height, scale, scheme, json, png, pngNoText?, injectCSS?, browser,
+ *                   innerScroll? ({ data-testid: [x, y] }: scrolled after the first settle, then
+ *                   measured once the page settled again)
+ */
+// Every <img> the viewport shows (a lazy one below or above it is not loaded), loaded and decoded,
+// at most 5 s.
+const IMAGES_READY = () =>
+  Promise.race([
+    Promise.all(
+      [...document.images]
+        .filter((i) => {
+          if (i.loading !== 'lazy') return true;
+          const r = i.getBoundingClientRect();
+          return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+        })
+        .map((i) => i.decode().catch(() => {})),
+    ),
+    new Promise((r) => setTimeout(r, 5000)),
+  ]);
+
+/**
+ * Chromium rasterizes a tile as soon as it can; a photo that arrives or finishes decoding after
+ * that is drawn in a later raster of part of the tile. Which of the two happened varies from
+ * launch to launch, and the result does too: the anti-aliased edge of the rounded clip around a
+ * photo (`.tile { border-radius; overflow: hidden }` in examples/norrow) differs by 1-4 levels
+ * between the two, on every photo in the viewport (the photo's own pixels are identical). Waiting
+ * for the decode does not help: the tile is already rasterized by then. So before the capture
+ * every element's paint is invalidated once (a transparent outline: no layout, no pixels) and
+ * then restored, and every tile in every layer is rasterized again with everything loaded: the
+ * same pixels on every launch.
+ */
+const FULL_REPAINT_CSS = '*, *::before, *::after { outline: 1px solid transparent !important; }';
+const REPAINT_ALL = async (css) => {
+  const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const style = document.createElement('style');
+  style.textContent = css;
+  document.head.append(style);
+  await frames();
+  style.remove();
+  await frames();
+};
+
+export async function chromiumSnap(o) {
+  const server = await serve(o.webDir);
+  const browser = o.browser ?? (await chromium.launch({ args: chromiumArgs(o.scale) }));
+  try {
+    const context = await browser.newContext({
+      viewport: { width: o.width, height: o.height },
+      deviceScaleFactor: o.scale,
+      colorScheme: o.scheme,
+      reducedMotion: 'reduce',
+      locale: 'en-US',
+      timezoneId: 'UTC',
+    });
+    const page = await context.newPage();
+    const result = await snapPage(o, page, server.url + 'index.html', `chromium ${browser.version()}`);
+    await context.close();
+    return result;
+  } finally {
+    if (!o.browser) await browser.close();
+    await server.close();
+  }
+}
+
+/**
+ * The viewport at device scale. Playwright's screenshot captures a blank page when the root
+ * scroller's overflow is on the left (a right-to-left document wider than the viewport: its
+ * scroll origin is negative), so such a page is captured with CDP's `Page.captureScreenshot`,
+ * which shows what the viewport shows.
+ */
+async function viewportShot(page, path) {
+  const leftOverflow = await page.evaluate(
+    () =>
+      getComputedStyle(document.documentElement).direction === 'rtl' &&
+      document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  if (!leftOverflow) return page.screenshot({ path, animations: 'disabled', caret: 'hide', scale: 'device' });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    await writeFile(path, Buffer.from(data, 'base64'));
+  } finally {
+    await cdp.detach();
+  }
+}
+
+/**
+ * chromiumSnap's page part on a page another runner opened (the Android reference WebView,
+ * android.e2e.ts): load `url`, settle, measure, fonts, captures, the dump. `shot(path)` captures
+ * the viewport (default: Playwright's screenshot at device scale).
+ */
+export async function snapPage(o, page, url, engine, shot = (path) => viewportShot(page, path)) {
+  {
+    const context = page.context();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto(url, { waitUntil: 'load' });
+    await page.waitForFunction(() => document.getElementById('root')?.children.length > 0, null, { timeout: 15000 });
+    if (o.injectCSS) await page.addStyleTag({ content: o.injectCSS });
+    await page.evaluate(() => document.fonts.ready);
+    // Script that measured the layout before the test face loaded measures again (List
+    // reads its own top once: with the fallback face's line heights it rendered 21 rows instead
+    // of 20 at 392×784 in some runs, a reference that changed from run to run).
+    await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+    const settle = async () => {
+      let prev = '',
+        stable = 0;
+      for (let i = 0; i < 60 && stable < 2; i++) {
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const cur = JSON.stringify(await page.evaluate(MEASURE));
+        stable = cur === prev ? stable + 1 : 0;
+        prev = cur;
+      }
+      if (stable < 2) throw new Error('web layout did not settle');
+      return prev;
+    };
+    let prev = await settle();
+    if (o.actions?.length) {
+      const locateTarget = (target) => {
+        if (target.startsWith('text:')) {
+          const label = target.slice(5);
+          return page
+            .getByRole('button', { name: label, exact: true })
+            .or(page.getByRole('tab', { name: label, exact: true }))
+            .or(page.getByRole('combobox', { name: label, exact: true }))
+            .or(page.getByText(label, { exact: true }))
+            .first();
+        }
+        return page.locator(`[data-testid="${target}"], #${target}`).first();
+      };
+      for (const a of o.actions) {
+        if (a.tap) {
+          const [sx0, sy0] = await page.evaluate(() => [window.scrollX, window.scrollY]);
+          await locateTarget(a.tap).click({ timeout: 10000 });
+          // Move Playwright's pointer off the clicked target so stale `:hover` styles (e.g.
+          // `hover:text-foreground` on TabsTrigger) do not linger after a tap.
+          await page.mouse.move(0, 0);
+          await page.evaluate(
+            ([x, y]) => {
+              if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+            },
+            [sx0, sy0],
+          );
+        } else if (a.focus) {
+          await locateTarget(a.focus).focus({ timeout: 10000 });
+        } else if (a.fill) {
+          await locateTarget(a.fill).fill(a.value ?? '', { timeout: 10000 });
+        } else if (a.key) {
+          await page.keyboard.press(a.key);
+        }
+        prev = await settle();
+      }
+    }
+    if (o.innerScroll) {
+      const missing = await page.evaluate(
+        (spec) =>
+          Object.entries(spec)
+            .filter(([id, [x, y]]) => {
+              if (id === 'root') {
+                // the page itself (sticky / fixed)
+                window.scrollTo(x, y);
+                return false;
+              }
+              const el = document.querySelector(`[data-testid="${id}"]`);
+              if (!el) return true;
+              el.scrollLeft = x;
+              el.scrollTop = y;
+              return false;
+            })
+            .map(([id]) => id),
+        o.innerScroll,
+      );
+      if (missing.length) throw new Error(`innerScroll: no element with data-testid ${missing.join(', ')}`);
+      prev = await settle();
+    }
+    const m = JSON.parse(prev);
+    if (errors.length) throw new Error('page errors:\n' + errors.join('\n'));
+    // Which face Chromium really used for each text element (CDP platform fonts): a fallback
+    // invalidates the comparison.
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('DOM.enable');
+    await cdp.send('CSS.enable');
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1 });
+    const byPath = new Map(m.nodes.map((n) => [n.path, n]));
+    const rootEl = (function find(n) {
+      if (n.attributes?.includes('id') && n.attributes[n.attributes.indexOf('id') + 1] === 'root') return n;
+      for (const c of n.children ?? []) {
+        const f = find(c);
+        if (f) return f;
+      }
+      return null;
+    })(root);
+    const hasCdpAttr = (n, name) => {
+      const a = n.attributes ?? [];
+      for (let k = 0; k < a.length; k += 2) if (a[k] === name) return true;
+      return false;
+    };
+    const bodyEl = (function findBody(n) {
+      if (n.nodeName === 'BODY') return n;
+      for (const c of n.children ?? []) {
+        const f = findBody(c);
+        if (f) return f;
+      }
+      return null;
+    })(root);
+    const SKIP = new Set(['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META', 'TITLE']);
+    const cdpAttr = (node, name) => {
+      const attrs = node.attributes ?? [];
+      for (let k = 0; k < attrs.length; k += 2) if (attrs[k] === name) return attrs[k + 1];
+      return null;
+    };
+    const isCdpRadixBubbleInput = (c) =>
+      c.nodeName === 'INPUT' &&
+      (cdpAttr(c, 'type') === 'checkbox' || cdpAttr(c, 'type') === 'radio') &&
+      cdpAttr(c, 'aria-hidden') === 'true' &&
+      cdpAttr(c, 'tabindex') === '-1';
+    const todo = [];
+    function walkCdp(children, path, startIndex = 0) {
+      let i = startIndex;
+      for (const c of children) {
+        if (c.nodeType !== 1 || SKIP.has(c.nodeName) || isCdpRadixBubbleInput(c)) continue;
+        const p = path ? path + '/' + i : String(i);
+        i++;
+        if (byPath.get(p)?.text) todo.push([p, c.nodeId]);
+        walkCdp(c.children ?? [], p, 0);
+      }
+      return i;
+    }
+    const cdpRootCount = walkCdp(rootEl.children ?? [], '', 0);
+    if (bodyEl) {
+      const portalNodes = (bodyEl.children ?? []).filter(
+        (c) =>
+          c.nodeType === 1 &&
+          c !== rootEl &&
+          !SKIP.has(c.nodeName) &&
+          !hasCdpAttr(c, 'data-radix-focus-guard'),
+      );
+      walkCdp(portalNodes, '', cdpRootCount);
+    }
+    for (const [p, nodeId] of todo) {
+      const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+      byPath.get(p).fonts = fonts.map((f) => f.familyName);
+    }
+    await page.evaluate(IMAGES_READY);
+    await page.evaluate(REPAINT_ALL, FULL_REPAINT_CSS);
+    await shot(o.png);
+    // The same screen without glyphs (fill transparent; borders, SVG and currentColor unchanged):
+    // the background under every text pixel, for the text anti-aliasing allowance (compare.ts).
+    if (o.pngNoText) {
+      const hide = await page.addStyleTag({ content: NO_TEXT_CSS });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await shot(o.pngNoText);
+      await hide.evaluate((el) => el.remove());
+    }
+    const result = {
+      source: 'web',
+      engine,
+      viewport: [o.width, o.height],
+      scale: o.scale,
+      scheme: o.scheme,
+      document: m.document,
+      scroll: m.scroll,
+      bodyBackground: m.bodyBackground,
+      nodes: m.nodes,
+    };
+    await writeFile(o.json, JSON.stringify(result, null, 2));
+    return result;
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "name": "@bake-native/toolchain-linux-x64",
+  "version": "0.0.1",
+  "type": "module",
+  "description": "The prebuilt native tools BakeNative runs on Linux x64 (glibc) (hermesc). Installed by BakeNative as an optional dependency.",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "files": [
+    "THIRD_PARTY_NOTICES.txt",
+    "bin"
+  ],
+  "publishConfig": {
+    "executableFiles": [
+      "./bin/hermesc"
+    ],
+    "access": "public"
+  },
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "preferUnplugged": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gronxb/bake-native.git",
+    "directory": "packages/toolchain-linux-x64"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.14.0"
+  }
+}

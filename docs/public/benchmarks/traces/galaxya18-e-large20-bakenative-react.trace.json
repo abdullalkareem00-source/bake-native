@@ -1,0 +1,264 @@
+{
+  "schemaVersion": 1,
+  "displayTimeUnit": "ms",
+  "metadata": {
+    "schemaVersion": 1,
+    "format": "bakenative-trace-v1",
+    "section": "E",
+    "workload": "large20",
+    "armId": "bakenative-react",
+    "armName": "Bake Native (React, pre-baked + Resumable Idle)",
+    "shortName": "Bake Native (React Resumable)",
+    "platform": "android",
+    "deviceKey": "galaxyA18",
+    "deviceName": "Samsung Galaxy A18",
+    "model": "SM-A185N",
+    "os": "Android 17, arm64-v8a Release",
+    "refreshHz": 90,
+    "recordedAt": "2026-12-12T04:49:37.442Z",
+    "commitSha": "d141affaf7710d2598cea6745d5a23639f80efff",
+    "traceSource": "native",
+    "trialIndex": 4,
+    "tapDelayMs": 0,
+    "rawLines": [
+      "BENCH_HYDRATED label=bench-E-bakenative-react-5f3f89e7-1eef-41b6-8155-6780ea983a52 mode=large20 baked=true viewsBeforeHermes=25 viewsCreatedOnAdopt=0 adoptedNodes=25 firstCommitMs=9.048 hermesCreateMs=21.170 evalMs=1.543 processToHydratedMs=196.95",
+      "BENCH_COLD label=bench-E-bakenative-react-5f3f89e7-1eef-41b6-8155-6780ea983a52 mode=large20 processToFirstContentMs=171.08 matchedViews=32 totalViews=32 loadedImages=0 memMb=60.12",
+      "BENCH_INTERACTION label=bench-E-bakenative-react-5f3f89e7-1eef-41b6-8155-6780ea983a52 mode=large20 tapDelayMs=0 firstContentMs=171.08 firstInputMs=171.18 firstInteractionMs=220.90 firstTapLatencyMs=49.72 earlyTapCaptured=true eventQueuedBeforeJs=true secondInputMs=601.59 secondInteractionMs=608.47 secondTapLatencyMs=6.87 memMb=72.27",
+      "BENCH_TRACE label=bench-E-bakenative-react-5f3f89e7-1eef-41b6-8155-6780ea983a52 {\"events\":[{\"name\":\"process_start\",\"cat\":\"lifecycle\",\"ph\":\"i\",\"tsUs\":0,\"tid\":1},{\"name\":\"native_init\",\"cat\":\"lifecycle\",\"ph\":\"X\",\"tsUs\":0,\"durUs\":57814,\"tid\":1},{\"name\":\"first_user_input\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":171177,\"tid\":1,\"args\":{\"tapDelayMs\":0,\"target\":\"Increment\"}},{\"name\":\"event_queued\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":171177,\"tid\":1,\"args\":{\"reason\":\"pre-hermes\"}},{\"name\":\"snapshot_decode_commit\",\"cat\":\"baked\",\"ph\":\"X\",\"tsUs\":74565,\"durUs\":9048,\"tid\":1,\"args\":{\"bakedLoaded\":true,\"viewsBeforeHermes\":25}},{\"name\":\"hermes_init\",\"cat\":\"hermes\",\"ph\":\"X\",\"tsUs\":174232,\"durUs\":21170,\"tid\":2},{\"name\":\"boot_eval\",\"cat\":\"hermes\",\"ph\":\"X\",\"tsUs\":195402,\"durUs\":1543,\"tid\":2},{\"name\":\"js_ready\",\"cat\":\"hermes\",\"ph\":\"i\",\"tsUs\":196945,\"tid\":2,\"args\":{\"viewsCreatedOnAdopt\":0,\"adoptedNodes\":25,\"viewsBeforeHermes\":25,\"firstCommitMs\":9.047923}},{\"name\":\"first_content\",\"cat\":\"render\",\"ph\":\"i\",\"tsUs\":171076,\"tid\":1,\"args\":{\"matchedViews\":32,\"totalViews\":32,\"loadedImages\":0,\"memAtFirstMb\":60.1220703125}},{\"name\":\"handler_exec\",\"cat\":\"interaction\",\"ph\":\"X\",\"tsUs\":196945,\"durUs\":23950,\"tid\":2},{\"name\":\"first_interaction_presented\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":220895,\"tid\":1,\"args\":{\"tapDelayMs\":0,\"firstContentMs\":171.07603,\"firstInputMs\":171.177492,\"firstTapLatencyMs\":49.717884,\"earlyTapCaptured\":true,\"eventQueuedBeforeJs\":true,\"memMb\":72.2744140625}},{\"name\":\"second_user_input\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":601592,\"tid\":1,\"args\":{\"target\":\"Increment\"}},{\"name\":\"second_handler_exec\",\"cat\":\"interaction\",\"ph\":\"X\",\"tsUs\":601592,\"durUs\":6873,\"tid\":2},{\"name\":\"second_interaction_presented\",\"cat\":\"interaction\",\"ph\":\"i\",\"tsUs\":608465,\"tid\":1,\"args\":{\"secondTapLatencyMs\":6.873230999999919}}]}"
+    ]
+  },
+  "traceEvents": [
+    {
+      "name": "process_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 0,
+      "args": {
+        "name": "Bake Native (React Resumable)"
+      }
+    },
+    {
+      "name": "thread_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 1,
+      "args": {
+        "name": "Main / UI"
+      }
+    },
+    {
+      "name": "thread_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 2,
+      "args": {
+        "name": "JS / Hermes"
+      }
+    },
+    {
+      "name": "thread_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 3,
+      "args": {
+        "name": "Steady-State Window"
+      }
+    },
+    {
+      "name": "thread_name",
+      "cat": "__metadata",
+      "ph": "M",
+      "ts": 0,
+      "pid": 1,
+      "tid": 4,
+      "args": {
+        "name": "Counters"
+      }
+    },
+    {
+      "name": "process_start",
+      "cat": "lifecycle",
+      "ph": "i",
+      "ts": 0,
+      "pid": 1,
+      "tid": 1,
+      "s": "p"
+    },
+    {
+      "name": "native_init",
+      "cat": "lifecycle",
+      "ph": "X",
+      "ts": 0,
+      "dur": 57814,
+      "pid": 1,
+      "tid": 1
+    },
+    {
+      "name": "snapshot_decode_commit",
+      "cat": "baked",
+      "ph": "X",
+      "ts": 74565,
+      "dur": 9048,
+      "pid": 1,
+      "tid": 1,
+      "args": {
+        "bakedLoaded": true,
+        "viewsBeforeHermes": 25
+      }
+    },
+    {
+      "name": "first_content",
+      "cat": "render",
+      "ph": "i",
+      "ts": 171076,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "matchedViews": 32,
+        "totalViews": 32,
+        "loadedImages": 0,
+        "amStartMs": 252,
+        "memAtFirstMb": 60.1220703125
+      }
+    },
+    {
+      "name": "memory_mb",
+      "cat": "metric",
+      "ph": "C",
+      "ts": 171080,
+      "pid": 1,
+      "tid": 4,
+      "args": {
+        "memAtFirstMb": 60.12
+      }
+    },
+    {
+      "name": "first_user_input",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 171177,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "tapDelayMs": 0,
+        "target": "Increment"
+      }
+    },
+    {
+      "name": "event_queued",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 171177,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "reason": "pre-hermes"
+      }
+    },
+    {
+      "name": "hermes_init",
+      "cat": "hermes",
+      "ph": "X",
+      "ts": 174232,
+      "dur": 21170,
+      "pid": 1,
+      "tid": 2
+    },
+    {
+      "name": "boot_eval",
+      "cat": "hermes",
+      "ph": "X",
+      "ts": 195402,
+      "dur": 1543,
+      "pid": 1,
+      "tid": 2
+    },
+    {
+      "name": "js_ready",
+      "cat": "hermes",
+      "ph": "i",
+      "ts": 196945,
+      "pid": 1,
+      "tid": 2,
+      "s": "p",
+      "args": {
+        "viewsCreatedOnAdopt": 0,
+        "adoptedNodes": 25,
+        "viewsBeforeHermes": 25,
+        "firstCommitMs": 9.048
+      }
+    },
+    {
+      "name": "handler_exec",
+      "cat": "interaction",
+      "ph": "X",
+      "ts": 196945,
+      "dur": 23950,
+      "pid": 1,
+      "tid": 2
+    },
+    {
+      "name": "first_interaction_presented",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 220895,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "tapDelayMs": 0,
+        "firstContentMs": 171.07603,
+        "firstInputMs": 171.177492,
+        "firstTapLatencyMs": 49.717884,
+        "earlyTapCaptured": true,
+        "eventQueuedBeforeJs": true,
+        "secondTapLatencyMs": 6.87,
+        "memMb": 72.2744140625
+      }
+    },
+    {
+      "name": "second_user_input",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 601592,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "target": "Increment"
+      }
+    },
+    {
+      "name": "second_handler_exec",
+      "cat": "interaction",
+      "ph": "X",
+      "ts": 601592,
+      "dur": 6873,
+      "pid": 1,
+      "tid": 2
+    },
+    {
+      "name": "second_interaction_presented",
+      "cat": "interaction",
+      "ph": "i",
+      "ts": 608465,
+      "pid": 1,
+      "tid": 1,
+      "s": "p",
+      "args": {
+        "secondTapLatencyMs": 6.873230999999919
+      }
+    }
+  ]
+}

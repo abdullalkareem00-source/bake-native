@@ -1,0 +1,46 @@
+#if canImport(UIKit)
+import UIKit
+
+extension BakeNativeRootView {
+  /// Register a host-defined module before loading the bundle.
+  public func registerModule(_ module: any NativeModule) {
+    (module as? BakeNativeAnchoredModule)?.anchor = self
+    let definition = module.definition()
+    installModule(definition.name, definition.members)
+  }
+
+  /// Register a generated spec implementation and its dependencies before loading the bundle.
+  public func registerModule(_ module: any BakeNativeModule) {
+    (module as? BakeNativeAnchoredModule)?.anchor = self
+    installModule(type(of: module).name, module.bakeNativeMembers)
+  }
+
+  private func installModule(_ name: String, _ definitions: [BakeNativeMember]) {
+    let members = Dictionary(uniqueKeysWithValues: definitions.map { ($0.name, $0) })
+    registerModuleConstants(name, constants: members.compactMapValues { $0.value?() })
+    registerModule(name) { [weak self] method, args in
+      guard let member = members[method] else { throw BakeNativeModuleError(code: "E_UNKNOWN_FUNCTION", method) }
+      if let call = member.call { return try call(args) ?? NSNull() }
+      guard let subscribe = member.subscribe else { return nil }
+      guard let self else { return NSNull() }
+      let path = name + "." + method
+      moduleSubscriptions.removeValue(forKey: path)?.cancel()
+      if args.first as? Bool == true {
+        moduleSubscriptions[path] = try subscribe { [weak self] payload in
+          nonisolated(unsafe) let value = payload
+          Task { @MainActor in self?.sendEvent(path, payload: value) }
+        }
+      }
+      return NSNull()
+    }
+    registerAsyncModule(name) { method, args, complete in
+      do {
+        guard let call = members[method]?.callAsync else { throw BakeNativeModuleError(code: "E_UNKNOWN_FUNCTION", method) }
+        try call(args, BakeNativePromiseHandle(complete: complete))
+      } catch {
+        Task { @MainActor in complete(.failure(error)) }
+      }
+    }
+  }
+}
+#endif

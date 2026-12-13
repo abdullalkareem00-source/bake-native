@@ -1,0 +1,552 @@
+// Unified React Native-compatible components for `@bake-native/octane`.
+// Exported directly from `@bake-native/octane`, matching `@bake-native/react` component for component.
+
+import { useEffect, useRef, useState } from 'octane';
+import { customViewBindings } from '@bake-native/core/host';
+import { customViewTypeId, Dimensions, Keyboard } from '@bake-native/core';
+import { Image, View } from './view.tsrx';
+import {
+  StyleSheet,
+  mapAriaFlag,
+  mapAriaHidden,
+  mapRole,
+  octaneStyle,
+  wrapNativeLayoutHandler,
+  wrapPressHandler,
+} from './style.js';
+import { useKeyboardState, useWebLayout } from './hooks.tsrx';
+
+const WEB = import.meta.env.BAKE_TARGET === 'web';
+
+const BUTTON_DEFAULTS = {
+  boxSizing: 'border-box',
+  display: 'flex',
+  flexDirection: 'column',
+  flexShrink: 0,
+  alignContent: 'flex-start',
+  position: 'relative',
+  minHeight: 0,
+  minWidth: 0,
+  borderStyle: 'solid',
+  borderWidth: 0,
+  appearance: 'none',
+  backgroundColor: 'transparent',
+  borderRadius: 0,
+  textAlign: 'start',
+  paddingTop: 0,
+  paddingRight: 0,
+  paddingBottom: 0,
+  paddingLeft: 0,
+};
+
+const WEB_VIEW_DEFAULTS = {
+  display: 'flex',
+  flexDirection: 'column',
+  boxSizing: 'border-box',
+};
+
+export function ImageBackground(props) @{
+  <View
+    ref={props.ref}
+    class={props.class ?? props.className}
+    style={props.style}
+    nativeID={props.nativeID}
+    testID={props.testID}
+    accessibilityLabel={props.accessibilityLabel}
+    accessibilityHint={props.accessibilityHint}
+    accessibilityRole={props.accessibilityRole}
+    accessibilityState={props.accessibilityState}
+    aria-hidden={props['aria-hidden']}
+    onLayout={props.onLayout}
+  >
+    <Image
+      source={props.source}
+      resizeMode={props.resizeMode ?? 'cover'}
+      alt={props.alt}
+      style={[StyleSheet.absoluteFillObject, props.imageStyle]}
+    />
+    {props.children}
+  </View>
+}
+
+export function Pressable(props) @{
+  const [pressed, setPressed] = useState(false);
+  const elRef = useRef(null);
+  if (WEB) useWebLayout(elRef, props.onLayout);
+  const state = props.accessibilityState;
+  const disabled = props.disabled ?? (state != null && typeof state === 'object' ? state.disabled : undefined);
+  const isDisabled = disabled === true;
+  const resolvedStyle = typeof props.style === 'function' ? props.style({ pressed }) : props.style;
+  const resolvedChildren = typeof props.children === 'function' ? props.children({ pressed }) : props.children;
+  const style = octaneStyle(resolvedStyle, BUTTON_DEFAULTS);
+  const cls = props.class ?? props.className;
+  const onClick = wrapPressHandler(props.onPress, isDisabled);
+  const onPointerDown = (e) => {
+    if (!isDisabled) setPressed(true);
+    if (!isDisabled && typeof props.onPressIn === 'function') props.onPressIn(e);
+  };
+  const onPointerUp = (e) => {
+    setPressed(false);
+    if (!isDisabled && typeof props.onPressOut === 'function') props.onPressOut(e);
+  };
+  <button
+    ref={WEB ? elRef : undefined}
+    type="button"
+    class={cls}
+    style={style}
+    id={props.nativeID}
+    data-testid={props.testID}
+    disabled={typeof disabled === 'boolean' ? disabled : undefined}
+    aria-disabled={typeof disabled === 'boolean' ? String(disabled) : mapAriaFlag(state, 'disabled')}
+    aria-label={props.accessibilityLabel}
+    aria-description={props.accessibilityHint}
+    role={mapRole(props.accessibilityRole)}
+    aria-busy={mapAriaFlag(state, 'busy')}
+    aria-checked={mapAriaFlag(state, 'checked')}
+    aria-expanded={mapAriaFlag(state, 'expanded')}
+    aria-selected={mapAriaFlag(state, 'selected')}
+    aria-current={props['aria-current']}
+    onClick={onClick}
+    onKeyDown={isDisabled ? undefined : props.onKeyDown}
+    onPointerDown={onPointerDown}
+    onPointerUp={onPointerUp}
+    onParentLayout={WEB ? undefined : wrapNativeLayoutHandler(props.onLayout)}
+  >{resolvedChildren}</button>
+}
+
+export function TouchableOpacity(props) @{
+  const activeOpacity = props.activeOpacity ?? 0.2;
+  const disabled = props.disabled === true;
+  <Pressable
+    class={props.class ?? props.className}
+    nativeID={props.nativeID}
+    testID={props.testID}
+    accessibilityLabel={props.accessibilityLabel}
+    accessibilityHint={props.accessibilityHint}
+    accessibilityRole={props.accessibilityRole}
+    accessibilityState={props.accessibilityState}
+    disabled={props.disabled}
+    onPress={disabled ? undefined : props.onPress}
+    onPressIn={props.onPressIn}
+    onPressOut={props.onPressOut}
+    onLayout={props.onLayout}
+    style={({ pressed }) => [props.style, pressed && !disabled ? { opacity: activeOpacity } : null]}
+  >{props.children}</Pressable>
+}
+
+export function TouchableHighlight(props) @{
+  const underlayColor = props.underlayColor ?? '#e5e7eb';
+  const disabled = props.disabled === true;
+  <Pressable
+    class={props.class ?? props.className}
+    nativeID={props.nativeID}
+    testID={props.testID}
+    accessibilityLabel={props.accessibilityLabel}
+    accessibilityHint={props.accessibilityHint}
+    accessibilityRole={props.accessibilityRole}
+    accessibilityState={props.accessibilityState}
+    disabled={props.disabled}
+    onPress={disabled ? undefined : props.onPress}
+    onPressIn={props.onPressIn}
+    onPressOut={props.onPressOut}
+    onLayout={props.onLayout}
+    style={({ pressed }) => [props.style, pressed && !disabled ? { backgroundColor: underlayColor } : null]}
+  >{props.children}</Pressable>
+}
+
+export function ScrollView(props) @{
+  const elRef = useRef(null);
+  if (WEB) useWebLayout(elRef, props.onLayout);
+  const dir = props.horizontal ? 'row' : 'column';
+  const scrollStyle = octaneStyle(
+    [{ flex: 1, overflow: 'scroll', flexDirection: dir }, props.style],
+    WEB ? WEB_VIEW_DEFAULTS : undefined,
+  );
+  const cls = props.class ?? props.className;
+  const hasContentStyle = props.contentContainerStyle != null;
+  @if (WEB) {
+    <div
+      ref={elRef}
+      class={cls}
+      style={scrollStyle}
+      id={props.nativeID}
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      aria-hidden={mapAriaHidden(props['aria-hidden'])}
+      onScroll={props.onScroll}
+    >
+      @if (hasContentStyle) {
+        <View style={[{ flexDirection: dir }, props.contentContainerStyle]}>{props.children}</View>
+      } @else {
+        <>{props.children}</>
+      }
+    </div>
+  } @else {
+    <bake-scroll
+      class={cls}
+      style={scrollStyle}
+      id={props.nativeID}
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      aria-hidden={mapAriaHidden(props['aria-hidden'])}
+      onScroll={props.onScroll}
+      onParentLayout={wrapNativeLayoutHandler(props.onLayout)}
+    >
+      @if (hasContentStyle) {
+        <View style={[{ flexDirection: dir }, props.contentContainerStyle]}>{props.children}</View>
+      } @else {
+        <>{props.children}</>
+      }
+    </bake-scroll>
+  }
+}
+
+export function TextInput(props) @{
+  const editable = props.editable !== false;
+  const multiline = props.multiline === true;
+  const style = octaneStyle(props.style);
+  const cls = props.class ?? props.className;
+  const onInput = typeof props.onChangeText === 'function' ? (e) => props.onChangeText(e?.target?.value ?? '') : undefined;
+  const inputType = props.secureTextEntry ? 'password' : 'text';
+  @if (multiline) {
+    <textarea
+      class={cls}
+      style={style}
+      id={props.nativeID}
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      value={props.value}
+      defaultValue={props.defaultValue}
+      placeholder={props.placeholder}
+      disabled={!editable ? true : undefined}
+      maxLength={props.maxLength}
+      onInput={onInput}
+      onKeyDown={props.onKeyDown}
+      onSubmit={props.onSubmitEditing}
+      onFocus={props.onFocus}
+      onBlur={props.onBlur}
+    />
+  } @else if (WEB) {
+    <input
+      type={inputType}
+      class={cls}
+      style={style}
+      id={props.nativeID}
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      value={props.value}
+      defaultValue={props.defaultValue}
+      placeholder={props.placeholder}
+      disabled={!editable ? true : undefined}
+      maxLength={props.maxLength}
+      onInput={onInput}
+      onKeyDown={props.onKeyDown}
+      onFocus={props.onFocus}
+      onBlur={props.onBlur}
+    />
+  } @else {
+    <bake-textinput
+      class={cls}
+      style={style}
+      id={props.nativeID}
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      value={props.value}
+      defaultValue={props.defaultValue}
+      placeholder={props.placeholder}
+      disabled={!editable ? true : undefined}
+      secureTextEntry={props.secureTextEntry ? true : undefined}
+      keyboardType={props.keyboardType}
+      returnKeyType={props.returnKeyType}
+      maxLength={props.maxLength}
+      onInput={onInput}
+      onKeyDown={props.onKeyDown}
+      onSubmit={props.onSubmitEditing}
+      onFocus={props.onFocus}
+      onBlur={props.onBlur}
+    />
+  }
+}
+
+export function Switch(props) @{
+  const value = Boolean(props.value);
+  const disabled = props.disabled === true;
+  const style = octaneStyle(props.style);
+  const cls = props.class ?? props.className;
+  const onChange =
+    typeof props.onValueChange === 'function'
+      ? (e) => props.onValueChange(Boolean(e?.target?.checked ?? !value))
+      : undefined;
+  @if (WEB) {
+    <input
+      type="checkbox"
+      class={cls}
+      style={style}
+      id={props.nativeID}
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      checked={value}
+      disabled={disabled ? true : undefined}
+      onChange={onChange}
+    />
+  } @else {
+    <bake-switch
+      class={cls}
+      style={style}
+      id={props.nativeID}
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      value={value}
+      checked={value}
+      disabled={disabled ? true : undefined}
+      onChange={onChange}
+    />
+  }
+}
+
+export function ActivityIndicator(props) @{
+  const animating = props.animating !== false;
+  const size = props.size ?? 'small';
+  const dim = typeof size === 'number' ? size : size === 'large' ? 36 : 20;
+  const color = props.color ?? '#6b7280';
+  const style = octaneStyle([{ width: dim, height: dim, color }, props.style]);
+  const cls = props.class ?? props.className;
+  @if (animating) {
+    @if (WEB) {
+      <span
+        class={cls}
+        style={style}
+        id={props.nativeID}
+        data-testid={props.testID}
+        aria-label={props.accessibilityLabel}
+        role="progressbar"
+      />
+    } @else {
+      <bake-spinner
+        class={cls}
+        style={style}
+        id={props.nativeID}
+        data-testid={props.testID}
+        aria-label={props.accessibilityLabel}
+        role="progressbar"
+      />
+    }
+  }
+}
+
+export function Modal(props) @{
+  const visible = props.visible === true;
+  const transparent = props.transparent === true;
+  const baseStyle = octaneStyle(
+    [
+      transparent ? { backgroundColor: 'transparent' } : { backgroundColor: '#ffffff' },
+      props.style,
+    ],
+    WEB ? WEB_VIEW_DEFAULTS : undefined,
+  );
+  const style = {
+    ...baseStyle,
+    display: 'flex',
+    flexDirection: 'column',
+    boxSizing: 'border-box',
+    position: 'fixed',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    width: WEB ? '100%' : '100vw',
+    height: WEB ? '100%' : '100dvh',
+    maxWidth: 'none',
+    maxHeight: 'none',
+    margin: 0,
+    padding: 0,
+    zIndex: baseStyle?.zIndex ?? 1000,
+  };
+  const cls = props.class ?? props.className;
+  @if (visible) {
+    @if (WEB) {
+      <div
+        class={cls}
+        style={style}
+        id={props.nativeID}
+        data-testid={props.testID}
+        aria-label={props.accessibilityLabel}
+        aria-modal="true"
+        onKeyDown={props.onKeyDown}
+      >{props.children}</div>
+    } @else {
+      <bake-modal
+        class={cls}
+        style={style}
+        id={props.nativeID}
+        data-testid={props.testID}
+        aria-label={props.accessibilityLabel}
+        open={true}
+        visible={true}
+        onKeyDown={props.onKeyDown}
+        onClose={props.onRequestClose}
+      >{props.children}</bake-modal>
+    }
+  }
+}
+
+export function Chart(props) @{
+  const style = octaneStyle(props.style, WEB ? WEB_VIEW_DEFAULTS : undefined);
+  const cls = props.class ?? props.className;
+  @if (WEB) {
+    <div class={cls} style={style} id={props.nativeID} data-testid={props.testID}>{props.children}</div>
+  } @else {
+    <bake-chart
+      class={cls}
+      style={style}
+      id={props.nativeID}
+      data-testid={props.testID}
+      points={props.points}
+      lineColor={props.lineColor}
+    >{props.children}</bake-chart>
+  }
+}
+
+export function CustomView(props) @{
+  const style = octaneStyle(props.style, WEB ? WEB_VIEW_DEFAULTS : undefined);
+  const cls = props.class ?? props.className;
+  @if (WEB) {
+    <div class={cls} style={style} id={props.nativeID} data-testid={props.testID}>{props.children}</div>
+  } @else {
+    <bake-custom
+      class={cls}
+      style={style}
+      id={props.nativeID}
+      data-testid={props.testID}
+      customTypeId={props.customTypeId}
+      customPayload={props.customPayload}
+      onCustomEvent={props.onCustomEvent}
+    >{props.children}</bake-custom>
+  }
+}
+
+export function defineCustomView(spec) {
+  if (!spec || typeof spec.name !== 'string' || !spec.name) {
+    throw new Error('defineCustomView: spec.name must be a non-empty string');
+  }
+  const resolvedTypeId =
+    typeof spec.typeId === 'number' && Number.isFinite(spec.typeId) ? spec.typeId : customViewTypeId(spec.name);
+  const bindings = customViewBindings(spec);
+  const DefinedCustomView = function DefinedCustomView(props) @{
+    @if (WEB) {
+      @if (typeof spec.renderWeb === 'function') {
+        <>{spec.renderWeb(props, props.ref)}</>
+      } @else {
+        <CustomView
+          style={props.style}
+          class={props.class ?? props.className}
+          nativeID={props.nativeID}
+          testID={props.testID}
+        >{props.children}</CustomView>
+      }
+    } @else {
+      const { customPayload, onCustomEvent } = bindings(props);
+      <CustomView
+        style={props.style}
+        class={props.class ?? props.className}
+        nativeID={props.nativeID}
+        testID={props.testID}
+        customTypeId={resolvedTypeId}
+        customPayload={customPayload}
+        onCustomEvent={onCustomEvent}
+      >{props.children}</CustomView>
+    }
+  };
+  DefinedCustomView.customTypeId = resolvedTypeId;
+  return DefinedCustomView;
+}
+
+function readBasePaddingBottom(style) {
+  const flat = StyleSheet.flatten(style);
+  if (!flat || typeof flat !== 'object') return 0;
+  if (typeof flat.paddingBottom === 'number' && Number.isFinite(flat.paddingBottom)) return flat.paddingBottom;
+  if (typeof flat.paddingVertical === 'number' && Number.isFinite(flat.paddingVertical)) return flat.paddingVertical;
+  if (typeof flat.padding === 'number' && Number.isFinite(flat.padding)) return flat.padding;
+  return 0;
+}
+
+export function KeyboardAvoidingView(props) @{
+  const enabled = props.enabled !== false;
+  const behavior = props.behavior ?? 'padding';
+  const offset =
+    typeof props.keyboardVerticalOffset === 'number' && Number.isFinite(props.keyboardVerticalOffset)
+      ? props.keyboardVerticalOffset
+      : 0;
+  const kb = useKeyboardState();
+  useEffect(() => {
+    if (!enabled) return;
+    return Keyboard._acquireManualAvoidance();
+  }, [enabled]);
+  const pad = enabled ? Math.max(0, Math.round((kb.height - offset) * 100) / 100) : 0;
+  @if (behavior === 'position') {
+    const innerStyle = pad > 0
+      ? [props.contentContainerStyle, { transform: `translateY(${-pad}px)` }]
+      : props.contentContainerStyle;
+    <View
+      class={props.class}
+      className={props.className}
+      style={props.style}
+      nativeID={props.nativeID}
+      testID={props.testID}
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityRole={props.accessibilityRole}
+      onLayout={props.onLayout}
+    >
+      <View style={innerStyle}>{props.children}</View>
+    </View>
+  } @else {
+    const nextH = pad > 0 && behavior === 'height'
+      ? Math.max(0, Math.round((Dimensions.get('window').height - pad) * 100) / 100)
+      : 0;
+    const mergedStyle =
+      pad > 0
+        ? behavior === 'height'
+          ? [props.style, { height: nextH, maxHeight: nextH }]
+          : [props.style, { paddingBottom: readBasePaddingBottom(props.style) + pad }]
+        : props.style;
+    <View
+      class={props.class}
+      className={props.className}
+      style={mergedStyle}
+      nativeID={props.nativeID}
+      testID={props.testID}
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityRole={props.accessibilityRole}
+      onLayout={props.onLayout}
+    >
+      {props.children}
+    </View>
+  }
+}
+
+export function KeyboardStickyView(props) @{
+  const enabled = props.enabled !== false;
+  const kb = useKeyboardState();
+  useEffect(() => {
+    if (!enabled) return;
+    return Keyboard._acquireManualAvoidance();
+  }, [enabled]);
+  const closed = typeof props.offset?.closed === 'number' && Number.isFinite(props.offset.closed) ? props.offset.closed : 0;
+  const opened = typeof props.offset?.opened === 'number' && Number.isFinite(props.offset.opened) ? props.offset.opened : 0;
+  const translateY = enabled
+    ? Math.round((-(kb.height - opened * kb.progress) + closed * (1 - kb.progress)) * 100) / 100
+    : 0;
+  const mergedStyle = translateY !== 0 ? [props.style, { transform: `translateY(${translateY}px)` }] : props.style;
+  <View
+    class={props.class}
+    className={props.className}
+    style={mergedStyle}
+    nativeID={props.nativeID}
+    testID={props.testID}
+    accessibilityLabel={props.accessibilityLabel}
+    accessibilityRole={props.accessibilityRole}
+    onLayout={props.onLayout}
+  >
+    {props.children}
+  </View>
+}

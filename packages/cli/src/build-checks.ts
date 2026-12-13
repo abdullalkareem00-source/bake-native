@@ -1,0 +1,607 @@
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { FIRST_PARTY_MODULES } from './bundle-compat.ts';
+import { linkNativeImports, nativeApiBindings, nativeBundleUses } from './native-bundle.ts';
+import { parseModuleSpec, type ModuleSpec } from './native-specs.ts';
+import { appModules, readLock } from './registry.ts';
+import {
+  allowed,
+  componentDeclarations,
+  decodeMappings,
+  dialogWarnings,
+  globalIssues,
+  headerIconIssues,
+  lineStartsOf,
+  liveReferences,
+  markupIssues,
+  originalPosition,
+  refineLine,
+  swiftUiTargetMessage,
+} from './fail-closed.ts';
+import * as UI_SCOPE from './ui-scope.js';
+import { nativeTool } from './toolchain.js';
+import { execTool } from './tool-run.js';
+import { intlMessage, intlUses } from './intl.ts';
+import { isExtension } from './formatjs.ts';
+import { COMPAT } from './compat.js';
+import { CJS_FACTORY_HEAD, DEV_FACTORY_HEAD, DEV_FACTORY_TAIL } from './native-chunks.ts';
+
+export interface BuildFinding {
+  file: string;
+  line: number;
+  column: number;
+  id?: string;
+  subject?: string;
+  message: string;
+  firstCommit?: boolean;
+  [key: string]: any;
+}
+
+export interface SwiftImport {
+  file: string;
+  line: number;
+  column: number;
+  module: string;
+}
+
+export interface CssSource {
+  file: string;
+  line: number;
+  css: string;
+}
+
+export interface SourcePos {
+  file: string;
+  line: number;
+  column: number;
+  abs?: string;
+}
+
+// ---------------------------------------------------------------- Intl lint (fail closed)
+
+/** Vite plugin: collects the Intl members Hermes does not have, in every bundled module (app and
+ *  dependencies). */
+export function intlLint(root: string, target: string, extensions = false) {
+  const errors: BuildFinding[] = [];
+  const realRoot = realpathOr(root);
+  return {
+    errors,
+    plugin: {
+      name: 'bake-intl-lint',
+      enforce: 'post',
+      transform(this: { parse: (code: string) => any }, code: string, id: string) {
+        const file = id.split('?')[0];
+        if (id.startsWith('\0') || !/\.(m?[jt]sx?|tsrx)$/.test(file) || !/\bIntl\b/.test(code)) return;
+        let uses: { name: string; start: number }[];
+        try {
+          uses = intlUses(this.parse(code)).filter((u) => !extensions || !isExtension(u.name));
+        } catch {
+          return;
+        }
+        if (!uses.length) return;
+        // Positions are in transformed code; point at the matching occurrence in the source (the
+        // k-th finding of a member at its k-th occurrence after `Intl.`, `Intl['` or a key of a
+        // pattern) when the original is readable, else the module's first line.
+        let text = '';
+        try {
+          text = readFileSync(file, 'utf8');
+        } catch {}
+        const source = relative(realRoot, realpathOr(file)).replaceAll('\\', '/');
+        const seen: Record<string, number> = {};
+        for (const u of uses) {
+          const needle = new RegExp(
+            `\\bIntl\\s*(?:\\.\\s*|\\[\\s*['"\`])${u.name}\\b|\\b${u.name}\\b(?=[^=]*\\}\\s*=\\s*Intl\\b)`,
+            'g',
+          );
+          const hits = text ? [...text.matchAll(needle)].map((m) => m.index! + m[0].lastIndexOf(u.name)) : [];
+          const k = (seen[u.name] = (seen[u.name] ?? -1) + 1);
+          const at = hits.length ? hits[Math.min(k, hits.length - 1)] : -1;
+          const before = at >= 0 ? text.slice(0, at) : '';
+          errors.push({
+            file: source,
+            line: at >= 0 ? before.split('\n').length : 1,
+            column: at >= 0 ? at - before.lastIndexOf('\n') : 1,
+            id: 'intl-unsupported',
+            message: intlMessage(u.name, target),
+          });
+        }
+      },
+    },
+  };
+}
+/**
+ * @bake-native/octane/ui/swift-ui on a target SwiftUI does not draw on (Android, Windows). Its swiftui-* hosts
+ * in the bundle are element-target findings inside swift-ui/index.tsrx, one per element, whenever
+ * the module is in the bundle. What matters is whether the app renders a SwiftUI component on
+ * this target: `uses` are the live reads of its components from app code (checkBundle; reads in
+ * a dead `@if (BAKE_TARGET …)` branch are not live). Each becomes a ui-swift-ui-target finding
+ * at that line, naming the Universal @bake-native/octane/ui; with none, SwiftUI is never rendered here
+ * and the library's findings are dropped.
+ */
+export function swiftUiTarget(
+  errors: BuildFinding[],
+  uses: any[],
+  swiftImports: SwiftImport[],
+  target: string,
+): BuildFinding[] {
+  const lib = (d: BuildFinding) =>
+    d.id === 'element-target' && /^swiftui-/.test(d.subject ?? '') && /(^|\/)swift-ui\/index\.tsrx$/.test(d.file ?? '');
+  if (!errors.some(lib)) return errors;
+  const seen = new Set<string>();
+  const found: BuildFinding[] = [];
+  for (const u of uses) {
+    const k = `${u.file}:${u.line}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const module = swiftImports.find((i) => i.file === u.file)?.module ?? '@bake-native/octane/ui/swift-ui';
+    const component = u.name.replace(/\$\d+$/, ''); // the bundle may rename it (Text$1)
+    found.push({
+      file: u.file,
+      line: u.line,
+      column: u.column,
+      id: 'ui-swift-ui-target',
+      subject: component,
+      message: swiftUiTargetMessage(module, target, UI_SCOPE, component),
+    });
+  }
+  return [...errors.filter((d) => !lib(d)), ...found];
+}
+
+export function firstScreenBakeError(target: string, detail: string, cause?: unknown): Error {
+  return new Error(
+    `First-screen bake failed for ${target}.\n` +
+      'Render a root parameter default or a deterministic pending screen. Read runtime values in an effect after the first commit.\n' +
+      detail,
+    { cause },
+  );
+}
+
+/** The lowered bundle's name in the CSS check's input. */
+export const LOWERED_CSS = 'app.css';
+
+/**
+ * Where a finding in the lowered stylesheet (css-lower.ts) is in the app. A rule the app wrote
+ * is at its line in that file. A rule a build step generated (Tailwind's utilities) is at the
+ * first use of its class in the app's modules.
+ */
+export function loweredLocations(
+  styles: { sources: CssSource[]; bundled: Map<string, string> },
+  chunks: any[],
+  root: string,
+) {
+  const lines = (text?: string) => (text ?? '').split('\n');
+  const raw = new Map<string, string[]>(
+    styles.sources.filter((s) => /\.css$/.test(s.file)).map((s) => [s.file, lines(s.css)]),
+  );
+  const bundled = new Map<string, string[]>();
+  const modules = [
+    ...new Set<string>(chunks.flatMap((c) => c.moduleIds ?? []).map((id: string) => id.split('?')[0])),
+  ].filter(
+    (id) =>
+      /\.[cm]?[jt]sx?$|\.tsrx$/.test(id) &&
+      !id.includes('/node_modules/') &&
+      !relative(root, id).startsWith('..') &&
+      existsSync(id),
+  );
+  const texts = new Map<string, string>();
+  const use = (name: string) => {
+    for (const id of modules) {
+      if (!texts.has(id)) texts.set(id, readFileSync(id, 'utf8'));
+      const text = texts.get(id)!;
+      for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+        if (/[\s"'`]/.test(text[at - 1] ?? ' ') && /[\s"'`]/.test(text[at + name.length] ?? ' ')) {
+          const before = text.slice(0, at).split('\n');
+          return {
+            file: relative(root, id).replaceAll('\\', '/'),
+            line: before.length,
+            column: before.at(-1)!.length + 1,
+          };
+        }
+      }
+    }
+    return null;
+  };
+  return (finding: any) => {
+    const { selector, ...d } = finding;
+    if (d.file === null) return { ...d, file: LOWERED_CSS };
+    if (!bundled.has(d.file)) bundled.set(d.file, lines(styles.bundled.get(d.file)));
+    // The line as the app wrote it, but for its URLs (an app font's is a placeholder in the bundle).
+    const text = (line?: string) => line?.trim().replace(/url\([^)]*\)/gi, 'url()');
+    const written = raw.get(d.file)?.[d.line - 1];
+    if (written !== undefined && text(written) === text(bundled.get(d.file)![d.line - 1])) return d;
+    const escaped = /\.((?:\\[0-9a-f]{1,6}\s?|\\.|[\w-])+)/i.exec(selector ?? '')?.[1];
+    const name = escaped?.replace(/\\([0-9a-f]{1,6})\s?|\\(.)/gi, (_, hex: string | undefined, char: string) =>
+      hex ? String.fromCodePoint(parseInt(hex, 16)) : char,
+    );
+    const at = name && use(name);
+    const keep =
+      d.kind === 'property' || d.kind === 'value'
+        ? 'the property or the declaration'
+        : d.kind === 'at-rule'
+          ? 'the at-rule'
+          : 'the pseudo-class or pseudo-element';
+    return {
+      ...d,
+      ...(at ?? { line: 1, column: 1 }),
+      message: `${d.message} ${name ? `The class \`${name}\` generates this CSS` : `A build step generates this CSS`} (${d.file}). To leave it out on the native targets that cannot draw it, list ${keep} under css.webOnly in bake.config.ts.`,
+    };
+  };
+}
+
+/** css.webOnly entries with the CSS each left out of a target: `[{ entry, css: [...] }]`. */
+export function webOnlyReport(dropped: any[]): { entry: string; css: string[] }[] {
+  const by = new Map<string, string[]>();
+  for (const d of dropped) by.set(d.entry, [...(by.get(d.entry) ?? []), d.text]);
+  return [...by].map(([entry, css]) => ({ entry, css }));
+}
+
+/** The native CSS gate (fail closed): every stylesheet goes through bake-css-lint, resolved as
+ *  every Rust tool is (BAKE_CSS_LINT, the toolchain package, or cargo in a source checkout). It is
+ *  never skipped: without it unsupported CSS would reach native targets and be dropped silently.
+ *  The stylesheet rules are checked here; the first commit's live-tree rules (inline formatting,
+ *  list markers of user-agent styles) are not checked by the tool yet, so a call with no sources
+ *  and only a preview has nothing to send. */
+export function lintCSS({ sources, target, androidMinSdk }: any): any[] {
+  if (!sources?.length) return [];
+  const input = { sources, target, ...(androidMinSdk !== undefined && { androidMinSdk }) };
+  const out = execTool(nativeTool('bake-css-lint'), [], { input: JSON.stringify(input) });
+  return JSON.parse(out);
+}
+
+/** offset in `chunk.code` -> { file, line, column, abs } in the sources, through `chunk.map` (sources relative to `mapDir`). */
+export function sourcePosition(chunk: any, root: string, mapDir: string): (offset: number) => SourcePos {
+  root = realpathOr(root);
+  const map = chunk.map;
+  const decoded = map ? decodeMappings(map) : [];
+  const paths = new Map<string, { abs: string; file: string }>();
+  const starts = lineStartsOf(chunk.code);
+  return (offset: number): SourcePos => {
+    const pos = map && originalPosition(map, decoded, starts, offset);
+    if (!pos) return { file: chunk.fileName ?? 'app.js', line: 1, column: 1 };
+    if (!paths.has(pos.source)) {
+      const abs = realpathOr(resolve(mapDir, pos.source));
+      const file = existsSync(abs) ? relative(root, abs) : pos.source;
+      paths.set(pos.source, { abs, file: file.replaceAll('\\', '/') });
+    }
+    return { ...paths.get(pos.source)!, line: pos.line, column: pos.column + 1 };
+  };
+}
+
+function nativeSourcePackage(abs: string) {
+  if (basename(abs) !== 'native.js') return;
+  const dir = dirname(abs);
+  const manifest = join(basename(dir) === 'src' ? dirname(dir) : dir, 'package.json');
+  const pkg = existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8'));
+  if (pkg?.name === '@bake-native/core') return pkg;
+}
+
+// A linked library can resolve another installation of core. Identify its native exports
+// from the owning package and its own source lines, including when the bundler renames them.
+function nativeApiLookup() {
+  const files = new Map<string, (string | undefined)[] | undefined>();
+  return ({ abs, line }: { abs?: string; line: number }): any => {
+    if (!abs || basename(abs) !== 'native.js') return undefined;
+    if (!files.has(abs)) {
+      const pkg = nativeSourcePackage(abs);
+      let declarations: (string | undefined)[] | undefined;
+      if (pkg) {
+        const version = COMPAT['@bake-native/core'];
+        if (pkg.version !== version) {
+          throw new Error(
+            `Bundled @bake-native/core ${pkg.version} at ${abs} differs from the bake CLI's ${version}. Install the same @bake-native/core version for the app and its libraries.`,
+          );
+        }
+        declarations = readFileSync(abs, 'utf8')
+          .split('\n')
+          .map((source) =>
+            /^export (?:const (NativeModuleRegistry) = |function (hasNative|invoke)\()/
+              .exec(source)
+              ?.slice(1)
+              .find(Boolean),
+          );
+        if (!declarations.includes('NativeModuleRegistry') || !declarations.includes('hasNative')) {
+          throw new Error(
+            `Cannot identify the native exports in ${abs}. Install an unmodified @bake-native/core ${version}.`,
+          );
+        }
+      }
+      files.set(abs, declarations);
+    }
+    const declarations = files.get(abs);
+    return declarations && (declarations[line - 1] ?? null);
+  };
+}
+
+// A split CJS bundle reads the registry through a shared chunk's exports.
+export function nativeRegistryChunks(chunks: any[]): Set<string> {
+  return new Set(
+    chunks
+      .filter((chunk) => chunk.exports.includes('NativeModuleRegistry') && chunk.moduleIds.some(nativeSourcePackage))
+      .map((chunk) => chunk.fileName),
+  );
+}
+
+// An app-owned spec with no implementation files is supplied by its brownfield host.
+export function unavailableModules(modules: any[], target: string, locked: Record<string, any>): Set<string> {
+  return new Set(
+    modules
+      .filter((m) => !m.platforms.includes(target) && (m.platforms.length || m.name in locked))
+      .map((m) => m.module),
+  );
+}
+
+function readModuleSpecs(modules: any[]): Map<string, ModuleSpec> {
+  const specs = new Map<string, ModuleSpec>();
+  for (const m of modules) {
+    if (!m?.dir || !Array.isArray(m.files)) continue;
+    const specFile = m.files.find((f: any) => f.path?.endsWith('.native.ts'));
+    if (!specFile) continue;
+    try {
+      const full = join(m.dir, specFile.path);
+      if (!existsSync(full)) continue;
+      specs.set(m.module, parseModuleSpec(readFileSync(full, 'utf8'), specFile.path));
+    } catch {
+      /* malformed specs are reported by spec generation */
+    }
+  }
+  return specs;
+}
+
+export function moduleSupport(modules: any[], uses: any[], target: string, locked: Record<string, any>) {
+  const required = new Set<string>(uses.filter((u) => u.module && !u.optional).map((u) => u.module));
+  const known = new Set<string>([...FIRST_PARTY_MODULES, ...modules.map((m) => m.module)]);
+  const mentioned = new Set<string>(
+    uses.filter((u) => u.module && (!u.probe || known.has(u.module))).map((u) => u.module),
+  );
+  const specs = readModuleSpecs(modules);
+  const errors: BuildFinding[] = [],
+    available: any[] = [],
+    absent = unavailableModules(modules, target, locked);
+  for (const m of modules) {
+    if (!mentioned.has(m.module)) continue;
+    if (!absent.has(m.module)) {
+      available.push(m);
+    } else {
+      const noopSpec = specs.get(m.module)?.unsupported === 'noop';
+      const call = uses.find((u) => u.module === m.module && !u.optional && !(noopSpec && (u.viaSpec || u.noop)));
+      if (!call) {
+        required.delete(m.module);
+        continue;
+      }
+      errors.push({
+        file: call.file,
+        line: call.line,
+        column: call.column,
+        id: `module-${m.name}`,
+        message: `the bundle calls ${m.module}, but native/${m.name} has no ${target} implementation (it implements ${m.platforms.join(', ') || 'no target'}). Instead: provide this target's implementation, branch on import.meta.env.BAKE_TARGET, or use NativeModuleRegistry.get<${m.module}>('${m.module}') (module-${m.name}).`,
+      });
+    }
+  }
+  const linked = [...mentioned].filter((name) => !absent.has(name)).sort();
+  return { errors, available, linked, required, absent };
+}
+
+/**
+ * The checks that hold on the web too (it has no SF Symbols either): Header item
+ * icons. Runs on the final chunks (hidden source maps, dropped before they are written).
+ */
+export function webChecks(root: string, outDir: string, parseAst: (code: string) => any) {
+  const nativeApiAt = nativeApiLookup();
+  const moduleErrors: BuildFinding[] = [];
+  const modules = appModules(root).filter((m) => m.kind !== 'view');
+  const errors: BuildFinding[] = [];
+  return {
+    errors,
+    moduleErrors,
+    plugin: {
+      name: 'bake-web-checks',
+      generateBundle(_: any, bundle: Record<string, any>) {
+        const chunks: any[] = [];
+        for (const o of Object.values(bundle)) {
+          if (o.type !== 'chunk') continue;
+          const where = sourcePosition(o, root, dirname(join(outDir, o.fileName)));
+          const program = parseAst(o.code);
+          if (modules.length)
+            chunks.push({ file: o.fileName, program, where, bindings: nativeApiBindings(program, where, nativeApiAt) });
+          for (const i of headerIconIssues(program, 'web')) errors.push({ ...where(i.start), ...i });
+        }
+        linkNativeImports(chunks);
+        const uses = chunks.flatMap((c) =>
+          nativeBundleUses(
+            c.program,
+            c.where,
+            nativeApiAt,
+            modules.map((m: any) => m.module),
+            c.bindings,
+          ),
+        );
+        moduleErrors.push(...moduleSupport(modules, uses, 'web', readLock(root).modules).errors);
+        for (const name of Object.keys(bundle)) if (name.endsWith('.map')) delete bundle[name];
+      },
+    },
+  };
+}
+
+export interface PreparedBundleCheck {
+  file: string;
+  program: any;
+  where: (offset: number) => SourcePos;
+  nativeApiAt: (at: any) => any;
+  bindings: ReturnType<typeof nativeApiBindings>;
+  errors: BuildFinding[];
+  warnings: string[];
+  events: Set<string>;
+  views: Set<string>;
+  swiftUses: any[];
+  styles: CssSource[];
+}
+
+export function prepareBundleCheck(
+  chunk: any,
+  root: string,
+  target: string,
+  parseAst: (code: string) => any,
+  renderer?: string,
+  factory: boolean | 'cjs' = false,
+  registryChunks?: Set<string>,
+  nativeApiAt: (at: any) => any = nativeApiLookup(),
+): PreparedBundleCheck {
+  // A bake dev module or split CJS chunk is checked as the factory it runs in: its parameters
+  // (require, module, exports, …) are not globals.
+  const head = factory === true ? DEV_FACTORY_HEAD : factory === 'cjs' ? CJS_FACTORY_HEAD : '';
+  const program = parseAst(head ? head + chunk.code + DEV_FACTORY_TAIL : chunk.code);
+  // Sources are relative to the (unwritten) output directory, Vite's default <root>/dist.
+  const inChunk = sourcePosition(chunk, root, dirname(resolve(root, 'dist', chunk.fileName)));
+  const where = (offset: number) => inChunk(Math.max(0, offset - head.length));
+  const errors: BuildFinding[] = [];
+  for (const i of globalIssues(program, renderer)) errors.push({ ...where(i.start), ...i });
+  const warnings = dialogWarnings(program).map((i: any) => {
+    const w = where(i.start);
+    return `${w.file}:${w.line}:${w.column}: warning: ${i.message}`;
+  });
+  for (const i of headerIconIssues(program, target)) errors.push({ ...where(i.start), ...i });
+  const { issues, styles, events, views } = markupIssues(program, target);
+  for (const i of issues) {
+    const w = where(i.start);
+    let text = '';
+    try {
+      text = readFileSync(w.abs!, 'utf8');
+    } catch {}
+    const line = refineLine(text, w.line, i);
+    errors.push({ ...w, ...i, line, column: line === w.line ? w.column : 1 });
+  }
+  // @bake-native/octane/ui/swift-ui components read by app code in live code (see swiftUiTarget).
+  const inLib = (w: SourcePos) => /(^|\/)swift-ui\/index\.tsrx$/.test(w.file);
+  const components = new Set<string>(
+    componentDeclarations(program)
+      .filter((d: any) => inLib(where(d.start)))
+      .map((d: any) => d.name),
+  );
+  const swiftUses = components.size
+    ? liveReferences(program, components)
+        .map((r: any) => ({ ...where(r.start), name: r.name }))
+        .filter((w: any) => !inLib(w))
+    : [];
+  const bindings = nativeApiBindings(
+    program,
+    where,
+    nativeApiAt,
+    (path) => !!registryChunks?.has(join(dirname(chunk.fileName), path).replaceAll('\\', '/')),
+  );
+  return {
+    file: chunk.fileName,
+    program,
+    where,
+    nativeApiAt,
+    bindings,
+    errors,
+    warnings,
+    events,
+    views,
+    swiftUses,
+    styles: styles.map((st: any) => {
+      const w = where(st.start);
+      return { file: w.file, line: w.line, css: st.css };
+    }),
+  };
+}
+
+export function finishBundleCheck(prepared: PreparedBundleCheck, moduleNames: string[]) {
+  return {
+    errors: prepared.errors,
+    warnings: prepared.warnings,
+    events: prepared.events,
+    views: prepared.views,
+    swiftUses: prepared.swiftUses,
+    nativeUses: nativeBundleUses(
+      prepared.program,
+      prepared.where,
+      prepared.nativeApiAt,
+      moduleNames,
+      prepared.bindings,
+    ),
+    styles: prepared.styles,
+  };
+}
+
+/**
+ * Markup, globals and literal inline styles of the final bundle (after tree-shaking, so
+ * dead BAKE_TARGET branches are not checked), positioned in the sources through the source map.
+ * Returns { errors, styles } (styles: CSS sources for bake-css-lint).
+ */
+export function checkBundle(
+  chunk: any,
+  root: string,
+  target: string,
+  parseAst: (code: string) => any,
+  moduleNames: string[],
+  renderer?: string,
+  factory: boolean | 'cjs' = false,
+  registryChunks?: Set<string>,
+) {
+  return finishBundleCheck(
+    prepareBundleCheck(chunk, root, target, parseAst, renderer, factory, registryChunks),
+    moduleNames,
+  );
+}
+
+/** Drops findings an `bake-allow <id>` comment allows, duplicates, and first-commit findings the static checks made already. */
+export function failClosed(errors: BuildFinding[], root: string): BuildFinding[] {
+  const texts = new Map<string, string>();
+  const text = (file: string): string => {
+    if (!texts.has(file)) {
+      let t = '';
+      try {
+        t = readFileSync(resolve(root, file), 'utf8');
+      } catch {}
+      texts.set(file, t);
+    }
+    return texts.get(file)!;
+  };
+  const keep: BuildFinding[] = [],
+    seen = new Set<string>(),
+    subjects = new Set<string>();
+  for (const d of errors) {
+    if (d.firstCommit) continue;
+    subjects.add(`${d.id}:${d.subject}`.toLowerCase());
+    if (d.id && allowed(text(d.file), d.line, d.id)) continue;
+    const k = `${d.file}:${d.line}:${d.id}:${d.message}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      keep.push(d);
+    }
+  }
+  // The live first commit catches dynamic markup and user-agent styles; a finding the static
+  // checks already made (or an bake-allow covered) is not repeated.
+  for (const d of errors) {
+    if (!d.firstCommit || subjects.has(`${d.id}:${d.subject}`.toLowerCase())) continue;
+    const k = `${d.id}:${d.subject}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      keep.push(d);
+    }
+  }
+  return keep;
+}
+
+/** `p` as a real path, or `p` itself when it does not exist. */
+export function realpathOr(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+export function throwErrors(errors: BuildFinding[], target: string): void {
+  if (!errors.length) return;
+  const err: Error & { errors?: any[] } = new Error(
+    `${errors.length} ${errors.length === 1 ? 'input is' : 'inputs are'} not supported on ${target}`,
+  );
+  err.errors = errors.map((d) => ({
+    message: d.message,
+    rule: d.id,
+    loc: { file: d.file, line: d.line, column: d.column - 1 },
+  }));
+  throw err;
+}

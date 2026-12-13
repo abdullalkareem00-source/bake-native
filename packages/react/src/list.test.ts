@@ -1,0 +1,706 @@
+import assert from 'node:assert/strict';
+import { onTestFinished, test, vi } from 'vitest';
+import { createElement as h, useLayoutEffect, useRef, useState } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { host } from '@bake-native/core';
+import { List } from './index.js';
+import { reactRenderer } from './native-reconciler.js';
+
+const rows = Array.from({ length: 10_000 }, (_, index) => ({ id: 'coin-' + index }));
+
+test('the first render sizes the full page and renders only the requested rows', () => {
+  const seen = [];
+  const html = renderToStaticMarkup(
+    h(List, {
+      data: rows,
+      itemHeight: 40,
+      initialCount: 3,
+      className: 'coins',
+      renderItem({ item, index }: any) {
+        seen.push(index);
+        return h('span', null, item.id);
+      },
+    }),
+  );
+  assert.deepEqual(seen, [0, 1, 2]);
+  assert.match(html, /class="coins"/);
+  assert.match(html, /height:400000px/);
+  assert.match(html, /data-bake-virtual="40 10000 3 1"/);
+  assert.match(html, /top:80px;height:40px/);
+  for (const itemHeight of [0, Infinity, undefined]) {
+    assert.throws(
+      () => renderToStaticMarkup(h(List, { data: rows, itemHeight, renderItem() {} } as any)),
+      /itemHeight/,
+    );
+  }
+  assert.throws(
+    () => renderToStaticMarkup(h(List, { data: rows, itemHeight: 40, renderItem() {}, horizontal: true } as any)),
+    /horizontal.*fixed-height column/,
+  );
+  assert.throws(
+    () => renderToStaticMarkup(h(List, { data: rows, itemHeight: 40, renderItem() {}, recycleItems: 'true' } as any)),
+    /recycleItems must be true or false/,
+  );
+});
+
+function mountList(t) {
+  let scroll;
+  const spy = vi.spyOn(host, 'on').mockImplementation((name, fn) => {
+    assert.equal(name, 'scroll');
+    scroll = fn;
+    return () => {
+      scroll = undefined;
+    };
+  });
+  onTestFinished(() => spy.mockRestore());
+  const commands = [];
+  const root = reactRenderer.createRoot({
+    id: 'native',
+    events: { classify: (name) => ({ type: name.slice(2).toLowerCase(), priority: 'discrete' }) },
+    getPublicInstance: (_, id) => id,
+    updates: { classify: () => 'update' },
+    prepareBatch: (_, batch) => ({ apply: () => commands.push(...batch.commands) }),
+  });
+  onTestFinished(() => root.dispose());
+  return { root, commands, scroll: (viewport) => root.runInput(() => scroll(viewport)) };
+}
+
+test('a fixed-height List updates the pressed item when the native host reuses a slot', (t) => {
+  const { root, commands } = mountList(t);
+  const pressed: string[] = [];
+  const calls: string[] = [];
+  root.render(List, {
+    data: rows,
+    itemHeight: 40,
+    initialCount: 3,
+    style: { height: 80 },
+    keyExtractor: (item) => item.id,
+    renderItem({ item }) {
+      calls.push(item.id);
+      return h('button', { onClick: () => pressed.push(item.id) }, item.id);
+    },
+  });
+  assert.deepEqual(calls, ['coin-0', 'coin-1', 'coin-2']);
+  const bind = commands.find((c) => c.type === 'bind').listener.id;
+  for (const position of [4, 72, rows.length - 1]) {
+    calls.length = 0;
+    commands.length = 0;
+    root.dispatchEvent(bind, { type: 'bind', slot: 0, position });
+    assert.deepEqual(calls, ['coin-' + position]);
+    const click = commands.find((c) => c.type === 'click' && c.listener);
+    root.dispatchEvent(click.listener.id, {});
+  }
+  assert.deepEqual(pressed, ['coin-4', 'coin-72', 'coin-9999']);
+});
+
+test('scrolling rebinds one native slot and resets its row state; data edits and a changed render callback update visible content', (t) => {
+  const { root, commands, scroll } = mountList(t);
+  const calls = [];
+  const keys = [];
+  const keyExtractor = (item, index) => {
+    keys.push(index);
+    return item.id;
+  };
+  function Row({ item, unit }) {
+    const [selected, setSelected] = useState(false);
+    return h(
+      'button',
+      { onClick: () => setSelected(true) },
+      (item.label ?? item.id) + ':' + (selected ? 'selected' : unit),
+    );
+  }
+  function Screen({ data, currency }) {
+    return h(List, {
+      data,
+      keyExtractor,
+      itemHeight: 40,
+      initialCount: 2,
+      renderItem({ item, index }) {
+        calls.push(index);
+        return h(Row, { item, unit: currency });
+      },
+    });
+  }
+  function show(data, currency = 'USD') {
+    root.render(Screen, { data, currency });
+  }
+  show(rows);
+  assert.deepEqual(calls, [0, 1]);
+  const layout = commands.find((c) => c.type === 'layout').listener.id;
+  const initialSlot = commands.find((c) => c.op === 'create' && c.props['data-bake-slot'] === 0).id;
+  const click = commands.find((c) => c.type === 'click').listener.id;
+  root.dispatchEvent(click, {});
+  assert.ok(commands.some((c) => c.props?.value === 'coin-0:selected'));
+  root.dispatchEvent(layout, { y: 100 });
+  scroll({ y: 100, height: 40 });
+  assert.deepEqual(calls, [0, 1, 2, 3, 4]);
+
+  keys.length = calls.length = commands.length = 0;
+  scroll({ y: 180, height: 40 });
+  assert.deepEqual(calls, [5]);
+  assert.deepEqual(keys, [5]);
+  assert.ok(commands.some((c) => c.op === 'update' && c.id === initialSlot && c.props.style.top === '200px'));
+  assert.ok(commands.some((c) => c.props?.value === 'coin-5:USD'));
+  assert.ok(!commands.some((c) => c.op === 'move' || (c.op === 'destroy' && c.id === initialSlot)));
+  root.dispatchEvent(click, {});
+  assert.ok(!commands.some((c) => c.props?.value === 'coin-5:selected'));
+
+  calls.length = commands.length = 0;
+  show(rows, 'EUR');
+  assert.equal(calls.length, 5);
+  assert.ok(commands.some((c) => c.props?.value === 'coin-5:EUR'));
+  calls.length = 0;
+  show([{ id: 'last' }], 'EUR');
+  assert.deepEqual(calls, [0]);
+  assert.ok(commands.some((c) => c.props?.value === 'last:EUR'));
+  const lastClick = (commands as any).findLast((c: any) => c.type === 'click' && c.listener).listener.id;
+  root.dispatchEvent(lastClick, {});
+  assert.ok(commands.some((c) => c.props?.value === 'last:selected'));
+  show([{ id: 'last', label: 'Renamed' }], 'EUR');
+  assert.ok(commands.some((c) => c.props?.value === 'Renamed:selected'));
+  show([{ id: 'replacement', label: 'Renamed' }], 'EUR');
+  assert.ok(commands.some((c) => c.props?.value === 'Renamed:EUR'));
+  show([], 'EUR');
+  assert.ok(commands.some((c) => c.props?.style?.height === '0px'));
+});
+
+test('a page list fills the native viewport before the first scroll and keeps its slots on scroll', (t) => {
+  vi.stubGlobal('__bnViewport', { width: 390, height: 120, scale: 3 });
+  onTestFinished(() => vi.unstubAllGlobals());
+  const { root, commands, scroll } = mountList(t);
+  const seen = new Set<number>();
+  root.render(List, {
+    data: rows,
+    initialCount: 2,
+    itemHeight: 40,
+    renderItem({ item, index }) {
+      seen.add(index);
+      return h('span', null, item.id);
+    },
+  });
+  // Three visible rows, a viewport on either side, and two boundary rows.
+  assert.deepEqual([...seen], Array.from({ length: 11 }, (_, index) => index));
+  seen.clear();
+  commands.length = 0;
+  scroll({ y: 160, height: 120 });
+  assert.deepEqual([...seen], [11]);
+  assert.ok(!commands.some((c) => c.op === 'move'));
+});
+
+test('a scroll renders the slot that takes a new row, not the List or the slots that keep theirs', (t) => {
+  const { root, commands, scroll } = mountList(t);
+  // The List reads data.length each time it renders; a slot reads its own row only.
+  let listRenders = 0;
+  const data = new Proxy(rows, {
+    get(target, key) {
+      if (key === 'length') listRenders++;
+      return target[key];
+    },
+  });
+  const calls = [];
+  const renderItem = ({ item, index }) => {
+    calls.push(index);
+    return h('span', null, item.id);
+  };
+  root.render(List, { data, itemHeight: 40, initialCount: 2, renderItem });
+  const layout = commands.find((c) => c.type === 'layout').listener.id;
+  root.dispatchEvent(layout, { y: 0 });
+  scroll({ y: 0, height: 40 });
+  assert.deepEqual(calls, [0, 1, 2, 3, 4]);
+
+  // One row further: one slot is rebound.
+  listRenders = calls.length = commands.length = 0;
+  scroll({ y: 80, height: 40 });
+  assert.deepEqual(calls, [5]);
+  assert.equal(listRenders, 0);
+  assert.deepEqual(
+    commands.filter((c) => c.props?.['data-bake-slot'] !== undefined).map((c) => [c.op, c.props.style.top]),
+    [['update', '200px']],
+  );
+
+  // Inside the same row: nothing renders and nothing is sent.
+  calls.length = commands.length = 0;
+  scroll({ y: 90, height: 40 });
+  assert.deepEqual(calls, []);
+  assert.equal(listRenders, 0);
+  assert.equal(commands.length, 0);
+
+  // A jump: every slot takes a new row, the List still does not render.
+  scroll({ y: 4000, height: 40 });
+  assert.deepEqual(
+    (calls as any).toSorted((a: number, b: number) => a - b),
+    [99, 100, 101, 102, 103],
+  );
+  assert.equal(listRenders, 0);
+
+  // A taller viewport needs more slots: the List renders them.
+  calls.length = 0;
+  scroll({ y: 4000, height: 120 });
+  assert.ok(listRenders > 0);
+  assert.deepEqual(
+    (calls as any).toSorted((a: number, b: number) => a - b),
+    Array.from({ length: 11 }, (_, i) => 97 + i),
+  );
+});
+
+test('recycleItems preserves the compatible row and its native ref while pressing the rebound item', (t) => {
+  const { root, commands, scroll } = mountList(t);
+  const refs = new Map();
+  const pressed = [];
+  function Row({ item }) {
+    const button = useRef(null);
+    const [count, setCount] = useState(0);
+    useLayoutEffect(() => {
+      refs.set(item.id, button);
+    }, [item]);
+    return h(
+      'button',
+      {
+        ref: button,
+        onClick() {
+          pressed.push(item.id);
+          setCount((n) => n + 1);
+        },
+      },
+      item.id + ':' + count,
+    );
+  }
+  root.render(List, {
+    data: rows,
+    itemHeight: 40,
+    initialCount: 3,
+    overscan: 0,
+    recycleItems: true,
+    renderItem: ({ item }) => h(Row, { item }),
+  });
+  const original = refs.get('coin-0');
+  const hostId = original.current;
+  const click = commands.find((c) => c.id === hostId && c.type === 'click').listener.id;
+  root.dispatchEvent(click, {});
+  assert.ok(commands.some((c) => c.props?.value === 'coin-0:1'));
+  commands.length = 0;
+  scroll({ y: 40, height: 40 });
+  assert.equal(refs.get('coin-3'), original);
+  assert.equal(original.current, hostId);
+  assert.ok(commands.some((c) => c.props?.value === 'coin-3:1'));
+  assert.ok(!commands.some((c) => ['create', 'destroy', 'move', 'event'].includes(c.op)));
+  root.dispatchEvent(click, {});
+  assert.deepEqual(pressed, ['coin-0', 'coin-3']);
+  assert.ok(commands.some((c) => c.props?.value === 'coin-3:2'));
+});
+
+// A host that applies the commands as the core does: the tree a screen shows, without ids.
+let subscriber;
+function modelHost(t, { handles: tracksHandles = true } = {}) {
+  // Several screens in one test: `host.on` belongs to the screen that is rendering.
+  const screen = { scroll: undefined };
+  if (!(host.on as any).mock) {
+    const spy = vi.spyOn(host, 'on').mockImplementation((_name, fn) => {
+      const to = subscriber;
+      to.scroll = fn;
+      return () => {
+        to.scroll = undefined;
+      };
+    });
+    onTestFinished(() => spy.mockRestore());
+  }
+  function within(fn) {
+    const previous = subscriber;
+    subscriber = screen;
+    try {
+      return fn();
+    } finally {
+      subscriber = previous;
+    }
+  }
+  const nodes = new Map();
+  const top = [];
+  const commands = [];
+  const handles = new Set();
+  function apply(c) {
+    commands.push(c);
+    const node = nodes.get(c.id);
+    const siblings = c.parent == null ? top : nodes.get(c.parent)?.children;
+    if (c.op === 'create') {
+      assert.ok(!nodes.has(c.id), 'an id is created once');
+      nodes.set(c.id, { id: c.id, type: c.type, props: c.props, children: [], events: new Map() });
+    } else if (c.op === 'update') node.props = c.props;
+    else if (c.op === 'insert' || c.op === 'move') {
+      if (c.op === 'move') siblings.splice(siblings.indexOf(node), 1);
+      if (c.before == null) siblings.push(node);
+      else
+        siblings.splice(
+          siblings.findIndex((n) => n.id === c.before),
+          0,
+          node,
+        );
+    } else if (c.op === 'remove') siblings.splice(siblings.indexOf(node), 1);
+    else if (c.op === 'destroy') nodes.delete(c.id);
+    else if (c.op === 'event') {
+      if (c.listener) node.events.set(c.type, c.listener.id);
+      else node.events.delete(c.type);
+    }
+    assert.ok(c.op === 'create' || c.op === 'destroy' || node, c.op + ' of a live node');
+  }
+  const root = reactRenderer.createRoot({
+    id: 'native',
+    events: { classify: (name) => ({ type: name.slice(2).toLowerCase(), priority: 'discrete' }) },
+    getPublicInstance: (_, id) => {
+      handles.add(id);
+      return { id };
+    },
+    hasPublicInstance: tracksHandles ? (id) => handles.has(id) : undefined,
+    updates: { classify: () => 'update' },
+    prepareBatch: (_, batch) => ({ apply: () => batch.commands.forEach(apply) }),
+  });
+  onTestFinished(() => root.dispose());
+  const shape = (node) =>
+    node.type === '#text'
+      ? node.props.value
+      : [node.type, node.props, [...node.events.keys()], node.children.map(shape)];
+  const parent = (node) => [...nodes.values()].find((n) => n.children.includes(node));
+  return {
+    commands,
+    nodes,
+    handles,
+    parent,
+    render: (props) => within(() => root.render(List, props)),
+    scroll: (y, height = 80) => within(() => root.runInput(() => screen.scroll({ y, height }))),
+    dispatch: (listener) => within(() => root.dispatchEvent(listener, {})),
+    // The core's `layout` event: the List's box in the viewport (getBoundingClientRect).
+    layout(rect) {
+      const list = [...nodes.values()].find((n) => n.events.has('layout'));
+      within(() => root.dispatchEvent(list.events.get('layout'), rect));
+    },
+    tree: () => JSON.stringify(top.map(shape)),
+    find: (text) => [...nodes.values()].find((n) => n.type === '#text' && n.props.value === text),
+    press(text) {
+      let node = this.find(text);
+      while (!node.events.has('click')) node = parent(node);
+      this.dispatch(node.events.get('click'));
+    },
+  };
+}
+
+const structural = (c) => ['create', 'insert', 'move', 'remove', 'destroy'].includes(c.op);
+
+test('by default a rebound row remounts its components and reuses its native views', (t) => {
+  const log = [];
+  function Row({ item }) {
+    const [count, setCount] = useState(0);
+    useLayoutEffect(() => {
+      log.push('mount ' + item.id);
+      return () => {
+        log.push('unmount ' + item.id);
+      };
+    }, []);
+    return h(
+      'button',
+      { onClick: () => setCount((n) => n + 1) },
+      h('span', { className: 'name', style: { color: item.id.endsWith('1') ? 'red' : 'blue' } }, item.id),
+      h('span', null, 'taps ', count),
+    );
+  }
+  const options = {
+    data: rows,
+    itemHeight: 40,
+    initialCount: 4,
+    overscan: 0,
+    renderItem: ({ item }) => h(Row, { item }),
+  };
+  const reused = modelHost(t);
+  reused.render(options);
+  reused.scroll(0);
+  reused.press('coin-0');
+  assert.ok(reused.find('1'), 'the first row counted its tap');
+  const firstRow = reused.find('coin-0').id;
+  const oldListener = reused.nodes.get(reused.commands.find((c) => c.type === 'click').id).events.get('click');
+
+  log.length = reused.commands.length = 0;
+  reused.scroll(40);
+  // Slot 0 now shows row 4: a new component (its count is 0 again, its effects ran) ...
+  assert.deepEqual(log, ['unmount coin-0', 'mount coin-4']);
+  assert.ok(!reused.find('coin-0') && !reused.find('1'));
+  // ... in the views of the row it replaced: nothing was created, moved or destroyed.
+  assert.deepEqual(reused.commands.filter(structural), []);
+  assert.equal(reused.find('coin-4').id, firstRow);
+  // A press still on its way to the old row reaches nobody; the new row counts its own.
+  reused.dispatch(oldListener);
+  assert.ok(!reused.find('1'));
+  reused.press('coin-4');
+  assert.ok(reused.find('1'));
+
+  // The same scrolls with new views for every row end on the same screen.
+  const fresh = modelHost(t);
+  fresh.render({ ...options, recycleViews: false });
+  fresh.scroll(0);
+  fresh.press('coin-0');
+  fresh.commands.length = 0;
+  fresh.scroll(40);
+  assert.ok(fresh.commands.some((c) => c.op === 'create') && fresh.commands.some((c) => c.op === 'destroy'));
+  fresh.press('coin-4');
+  for (const y of [400, 40, 4000, 0]) {
+    reused.scroll(y);
+    fresh.scroll(y);
+    assert.equal(reused.tree(), fresh.tree().replaceAll(',"data-bake-recycle":"off"', ''), 'after scrolling to ' + y);
+  }
+  assert.throws(
+    () => renderToStaticMarkup(h(List, { ...options, recycleViews: 'no' } as any)),
+    /recycleViews must be true or false/,
+  );
+  // A host that cannot say which views the app holds hands over none.
+  const blind = modelHost(t, { handles: false });
+  blind.render(options);
+  blind.scroll(0);
+  blind.commands.length = 0;
+  blind.scroll(40);
+  assert.ok(blind.commands.some((c) => c.op === 'create') && blind.commands.some((c) => c.op === 'destroy'));
+});
+
+test('rows of different shapes reuse the views that match and replace the rest', (t) => {
+  // Every third row has a badge, every fourth is a link with one child, row 5 is bare text, row 9
+  // is empty and every seventh is two elements.
+  function Row({ item, index }) {
+    if (index === 5) return 'bare ' + item.id;
+    if (index === 9) return null;
+    if (index % 7 === 6) return [h('p', { key: 'a' }, 'first ' + item.id), h('p', { key: 'b' }, 'second')];
+    if (index % 4 === 3) return h('a', { className: 'link' }, h('b', null, item.id));
+    return h(
+      'div',
+      { className: 'row' },
+      index % 3 === 0 ? h('em', null, 'badge') : null,
+      h('span', null, item.id),
+      index % 2
+        ? h('svg', { width: 8 }, h('path', { d: 'M0 0L' + index + ' 1', strokeWidth: 2 }))
+        : h('i', null, 'even'),
+    );
+  }
+  const options = {
+    data: rows.slice(0, 40),
+    itemHeight: 40,
+    initialCount: 3,
+    overscan: 0,
+    renderItem: ({ item, index }) => h(Row, { item, index }),
+  };
+  const reused = modelHost(t);
+  const fresh = modelHost(t);
+  reused.render(options);
+  fresh.render({ ...options, recycleViews: false });
+  let creates = 0;
+  for (const y of [0, 40, 80, 120, 160, 200, 240, 280, 320, 360, 400, 600, 560, 1520, 240, 0, 120, 360, 0]) {
+    reused.commands.length = fresh.commands.length = 0;
+    reused.scroll(y);
+    fresh.scroll(y);
+    assert.equal(reused.tree(), fresh.tree().replaceAll(',"data-bake-recycle":"off"', ''), 'after scrolling to ' + y);
+    creates +=
+      reused.commands.filter((c) => c.op === 'create').length - fresh.commands.filter((c) => c.op === 'create').length;
+  }
+  assert.ok(creates < 0, 'matching views were reused');
+  assert.equal(reused.nodes.size, fresh.nodes.size, 'no view was left behind');
+});
+
+test('a view that holds state of its own is never handed to another row', (t) => {
+  const refs = [];
+  function Row({ item }) {
+    return h(
+      'div',
+      null,
+      h('label', null, item.id),
+      h('input', { defaultValue: item.id }),
+      h(
+        'p',
+        {
+          ref: (el) => {
+            refs.push(el?.id ?? null);
+          },
+        },
+        'note',
+      ),
+      h('details', null, h('summary', null, 'more')),
+      h('div', { popover: 'auto', id: 'tip-' + item.id }, 'tip'),
+      h('button', { popoverTarget: 'tip-' + item.id }, 'open'),
+      h('small', null, 'after ', item.id),
+    );
+  }
+  const options = {
+    data: rows,
+    itemHeight: 40,
+    initialCount: 4,
+    overscan: 0,
+    renderItem: ({ item }) => h(Row, { item }),
+  };
+  const screen = modelHost(t);
+  screen.render(options);
+  screen.scroll(0);
+  const [label, input, note, details, tip, invoker, small] = screen
+    .parent(screen.parent(screen.find('coin-0')))
+    .children.map((n) => n.id);
+  refs.length = screen.commands.length = 0;
+  screen.scroll(40);
+  // The label is plain: reused. The input (a typed value), the element a ref saw (listeners,
+  // direct writes), <details> (an open state) and a popover with its invoker (the core shows
+  // it from a press on the invoker, without JS) are new views.
+  assert.equal(screen.parent(screen.find('coin-4')).id, label);
+  const destroyed = screen.commands.filter((c) => c.op === 'destroy').map((c) => c.id);
+  for (const id of [input, note, details, tip, invoker]) assert.ok(destroyed.includes(id));
+  assert.ok(!destroyed.includes(label) && !destroyed.includes(small));
+  // The new views stand where the old ones stood, before the reused <small>.
+  const fresh = modelHost(t);
+  fresh.render({ ...options, recycleViews: false });
+  fresh.scroll(0);
+  fresh.scroll(40);
+  assert.equal(screen.tree(), fresh.tree().replaceAll(',"data-bake-recycle":"off"', ''));
+  assert.equal(
+    screen.commands.filter(
+      (c) => c.op === 'create' && (['input', 'p', 'details', 'button'].includes(c.type) || c.props.popover),
+    ).length,
+    5,
+  );
+  // The ref of the old row was cleared and the new row's ref got another element.
+  assert.equal(refs[0], null);
+  assert.ok(typeof refs[1] === 'number' && refs[1] !== note);
+
+  // An element JS holds a handle of (an event target) is replaced with everything in it.
+  const pressed = modelHost(t);
+  pressed.render({
+    data: rows,
+    itemHeight: 40,
+    initialCount: 4,
+    overscan: 0,
+    renderItem: ({ item }) => h('button', { onClick() {} }, h('span', null, item.id)),
+  });
+  pressed.scroll(0);
+  const button = pressed.parent(pressed.parent(pressed.find('coin-0'))).id;
+  pressed.handles.add(button);
+  pressed.commands.length = 0;
+  pressed.scroll(40);
+  assert.ok(pressed.commands.some((c) => c.op === 'destroy' && c.id === button));
+  assert.notEqual(pressed.parent(pressed.parent(pressed.find('coin-4'))).id, button);
+  pressed.commands.length = 0;
+  pressed.scroll(80);
+  assert.deepEqual(pressed.commands.filter(structural), []);
+});
+
+// A scroll tells only the slots whose row changed. Whatever the moves (a row, a jump, up, down),
+// the length of the data or the number of slots, every slot shows its row of the window.
+test('after any scroll, data length or viewport change every slot shows its row of the window', (t) => {
+  const host = modelHost(t);
+  const itemHeight = 40;
+  let data = rows.slice(0, 500);
+  const options = () => ({
+    data,
+    itemHeight,
+    initialCount: 4,
+    overscan: 1,
+    recycleItems: true,
+    renderItem: ({ item }) => h('span', null, item.id),
+  });
+  host.render(options());
+  let seed = 7;
+  const random = (n) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed % n;
+  };
+  let y = 0,
+    height = 80;
+  for (let step = 0; step < 400; step++) {
+    const pick = random(20);
+    if (pick < 10) y += (random(5) - 2) * 40 + random(40);
+    else if (pick < 13) y = random(data.length * itemHeight);
+    else if (pick < 15) height = 40 + random(6) * 40;
+    else if (pick < 17) {
+      data = rows.slice(0, 1 + random(600));
+      host.render(options());
+    } else y += 7;
+    y = Math.max(0, Math.min(y, Math.max(0, data.length * itemHeight - height)));
+    host.scroll(y, height);
+    // Each slot: its row from its top, its text the row's item.
+    const slots = [...host.nodes.values()].filter((n) => n.props?.['data-bake-slot'] !== undefined && host.parent(n));
+    const shown = slots
+      .map((n) => {
+        const row = parseFloat(n.props.style.top) / itemHeight;
+        const text = n.children[0]?.children[0];
+        assert.equal(
+          text?.props.value,
+          data[row]?.id,
+          `step ${step}: slot ${n.props['data-bake-slot']} shows row ${row}`,
+        );
+        return row;
+      })
+      .sort((a, b) => a - b);
+    assert.equal(new Set(shown).size, shown.length, `step ${step}: no row twice`);
+    assert.equal(shown.at(-1) - shown[0], shown.length - 1, `step ${step}: one window of rows`);
+    const firstVisible = Math.floor(y / itemHeight);
+    const lastVisible = Math.min(data.length, Math.ceil((y + height) / itemHeight)) - 1;
+    assert.ok(
+      shown[0] <= firstVisible && shown.at(-1) >= lastVisible,
+      `step ${step}: rows ${firstVisible}-${lastVisible} at y ${y}, height ${height} are in ${shown[0]}-${shown.at(-1)}`,
+    );
+  }
+});
+
+test('on the web a List with a style is its own scrollport with that style, as on native', async () => {
+  // tests/rn-parity-suite: <List style={{ height: 108 }}> is 108 tall on native and scrolls inside
+  // itself; the web took the page-scrolling path and dropped the style (Chromium: 106, flex-shrunk).
+  vi.resetModules();
+  vi.stubGlobal('window', { scrollY: 0, innerHeight: 844, addEventListener() {}, removeEventListener() {} });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+  const { List: WebList } = await import('./list.js');
+  const html = renderToStaticMarkup(
+    h(WebList, {
+      data: rows,
+      itemHeight: 36,
+      initialCount: 3,
+      className: 'box',
+      style: { height: 108 },
+      renderItem: ({ item }: any) => h('span', null, item.id),
+    }),
+  );
+  assert.match(html, /^<div[^>]*class="bake-view box"/, html);
+  assert.match(html, /^<div[^>]*style="[^"]*overflow-y:auto[^"]*height:108px/, html);
+  assert.doesNotMatch(html.split('>')[0], /height:360000px/, html);
+  assert.match(html, /<div aria-hidden="true" style="height:360000px;width:1px/, html);
+  assert.match(html, /top:72px;height:36px/, html);
+
+  // Without a style it is still the page-scrolling list, as tall as its rows.
+  const page = renderToStaticMarkup(
+    h(WebList, { data: rows, itemHeight: 36, initialCount: 3, renderItem: ({ item }: any) => h('span', null, item.id) }),
+  );
+  assert.match(page, /height:360000px/, page);
+});
+
+test('a layout event while the page is scrolled keeps the window on the rows in view', (t) => {
+  // examples/react-coin-list in the iOS Brownfield: a List with no style scrolls with the page.
+  // The core's layout event is the List's box in the viewport (bn.rect: page position less the
+  // page scroll); a commit while scrolled (a live price) sent it again, the List took it for its
+  // page top and the window ran ahead of the viewport by the scroll: a white screen.
+  const host = modelHost(t);
+  const itemHeight = 40;
+  host.render({
+    data: rows,
+    itemHeight,
+    initialCount: 4,
+    overscan: 1,
+    recycleItems: true,
+    renderItem: ({ item }) => h('span', null, item.id),
+  });
+  const pageTop = 100;
+  host.layout({ x: 0, y: pageTop, width: 390, height: rows.length * itemHeight });
+  for (const y of [0, 400, 4000, 40_000, 4000]) {
+    host.scroll(y, 80);
+    host.layout({ x: 0, y: pageTop - y, width: 390, height: rows.length * itemHeight });
+    const shown = [...host.nodes.values()]
+      .filter((n) => n.props?.['data-bake-slot'] !== undefined && host.parent(n))
+      .map((n) => parseFloat(n.props.style.top) / itemHeight)
+      .sort((a, b) => a - b);
+    const firstVisible = Math.floor(Math.max(0, y - pageTop) / itemHeight);
+    const lastVisible = Math.ceil((y + 80 - pageTop) / itemHeight) - 1;
+    assert.ok(
+      shown[0] <= firstVisible && shown.at(-1) >= lastVisible,
+      `scrolled ${y}: rows ${firstVisible}-${lastVisible} in view, the window is ${shown[0]}-${shown.at(-1)}`,
+    );
+  }
+});

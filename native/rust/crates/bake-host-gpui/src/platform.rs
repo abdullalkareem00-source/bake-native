@@ -1,0 +1,323 @@
+//! Cross-platform desktop OS integrations (macOS + Windows) for `bake-host-gpui`:
+//! Clipboard, Linking, Share, Dialogs, and OS metadata.
+
+#[cfg(not(target_os = "windows"))]
+use std::io::Write;
+use std::process::Command;
+#[cfg(not(target_os = "windows"))]
+use std::process::Stdio;
+
+use bake_jsi::JsiValue;
+
+pub fn platform_os_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "linux"
+    }
+}
+
+fn first_string_arg(args: &[JsiValue]) -> String {
+    args.first().map(JsiValue::to_lossy_string).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn os_clipboard_write(text: &str) -> Result<(), String> {
+    let mut child = Command::new("pbcopy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("pbcopy spawn failed: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("pbcopy write failed: {e}"))?;
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("pbcopy wait failed: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("pbcopy exited with {status}"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn os_clipboard_read() -> Result<String, String> {
+    let out = Command::new("pbpaste")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("pbpaste failed: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!("pbpaste exited with {}", out.status))
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_clipboard {
+    use std::ffi::c_void;
+
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+        fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    pub fn write(text: &str) -> Result<(), String> {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let byte_len = wide.len() * std::mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err("OpenClipboard failed".into());
+            }
+            let _ = EmptyClipboard();
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if hmem.is_null() {
+                let _ = CloseClipboard();
+                return Err("GlobalAlloc failed".into());
+            }
+            let ptr = GlobalLock(hmem) as *mut u16;
+            if ptr.is_null() {
+                let _ = GlobalFree(hmem);
+                let _ = CloseClipboard();
+                return Err("GlobalLock failed".into());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            let _ = GlobalUnlock(hmem);
+            if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                let _ = GlobalFree(hmem);
+                let _ = CloseClipboard();
+                return Err("SetClipboardData failed".into());
+            }
+            let _ = CloseClipboard();
+            Ok(())
+        }
+    }
+
+    pub fn read() -> Result<String, String> {
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err("OpenClipboard failed".into());
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                let _ = CloseClipboard();
+                return Ok(String::new());
+            }
+            let ptr = GlobalLock(handle) as *const u16;
+            if ptr.is_null() {
+                let _ = CloseClipboard();
+                return Err("GlobalLock failed".into());
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let out = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(handle);
+            let _ = CloseClipboard();
+            Ok(out)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn os_clipboard_write(text: &str) -> Result<(), String> {
+    win_clipboard::write(text)
+}
+
+#[cfg(target_os = "windows")]
+fn os_clipboard_read() -> Result<String, String> {
+    win_clipboard::read()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_clipboard_write(text: &str) -> Result<(), String> {
+    let mut child = Command::new("xclip")
+        .args(["-selection", "clipboard"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("xclip spawn failed: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("xclip write failed: {e}"))?;
+    }
+    let status = child.wait().map_err(|e| format!("xclip wait failed: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("xclip exited with {status}"))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_clipboard_read() -> Result<String, String> {
+    let out = Command::new("xclip")
+        .args(["-selection", "clipboard", "-o"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("xclip failed: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!("xclip exited with {}", out.status))
+    }
+}
+
+pub fn read_os_clipboard() -> Option<String> {
+    os_clipboard_read().ok()
+}
+
+pub fn write_os_clipboard(text: &str) {
+    let _ = os_clipboard_write(text);
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !(url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("mailto:")
+        || url.starts_with("tel:"))
+    {
+        return Err(format!("unsupported URL scheme: {url}"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .status()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .status()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+/// Handle built-in native module calls (`Platform`, `Linking`, `Clipboard`, `Share`, `BakeDialogs`, `Storage`)
+/// directly on desktop hosts (macOS & Windows) using typed `JsiValue` (zero JSON).
+pub fn invoke_builtin_module(
+    module: &str,
+    method: &str,
+    args: &[JsiValue],
+    storage: &mut std::collections::HashMap<String, JsiValue>,
+    clipboard: &mut String,
+) -> Result<JsiValue, String> {
+    match (module, method) {
+        ("Platform", "info") => Ok(JsiValue::Object(vec![
+            ("os".to_owned(), JsiValue::String(platform_os_name().to_owned())),
+            ("version".to_owned(), JsiValue::String("2.0".to_owned())),
+            ("hostProtocol".to_owned(), JsiValue::Number(5.0)),
+            ("backend".to_owned(), JsiValue::String("gpui".to_owned())),
+        ])),
+        ("Platform", "getOS") => Ok(JsiValue::String(platform_os_name().to_owned())),
+        ("Clipboard", "writeText") | ("Clipboard", "setString") => {
+            let txt = first_string_arg(args);
+            let _ = os_clipboard_write(&txt);
+            *clipboard = txt;
+            Ok(JsiValue::Null)
+        }
+        ("Clipboard", "readText") | ("Clipboard", "getString") => {
+            let txt = match os_clipboard_read() {
+                Ok(s) => {
+                    *clipboard = s.clone();
+                    s
+                }
+                Err(_) => clipboard.clone(),
+            };
+            Ok(JsiValue::String(txt))
+        }
+        ("Linking", "canOpenURL") => {
+            let url = first_string_arg(args);
+            let ok = url.starts_with("http://")
+                || url.starts_with("https://")
+                || url.starts_with("mailto:")
+                || url.starts_with("tel:");
+            Ok(JsiValue::Bool(ok))
+        }
+        ("Linking", "getInitialURL") | ("Linking", "getInitialURLSync") => Ok(JsiValue::Null),
+        ("Linking", "openURL") => {
+            let url = first_string_arg(args);
+            open_url(&url)?;
+            Ok(JsiValue::Null)
+        }
+        ("Share", "share") => Ok(JsiValue::Object(vec![(
+            "action".to_owned(),
+            JsiValue::String("shared".to_owned()),
+        )])),
+        ("BakeDialogs", "alert" | "confirm" | "prompt") => {
+            Err(crate::dialogs::ERR_NO_WINDOW.to_owned())
+        }
+        ("Storage", "set") | ("Storage", "setItem") => {
+            if args.len() >= 2 {
+                let key = args[0].to_lossy_string();
+                storage.insert(key, args[1].clone());
+            } else if let Some(first) = args.first() {
+                storage.insert("last".to_owned(), first.clone());
+            }
+            Ok(JsiValue::Null)
+        }
+        ("Storage", "get") | ("Storage", "getItem") => {
+            let key = first_string_arg(args);
+            Ok(storage
+                .get(&key)
+                .or_else(|| storage.get("last"))
+                .cloned()
+                .unwrap_or(JsiValue::Null))
+        }
+        ("Storage", "keys") => {
+            let keys: Vec<JsiValue> = storage
+                .keys()
+                .map(|k| JsiValue::String(k.clone()))
+                .collect();
+            Ok(JsiValue::Array(keys))
+        }
+        _ => Err(format!("unknown desktop module call: {module}.{method}")),
+    }
+}

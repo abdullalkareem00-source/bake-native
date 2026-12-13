@@ -1,0 +1,209 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { RUNTIME_PROVIDES, defaultRuntimeRange, memberSignatures, satisfies } from './bundle-compat.ts';
+import { productName } from './xcframework.ts';
+import { readCoreJson } from './package-root.ts';
+import type { NativeSchema } from './native-declarations.js';
+import { appModuleSpecs, specsSchema } from './native-specs.ts';
+import {
+  type AndroidPackageIdentity,
+  type ThirdPartyDecl,
+  androidIdentity,
+  thirdPartyDeclarations,
+} from './third-party.js';
+
+export interface PackageConfig {
+  name: string;
+  id: string;
+  version: string;
+  modulesDir: string | null;
+  /** The parsed specs of its own modules (native/<name>/<Name>.native.ts). */
+  specs: any[];
+  schemaPath: string;
+  schema: NativeSchema;
+  requires: string[];
+  /** The runtime range the package runs on (default: the series it is built with). */
+  runtime: string;
+  /** Whether the app declared `runtime` itself (then its OTA bundles require it too). */
+  runtimeDeclared: boolean;
+  /** The package's native build number: raise it when native behavior changes behind the same signatures. */
+  nativeBuild: number;
+  thirdParty: ThirdPartyDecl[];
+  android: AndroidPackageIdentity;
+}
+
+export interface BundleABI {
+  hostProtocol: number;
+  batchDigest: string;
+  hermesBytecode: number;
+  /** The bundle's requirements; `modules`: the first-party modules it uses (compiled into the package). */
+  requires?: { modules?: string[]; views?: Record<string, string>; permissions?: string[] };
+}
+
+/** The runtime version: this toolchain's version (BakeNativeRuntime.version in native/apple). */
+export const RUNTIME_VERSION: string = readCoreJson('package.json').version;
+
+/**
+ * The app's package declaration, `package.json` "bakenative": { "package": { ... } }:
+ *   name         Swift product (default: from the package name)    id   package id (default com.bakenative.app.<name>)
+ *   modules      directory of the app's own native modules' Swift implementations
+ *   schema       signatures of modules without a spec (native-modules.json a host wrote); the
+ *                specs in native/<name>/<Name>.native.ts give the rest
+ *   requires     host capabilities the app may use (native modules the host injects)
+ *   runtime      the runtime range it runs on (default: the series it is built with); when
+ *                declared, its OTA bundles require it too
+ *   nativeBuild  an integer (default 0) to raise when native behavior changes behind unchanged
+ *                signatures: bundles built from then on refuse packages below it
+ *   thirdParty   third-party libraries it uses, each "shared" or "isolated" (src/third-party.ts)
+ *   android      { package, resourcePrefix, soPrefix }: where its own Android code lives
+ */
+export function packageConfig(root: string, unavailable = new Set<string>()): PackageConfig | null {
+  const file = join(root, 'package.json');
+  if (!existsSync(file)) return null;
+  const json = JSON.parse(readFileSync(file, 'utf8'));
+  const p = json.bakenative?.package;
+  if (!p) return null;
+  const name = productName(p.name ?? json.name?.split('/').pop() ?? basename(root));
+  const schemaPath = resolve(root, p.schema ?? 'native-modules.json');
+  // The package's own modules: their specs (native/<name>/<Name>.native.ts) give the signatures
+  // it provides; a native-modules.json a host wrote is read for modules without one.
+  const specs = [...appModuleSpecs(root).values()].filter((spec) => !unavailable.has(spec.name));
+  const written = existsSync(schemaPath) ? JSON.parse(readFileSync(schemaPath, 'utf8')) : { version: 1, modules: [] };
+  const fromSpecs = specsSchema(specs);
+  const schema = {
+    ...written,
+    modules: [
+      ...fromSpecs.modules,
+      ...(written.modules ?? []).filter(
+        (m: { name: string }) => !unavailable.has(m.name) && !specs.some((s) => s.name === m.name),
+      ),
+    ].sort((a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : 1)),
+  };
+  const runtime = p.runtime ?? defaultRuntimeRange(RUNTIME_VERSION);
+  if (!satisfies(RUNTIME_VERSION, runtime))
+    throw new Error(`${name}: runtime range "${runtime}" excludes this toolchain's runtime ${RUNTIME_VERSION}`);
+  const nativeBuild = p.nativeBuild ?? 0;
+  if (!Number.isInteger(nativeBuild) || nativeBuild < 0)
+    throw new Error(`${name}: "nativeBuild" must be a non-negative integer, not ${JSON.stringify(nativeBuild)}`);
+  const id = p.id ?? `com.bakenative.app.${name}`;
+  return {
+    name,
+    id,
+    version: p.version ?? json.version ?? '0.0.0',
+    modulesDir: p.modules ? resolve(root, p.modules) : null,
+    schemaPath,
+    schema,
+    specs,
+    requires: p.requires ?? [],
+    runtime,
+    runtimeDeclared: p.runtime !== undefined,
+    nativeBuild,
+    thirdParty: thirdPartyDeclarations(p.thirdParty, name),
+    android: androidIdentity(p.android, { name, id }),
+  };
+}
+
+export interface PackageFallbackOptions {
+  /** Fallback reverse-DNS app/package id (e.g. from `bake.config.ts` `app.appId`). */
+  appId?: string;
+  /** Explicit product name override (e.g. `--name`). */
+  name?: string;
+}
+
+/**
+ * Resolves the package configuration for `bake package ios|android`.
+ * Uses `package.json` `"bakenative": { "package": ... }` when declared, otherwise synthesizes a
+ * default package identity from `package.json` (`name`, `version`) and `bake.config.ts` (`app.appId`)
+ * so any scaffolded greenfield project can immediately be packaged as a brownfield XCFramework or AAR.
+ */
+export function resolveAppPackageConfig(
+  root: string,
+  unavailable = new Set<string>(),
+  fallback: PackageFallbackOptions = {},
+): PackageConfig {
+  const existing = packageConfig(root, unavailable);
+  if (existing) {
+    if (!fallback.name) return existing;
+    const name = productName(fallback.name);
+    return { ...existing, name };
+  }
+  const file = join(root, 'package.json');
+  const json = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const rawName = fallback.name ?? json.name?.split('/').pop() ?? basename(root);
+  const name = productName(rawName);
+  const id = fallback.appId ?? `com.bakenative.app.${name.toLowerCase()}`;
+  const schemaPath = resolve(root, 'native-modules.json');
+  const specs = [...appModuleSpecs(root).values()].filter((spec) => !unavailable.has(spec.name));
+  const written = existsSync(schemaPath) ? JSON.parse(readFileSync(schemaPath, 'utf8')) : { version: 1, modules: [] };
+  const fromSpecs = specsSchema(specs);
+  const schema = {
+    ...written,
+    modules: [
+      ...fromSpecs.modules,
+      ...(written.modules ?? []).filter(
+        (m: { name: string }) => !unavailable.has(m.name) && !specs.some((s) => s.name === m.name),
+      ),
+    ].sort((a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : 1)),
+  };
+  const androidPkgFallback = id
+    .split('.')
+    .map((seg) => seg.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^[0-9]/, '_$&'))
+    .join('.');
+  return {
+    name,
+    id,
+    version: json.version ?? '0.0.0',
+    modulesDir: null,
+    schemaPath,
+    schema,
+    specs,
+    requires: [],
+    runtime: defaultRuntimeRange(RUNTIME_VERSION),
+    runtimeDeclared: false,
+    nativeBuild: 0,
+    thirdParty: [],
+    android: androidIdentity(androidPkgFallback === id ? undefined : { package: androidPkgFallback }, { name, id }),
+  };
+}
+
+/**
+ * The package half of the provides (what `bake_bundle_check` takes on device): the package id,
+ * its native build number and the signature of every member of its own native modules.
+ */
+export function packageProvides(pkg: PackageConfig) {
+  const owned = (pkg.specs ?? []).map((s) => s.name);
+  return { package: pkg.id, nativeBuild: pkg.nativeBuild, native: memberSignatures(pkg.schema, owned) };
+}
+
+/** BakeNativePackage.json: what a package provides (the device and `bake release check` read it). */
+export function packageManifest(
+  pkg: PackageConfig,
+  bundleManifest: BundleABI,
+  declaredPermissions?: readonly string[],
+) {
+  const perms = [...new Set([...(declaredPermissions ?? []), ...(bundleManifest.requires?.permissions ?? [])])].sort();
+  return {
+    format: 2,
+    name: pkg.name,
+    id: pkg.id,
+    version: pkg.version,
+    runtime: { built: RUNTIME_VERSION, range: pkg.runtime },
+    requires: pkg.requires,
+    // The package's half, plus the runtime it was packaged with (`bake release check` compares
+    // against this; on device the core compares against the runtime the host links).
+    provides: {
+      ...packageProvides(pkg),
+      hermesBytecode: bundleManifest.hermesBytecode,
+      // The first-party modules compiled into the package: the ones its bundle uses.
+      modules: [...(bundleManifest.requires?.modules ?? [])].sort(),
+      // The native views compiled into the package (name -> spec signature): its bundle's.
+      views: Object.fromEntries(
+        Object.entries(bundleManifest.requires?.views ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      ),
+      ...(perms.length ? { permissions: perms } : {}),
+      runtime: RUNTIME_PROVIDES,
+    },
+    thirdParty: pkg.thirdParty,
+    android: pkg.android,
+  };
+}

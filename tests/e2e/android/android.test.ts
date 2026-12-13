@@ -1,0 +1,153 @@
+// Unit tests of the Android e2e helpers, with no device: the parity5 host's intents and bundle
+// pushes over a fake adb, the display settle, and the uiautomator tree the a11y test reads.
+//   node --test tests/e2e/android/android.test.ts
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PNG } from 'pngjs';
+import { test } from 'vitest';
+import { createAdb } from '@bake-native/testing/adb';
+import { androidLines, openSheet, parseUiautomator, providerVisibility, rangeProblems } from '../a11y/android-tree.ts';
+import { EmulatorFault, extras, parity5Host } from '../parity5/android-host.ts';
+
+/** A fake adb: records every call, answers `answer(args)` (a string, Buffer or Error). */
+function fakeAdb(answer = () => '') {
+  const calls = [];
+  const exec = async (_file, args) => {
+    calls.push(args.slice(2).join(' '));
+    const a = answer(args.slice(2));
+    if (a instanceof Error) throw a;
+    return { stdout: Buffer.from(a ?? ''), stderr: Buffer.alloc(0) };
+  };
+  return { adb: createAdb({ serial: 'emulator-5610', exec, env: {} }), calls };
+}
+
+test('the Android page and platform bar come from the same focused display frame', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'parity-display-'));
+  try {
+    const img = new PNG({ width: 3, height: 4 });
+    for (let i = 0; i < img.data.length; i++) img.data[i] = i;
+    const { adb, calls } = fakeAdb((args) =>
+      args[0] === 'exec-out' ? PNG.sync.write(img) : 'mCurrentFocus=Window{12 u0 com.bakenative.demo/.Parity5Activity}',
+    );
+    const page = join(dir, 'page.png');
+    const screen = join(dir, 'screen.png');
+    const display = join(dir, 'display.png');
+    await parity5Host(adb).capture(page, [1, 2, 2, 1], display, { file: screen, rect: [1, 1, 2, 2] });
+    assert.deepEqual(PNG.sync.read(readFileSync(page)).data, img.data.subarray(28, 36));
+    assert.deepEqual(
+      PNG.sync.read(readFileSync(screen)).data,
+      Buffer.concat([img.data.subarray(16, 24), img.data.subarray(28, 36)]),
+    );
+    assert.deepEqual(PNG.sync.read(readFileSync(display)).data, img.data);
+    assert.equal(calls.filter((cmd) => cmd.includes('screencap')).length, 1);
+    assert.equal(calls.filter((cmd) => cmd.includes('mCurrentFocus')).length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('intent extras: strings quoted, booleans as --ez, unset ones left out', () => {
+  assert.equal(
+    extras({ bundle: 'parity5/bundles/app-starter', hold: true, frames: false, size: undefined, scheme: "it's" }),
+    "--es bundle 'parity5/bundles/app-starter' --ez hold true --ez frames false --es scheme 'it'\\''s'",
+  );
+});
+
+test('parity5 host: start, next, waitFile and an error.json from the activity', async () => {
+  let listing = '';
+  const { adb, calls } = fakeAdb((args) => {
+    const cmd = args.join(' ');
+    if (cmd.includes('ls files/parity5/out/c')) return listing;
+    if (cmd.includes('cat files/parity5/out/c/hydrated.json')) return '{"phase":"adopted"}';
+    if (cmd.includes('cat files/parity5/out/c/error.json')) return '{"error":"no bundle"}';
+    return '';
+  });
+  const p5 = parity5Host(adb);
+  await p5.start({ bundle: 'parity5/bundles/v', out: 'parity5/out/c', hold: false });
+  assert.match(
+    calls.at(-1),
+    /^shell am start -W -n com\.bakenative\.demo\/\.Parity5Activity --es bundle 'parity5\/bundles\/v' --es out 'parity5\/out\/c' --ez hold false$/,
+  );
+  await p5.next();
+  assert.match(calls.at(-1), /am broadcast -a com\.bakenative\.parity5\.NEXT -p com\.bakenative\.demo/);
+  listing = 'snapshot.json\nhydrated.json';
+  assert.deepEqual(await p5.waitFile('parity5/out/c', 'hydrated.json', 1000), { phase: 'adopted' });
+  listing = 'error.json';
+  await assert.rejects(p5.waitFile('parity5/out/c', 'hydrated.json', 1000), /host: no bundle/);
+});
+
+test("parity5 host: a display change waits until the window manager reports it, else it is the emulator's fault", async () => {
+  let report = 'Physical size: 1080x2400\nOverride size: 1640x2600\nPhysical density: 420\nOverride density: 320';
+  const { adb, calls } = fakeAdb((args) => (args.join(' ').includes('wm size; wm density') ? report : ''));
+  const p5 = parity5Host(adb);
+  assert.ok((await p5.setDisplay({ display: [1640, 2600], density: 320 })) >= 0);
+  assert.ok(calls.includes('shell wm size 1640x2600') && calls.includes('shell wm density 320'));
+  // The same display again: nothing to do.
+  const n = calls.length;
+  assert.equal(await p5.setDisplay({ display: [1640, 2600], density: 320 }), 0);
+  assert.equal(calls.length, n);
+  // Back to the AVD's own display: no override may be left.
+  report = 'Physical size: 1080x2400\nPhysical density: 420';
+  await p5.setDisplay({ display: null, density: null });
+  assert.ok(calls.includes('shell wm size reset') && calls.includes('shell wm density reset'));
+  assert.ok(new EmulatorFault('x') instanceof Error);
+});
+
+const DUMP = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
+<node class="android.widget.FrameLayout" text="" content-desc="" resource-id="" package="com.bakenative.demo" bounds="[0,0][1080,2400]">
+  <node class="com.bakenative.BakeNativeView" text="" content-desc="" resource-id="" package="com.bakenative.demo" bounds="[0,145][1080,2336]">
+    <node class="android.widget.TextView" text="Tasks" content-desc="" resource-id="" bounds="[0,145][1080,200]" />
+    <node class="android.widget.Button" text="" content-desc="Add &amp; save" resource-id="com.bakenative.demo:id/add" bounds="[0,200][1080,260]" />
+    <node class="android.view.ViewGroup" text="" content-desc="Items" resource-id="" bounds="[0,260][1080,400]">
+      <node class="android.widget.TextView" text="First" content-desc="" resource-id="" bounds="[0,260][1080,300]" />
+    </node>
+  </node>
+</node></hierarchy>`;
+
+test('uiautomator dump -> lines below the provider host, entities decoded, ids short', () => {
+  const tree = parseUiautomator(DUMP);
+  assert.equal(tree[0].children[0].children[1].desc, 'Add & save');
+  const provider = { bounds: [0, 145, 1080, 2336], children: [{ id: 1 }, { id: 2 }, { id: 3 }] };
+  assert.deepEqual(androidLines(tree, provider), [
+    { depth: 0, role: 'TextView', name: 'Tasks', id: '' },
+    { depth: 0, role: 'Button', name: 'Add & save', id: 'add' },
+    { depth: 0, role: 'ViewGroup', name: 'Items', id: '' },
+    { depth: 1, role: 'TextView', name: 'First', id: '' },
+  ]);
+  assert.throws(() => androidLines(tree, { bounds: [1, 2, 3, 4], children: [] }), /no node matches the provider host/);
+});
+
+test('provider checks: visibility, RangeInfo against the core, the open sheet', () => {
+  const provider = {
+    id: 0,
+    children: [
+      { id: 4, visible: false },
+      { id: 5, range: [0, 10, 3] },
+      { id: 6, range: [0, 10, 3], view: true },
+    ],
+  };
+  assert.deepEqual(
+    [...providerVisibility(provider)],
+    [
+      [0, true],
+      [4, false],
+      [5, true],
+      [6, true],
+    ],
+  );
+  const core = {
+    id: 0,
+    children: [
+      { id: 5, range: { min: 0, max: 10, now: 4 } },
+      { id: 6, range: { min: 0, max: 1, now: 0 } },
+    ],
+  };
+  const r = rangeProblems(core, provider);
+  assert.equal(r.checked, 1);
+  assert.match(r.problems[0], /range of node 5/);
+  const dialog = { role: 'dialog', states: { modal: true }, children: [] };
+  assert.equal(openSheet({ children: [{ role: 'main', children: [dialog] }] }), dialog);
+  assert.equal(openSheet({ children: [{ role: 'dialog', children: [] }] }), null);
+});

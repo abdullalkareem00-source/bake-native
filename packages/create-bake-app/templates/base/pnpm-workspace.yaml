@@ -1,0 +1,6 @@
+# This app is its own pnpm workspace (it does not join a workspace in a parent directory).
+packages:
+  - .
+
+onlyBuiltDependencies:
+  - esbuild

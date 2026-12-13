@@ -1,0 +1,91 @@
+---
+title: Configure the Vite bundler
+description: Share constants and aliases across native and web builds, then add a plugin for browser HTML.
+---
+
+The `bake-native` CLI includes Vite 8. React and Octane apps use the same `vite` field in [bake.config.ts](/docs/reference/config).
+BakeNative ignores standalone `vite.config.ts` files.
+
+## Add a constant and a web plugin
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android', 'mac', 'windows', 'web'],
+  vite: {
+    define: { __APP_LABEL__: JSON.stringify('My app') },
+    plugins: [{
+      name: 'app-theme',
+      transformIndexHtml() {
+        return [{ tag: 'meta', attrs: { name: 'theme-color', content: '#155eef' } }];
+      },
+    }],
+  },
+});
+```
+
+<Callout title="Using a starter or migrating an existing app?">
+  Keep the generated renderer, targets and app ID. Merge just the `vite` field into your existing config.
+  Move any plugins you need from `vite.config.ts` into `vite.plugins`.
+</Callout>
+
+The HTML hook adds a theme color to the web page.
+The constant works in web and native bundles. Use it in your screen by importing `label` from this file.
+
+```ts title="src/label.ts"
+declare const __APP_LABEL__: string;
+export const label = __APP_LABEL__;
+```
+
+## Check the result
+
+```npm
+npx bake check
+npx bake build
+```
+
+[Run your screen](/docs/quick-start#run-the-counter) on any configured target. A screen that renders `label` should show **My app**.
+If you included web, open `dist/web/index.html` and look for the `theme-color` meta tag.
+
+## Create an import alias
+
+Add the import at the top of your config and the `resolve` option inside `vite`.
+
+```ts title="bake.config.ts"
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android', 'mac', 'windows', 'web'],
+  vite: {
+    resolve: {
+      alias: { '@app': fileURLToPath(new URL('./src', import.meta.url)) },
+    },
+  },
+});
+```
+
+Now `import { label } from '@app/label'` resolves to `src/label.ts`.
+For editor support, merge the matching mapping into `compilerOptions`.
+
+```json title="tsconfig.json"
+{
+  "compilerOptions": {
+    "paths": { "@app/*": ["./src/*"] }
+  }
+}
+```
+
+If you use the native TypeScript preset, check the Node-based config separately with `@types/node`.
+Keep the native preset for your app source.
+
+## Which options does BakeNative manage?
+
+BakeNative registers its transforms before your plugins. Target settings take precedence when options overlap.
+The following settings are reserved so BakeNative can generate entry points, outputs and hot updates.
+
+| In your config | Leave these fields out |
+| --- | --- |
+| `vite` | `root`, `configFile` |
+| `vite.build` | `lib`, `outDir`, `write`, `watch`, `ssr`, `rollupOptions`, `rolldownOptions` |

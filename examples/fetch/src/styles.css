@@ -1,0 +1,18 @@
+:root { color-scheme: light dark; }
+body { margin: 0; font-family: system-ui; background: #f6f7f9; color: #111827; }
+.page { padding: 16px; }
+h1 { margin: 0 0 12px; font-size: 24px; }
+.actions { display: flex; gap: 8px; }
+.actions button { flex: 1; }
+.status { margin: 12px 0; color: #4b5563; }
+.list { margin: 0; padding: 0; list-style: none; }
+.row { display: flex; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid #e5e7eb; background: #ffffff; }
+.name { font-weight: 600; }
+.price { color: #047857; }
+
+@media (prefers-color-scheme: dark) {
+  body { background: #111827; color: #f9fafb; }
+  .status { color: #9ca3af; }
+  .row { background: #1f2937; border-bottom-color: #374151; }
+  .price { color: #6ee7b7; }
+}

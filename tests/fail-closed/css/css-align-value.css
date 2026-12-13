@@ -1,0 +1,2 @@
+/* expect: css-align-value */
+.a { align-content: last baseline; }

@@ -1,0 +1,4 @@
+# Staged by tools/release/stage-toolchain.ts (CI builds it; never committed)
+/bin/
+/apple/
+/THIRD_PARTY_NOTICES.txt

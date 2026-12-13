@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { parseAst } from 'vite';
+import { afterEach, test, vi } from 'vitest';
+import { intlLint } from '../src/build-checks.ts';
+import { formatjsEnabled, intlBootstrap, intlPlan, mergeIntlPlans } from '../src/formatjs.ts';
+import { registrationFiles, writeRegistration } from '../src/native-link.ts';
+import { interfaceFingerprint } from '../src/fingerprint.ts';
+
+const locales = ['ko', 'en'];
+const packs = locales.map((locale) => ({
+  kind: 'PluralRules',
+  locale,
+  tags: [locale],
+  json: JSON.stringify({ locale }),
+}));
+const plural = intlPlan([parseAst('new Intl.PluralRules()')], locales)!;
+
+vi.mock('node:child_process', { spy: true });
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+test('only explicitly localized native bundles can extend the Hermes surface', () => {
+  for (const target of ['ios', 'android', 'mac', 'windows', 'web']) {
+    assert.equal(formatjsEnabled(target, []), false);
+    assert.equal(formatjsEnabled(target, locales), target !== 'web');
+  }
+  for (const enabled of [true, false]) {
+    const lint = intlLint(process.cwd(), 'android', enabled);
+    lint.plugin.transform.call({ parse: parseAst }, 'new Intl.PluralRules(); Intl.unknown();', 'app.js');
+    assert.equal(lint.errors.length, enabled ? 1 : 2);
+    assert.match(lint.errors.at(-1)!.message, /Intl.unknown/);
+  }
+});
+
+test('Apple registration links the selected adapter and reuses the arm64 device and simulator archive', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bake-intl-apple-'));
+  try {
+    const intl = { ...plural, sdk: root, packs };
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'src/pluralrules.cpp'), '// adapter');
+    writeFileSync(join(root, 'THIRD_PARTY_NOTICES.html'), 'licenses');
+    const run = vi.mocked(execFileSync);
+    run.mockImplementationOnce((_file, args) => {
+      mkdirSync((args as string[]).at(-1)!);
+      return Buffer.alloc(0);
+    });
+    const generate = () => registrationFiles('ios', [], { bakenative: '.', out: root, intl });
+    const files = generate();
+    assert.deepEqual(generate(), files);
+    assert.equal(run.mock.calls.length, 1);
+    assert.match(JSON.stringify(run.mock.calls), /aarch64-apple-ios-sim/);
+    const pkg = files.find((f) => f.path === 'Package.swift')!.text;
+    assert.match(pkg, /_bake_app_install_intl/);
+    assert.match(pkg, /pluralrules\.cpp/);
+    assert.doesNotMatch(pkg, /segmenter\.cpp/);
+    assert.throws(() => registrationFiles('mac', [], { bakenative: '.', prebuilt: true, intl }), /JSI headers/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('GPUI registration selects the host adapters and cleans stale Cargo inputs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bake-gpui-intl-'));
+  try {
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'src/pluralrules.cpp'), '// adapter');
+    writeFileSync(join(root, 'THIRD_PARTY_NOTICES.html'), 'licenses');
+    for (const target of ['mac', 'windows'] as const) {
+      const out = join(root, target);
+      const options = { bakenative: '.', out };
+      const files = registrationFiles(target, [], { ...options, intl: { ...plural, sdk: root, packs } });
+      const contents = (path: string) => files.find((f) => f.path === path)!.text;
+      assert.equal(contents('gpui-intl/sources.txt'), root + '\npluralrules.cpp\n');
+      assert.equal(contents('gpui-intl/FormatJS_NOTICES.html'), 'licenses');
+      assert.match(contents('gpui-intl/install.cpp'), /bake_app_install_intl/);
+      if (target === 'mac') assert.match(contents('Package.swift'), /aarch64-apple-darwin.*libformatjs_intl_hermes\.a/);
+      writeRegistration(out, files);
+      assert.deepEqual(writeRegistration(out, files).written, []);
+      writeRegistration(out, registrationFiles(target, [], options));
+      assert.ok(!existsSync(join(out, 'gpui-intl/sources.txt')));
+    }
+    assert.equal(vi.mocked(execFileSync).mock.calls.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('native, guarded and eliminated uses do not select any adapter', () => {
+  assert.equal(
+    intlPlan([parseAst('function f(Intl, window){return [Intl.Locale, window.Intl.Segmenter]}')], locales),
+    undefined,
+  );
+  assert.equal(
+    intlPlan([parseAst('new Intl.NumberFormat(); typeof Intl.PluralRules; "Segmenter" in Intl')], locales),
+    undefined,
+  );
+  const lazy = intlPlan(
+    [parseAst('globalThis.Intl["Segmenter"];'), parseAst('const {ListFormat} = Intl')],
+    ['fr', 'ko'],
+  )!;
+  const merged = mergeIntlPlans([plural, lazy, plural])!;
+  assert.deepEqual(merged.locales, ['ko', 'en', 'fr']);
+  assert.deepEqual(merged.apis, ['PluralRules', 'ListFormat', 'Segmenter']);
+  assert.throws(() => mergeIntlPlans([{ ...plural, apis: ['NumberFormat'] }]));
+  assert.throws(() => mergeIntlPlans([{ ...plural, version: '0' }]));
+  const hash = (intl: typeof plural) =>
+    interfaceFingerprint({
+      root: process.cwd(),
+      target: 'android',
+      specs: new Map(),
+      surface: { intl },
+    }).hash;
+  assert.notEqual(hash(plural), hash(merged));
+  assert.notEqual(hash(plural), hash({ ...plural, locales: ['fr'] }));
+});
+
+test('each Android app links and installs only its own API', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bake-intl-'));
+  try {
+    const link = { ...plural, sdk: root, packs };
+    writeFileSync(join(root, 'THIRD_PARTY_NOTICES.html'), 'licenses');
+    const files = registrationFiles('android', [], { intl: link });
+    const cmake = files.find((f) => f.path.endsWith('CMakeLists.txt'))!.text;
+    assert.match(cmake, /pluralrules\.cpp/);
+    assert.match(cmake, /--gc-sections/);
+    assert.doesNotMatch(cmake, /segmenter\.cpp|numberformat\.cpp|kolibri-android/);
+    const out = join(root, 'generated');
+    writeRegistration(out, files);
+    assert.deepEqual(writeRegistration(out, files).written, []);
+    writeRegistration(out, registrationFiles('android', []));
+    assert.ok(!existsSync(join(out, 'src/main/cpp/intl.cpp')));
+    assert.ok(!existsSync(join(out, 'src/main/assets/FormatJS_NOTICES.html')));
+    const start = intlBootstrap(link);
+    assert.ok(Buffer.byteLength(start) < 256, 'the shell only passes the API and locale lists');
+    assert.throws(() => runInNewContext(start, {}), /Rebuild the native host/);
+    const requests: unknown[] = [];
+    runInNewContext(start, {
+      __bnPrepareIntl(version: string, tags: string[], apis: string[]) {
+        requests.push({ version, locales: [...tags], apis: [...apis] });
+      },
+    });
+    assert.deepEqual(requests, [plural]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,314 @@
+// Native modules: host functions installed into this runtime as JSI host functions
+// (`globalThis.native.<Module>.<member>`, before the bundle evaluates). Calls are synchronous;
+// `AsyncFunction`s return Promises.
+//
+//   import { NativeModuleRegistry, host } from '@bake-native/core';
+//   import { Haptics } from '../native/haptics/Haptics.native';
+//   Haptics.impact('light');
+//   const platform = NativeModuleRegistry.get<PlatformModule>('Platform');
+//   const off = host.on('deeplink', (url) => …);       // native -> JS: a host event
+//   const stop = Battery.onChange((level) => …);        // a module's event (spec: onX(listener))
+//
+// Events (`onX(listener: (value: T) => void): Unsubscribe` in a spec): the host installs
+// `native.M.onX(active)`, which starts (true) or stops (false) the module's native source; the
+// values arrive as the host event `M.onX`. Here `native.M.onX(listener)` counts the listeners of
+// each event: the first one starts the source, the last unsubscribe stops it, so the native side
+// subscribes once however many listeners there are. On the web the module's own `onX(emit)`
+// (registerWebModule) is started the same way, once, and returns its own unsubscribe.
+//
+// Typed by the generated declarations (`bake native types`). On the web there is no host: members
+// throw E_UNAVAILABLE unless a web implementation is registered with `registerWebModule`.
+
+import { recordRead } from './first-screen.js';
+export { ModuleDefinition, NativeModule } from './module-definition.js';
+
+// The host installs this data property before the bundle runs. Apps using other root exports can omit the read.
+const installed = /* @__PURE__ */ Reflect.get(globalThis, 'native');
+const webModules = new Map();
+
+function error(message, code) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+const inert = (key) => typeof key === 'symbol' || key === 'then' || key === 'toJSON' || key === '$$typeof';
+
+/** First-party modules (compat.ts FIRST_PARTY_MODULES): linked only when an app's bundles use them. */
+const FIRST_PARTY = ['Clipboard', 'Linking', 'Share'];
+
+// bake build defines __BAKE_TARGET__; a plain bundler or node is the web. A native bundle drops
+// the web glue's hook (it never loads the glue).
+const WEB = typeof __BAKE_TARGET__ === 'undefined' || __BAKE_TARGET__ === 'web';
+const webSpecs = new Map();
+const checked = new WeakMap();
+
+function lookup(name) {
+  if (WEB && !installed?.[name] && webSpecs.has(name) && webModules.has(name)) {
+    // The web module as its spec's glue wraps it: calls check their arguments (native-args.js).
+    const impl = webModules.get(name);
+    let w = checked.get(impl);
+    if (!w) checked.set(impl, (w = webSpecs.get(name)(impl)));
+    return w;
+  }
+  return installed?.[name] ?? webModules.get(name);
+}
+
+function missingModule(name) {
+  if (!installed && typeof globalThis.__host === 'object') {
+    // A runtime without host modules: the build-time snapshot bake (bake build --bake).
+    return error(
+      `native.${name} is not installed in this runtime (the snapshot bake runs without native modules: keep native calls out of render, e.g. in effects or handlers, or guard them with hasNative('${name}'))`,
+      'E_UNAVAILABLE',
+    );
+  }
+  if (!installed) {
+    return error(
+      `native.${name} is not available on web (register one with registerWebModule('${name}', {...}))`,
+      'E_UNAVAILABLE',
+    );
+  }
+  const known = Object.keys(installed).join(', ') || 'none';
+  // A first-party module is linked only when the app's build registration includes it.
+  const firstParty = FIRST_PARTY.includes(name)
+    ? `; ${name} is a first-party module the host links through the registration \`bake build\` generates (BakeNativeAppModules): rebuild the app and pass \`BakeNativeAppModules.modules()\` to the host view (Android: register it) (guides/system-modules)`
+    : '';
+  return error(`native.${name} is not registered on this host (registered: ${known})${firstParty}`, 'E_UNKNOWN_MODULE');
+}
+
+// Keep class methods and dynamic host proxies, but don't expose inherited Object built-ins on web.
+const hasMember = (name, module, key) =>
+  key in Object.prototype && webModules.has(name) && !installed?.[name] ? Object.hasOwn(module, key) : key in module;
+
+const moduleProxies = new Map();
+function moduleProxy(name) {
+  let proxy = moduleProxies.get(name);
+  if (!proxy) {
+    proxy = new Proxy(
+      {},
+      {
+        get(_, key) {
+          if (inert(key)) return undefined;
+          // While baking (no native modules): recorded, and a member that does nothing.
+          if (recordRead(`native.${name}.${String(key)}`)) return () => undefined;
+          const m = lookup(name);
+          if (!m) throw missingModule(name);
+          if (!hasMember(name, m, key)) {
+            throw error(
+              `native.${name} has no member "${String(key)}" (has: ${Object.keys(m).join(', ') || 'nothing'})`,
+              'E_UNKNOWN_FUNCTION',
+            );
+          }
+          if (EVENT.test(key) && typeof m[key] === 'function') return eventMember(name, key);
+          return m[key];
+        },
+        has(_, key) {
+          if (recordRead(`hasNative('${name}.${String(key)}')`)) return false;
+          const m = lookup(name);
+          return !!m && hasMember(name, m, key);
+        },
+        ownKeys() {
+          if (recordRead(`Reflect.ownKeys(native.${name})`)) return [];
+          return Reflect.ownKeys(lookup(name) ?? {});
+        },
+        getOwnPropertyDescriptor(_, key) {
+          if (recordRead(`hasNative('${name}.${String(key)}')`)) return undefined;
+          const m = lookup(name);
+          return m ? Reflect.getOwnPropertyDescriptor(m, key) : undefined;
+        },
+      },
+    );
+    moduleProxies.set(name, proxy);
+  }
+  return proxy;
+}
+
+// --- module events ---
+/** An event member's name (`onChange`): the spec parser allows no other member named so. */
+const EVENT = /^on[A-Z]/;
+/** Per event path (`M.onX`): { count, stop } of its native source. */
+const events = new Map();
+const eventMembers = new Map();
+
+/** `native.M.onX(listener)`: adds a listener; the first starts the module's source. */
+function eventMember(name, key) {
+  const path = `${name}.${key}`;
+  let fn = eventMembers.get(path);
+  if (fn) return fn;
+  fn = (listener) => {
+    if (typeof listener !== 'function')
+      throw error(`native.${path}: expected a listener function, got ${typeof listener}`, 'E_ARGUMENT');
+    let state = events.get(path);
+    if (!state) events.set(path, (state = { count: 0, stop: null }));
+    const off = host.on(path, listener);
+    if (state.count === 0) {
+      try {
+        state.stop = startEvent(name, key, path);
+      } catch (e) {
+        off();
+        throw e;
+      }
+    }
+    state.count++;
+    let removed = false;
+    return () => {
+      if (removed) return;
+      removed = true;
+      off();
+      if (--state.count === 0) {
+        const stop = state.stop;
+        state.stop = null;
+        stop?.();
+      }
+    };
+  };
+  eventMembers.set(path, fn);
+  return fn;
+}
+
+/** Starts event `path`'s source once; returns what stops it. */
+function startEvent(name, key, path) {
+  const mod = installed?.[name];
+  if (mod) {
+    mod[key](true);
+    return () => mod[key](false);
+  }
+  // The web implementation: onX(emit) -> unsubscribe.
+  const stop = webModules.get(name)[key]((value) => dispatchHostEvent(path, value));
+  return typeof stop === 'function' ? stop : null;
+}
+
+/** The listeners of a web module's event (native ones are called by the host runtime). */
+function dispatchHostEvent(name, payload) {
+  for (const handler of [...(globalThis.__bakeHostListeners?.get(name) ?? [])]) {
+    try {
+      handler(payload);
+    } catch (e) {
+      setTimeout(() => {
+        throw e;
+      });
+    }
+  }
+}
+
+/** The number of listeners of each running event (`{ 'M.onX': 2 }`): for tests. */
+export function __eventListenerCounts() {
+  return Object.fromEntries([...events].filter(([, s]) => s.count > 0).map(([p, s]) => [p, s.count]));
+}
+
+const noop = () => undefined;
+const noopEvent = () => noop;
+const noopProxies = new Map();
+function noopModuleProxy(name) {
+  let proxy = noopProxies.get(name);
+  if (!proxy) {
+    proxy = new Proxy(
+      {},
+      {
+        get(_, key) {
+          if (inert(key)) return undefined;
+          if (recordRead(`native.${name}.${String(key)}`)) return () => undefined;
+          if (lookup(name)) return moduleProxy(name)[key];
+          return EVENT.test(key) ? noopEvent : noop;
+        },
+        has(_, key) {
+          if (recordRead(`hasNative('${name}.${String(key)}')`)) return false;
+          const m = lookup(name);
+          return !!m && hasMember(name, m, key);
+        },
+        ownKeys() {
+          if (recordRead(`Reflect.ownKeys(native.${name})`)) return [];
+          return Reflect.ownKeys(lookup(name) ?? {});
+        },
+        getOwnPropertyDescriptor(_, key) {
+          if (recordRead(`hasNative('${name}.${String(key)}')`)) return undefined;
+          const m = lookup(name);
+          return m ? Reflect.getOwnPropertyDescriptor(m, key) : undefined;
+        },
+      },
+    );
+    noopProxies.set(name, proxy);
+  }
+  return proxy;
+}
+
+export const NativeModuleRegistry = {
+  get(name) {
+    if (recordRead(`hasNative('${name}')`) || !lookup(name)) return null;
+    return moduleProxy(name);
+  },
+  getEnforcing(name, options) {
+    const unsupported = options?.unsupported;
+    if (unsupported !== undefined && unsupported !== 'throw' && unsupported !== 'noop') {
+      throw error(
+        `NativeModuleRegistry.getEnforcing('${name}'): unsupported must be 'throw' or 'noop', got ${JSON.stringify(unsupported)}`,
+        'E_ARGUMENT',
+      );
+    }
+    // A required handle can be imported during a bake. Its first member read still trips the trap.
+    if (globalThis.__bakeBaking) return moduleProxy(name);
+    if (!lookup(name)) {
+      if (unsupported === 'noop') return noopModuleProxy(name);
+      throw missingModule(name);
+    }
+    return moduleProxy(name);
+  },
+};
+
+/** Call a module member by string name without a generated declaration. */
+export function invoke(module, method, ...args) {
+  return moduleProxy(module)[method](...args);
+}
+
+/** `hasNative('Haptics')`, `hasNative('Haptics.impact')`. */
+export function hasNative(path) {
+  // While baking (no native modules): recorded, since the device may have it: a first screen
+  // must not depend on what the host installed.
+  if (recordRead(`hasNative('${path}')`)) return false;
+  const [mod, member] = String(path).split('.');
+  const m = lookup(mod);
+  return member === undefined ? !!m : !!m && hasMember(mod, m, member);
+}
+
+/** Web implementation of a module (used only where the host installed none, i.e. on the web). */
+export function registerWebModule(moduleOrName, impl) {
+  if (typeof moduleOrName === 'string') {
+    webModules.set(moduleOrName, impl);
+    return;
+  }
+  const { name, members } = moduleOrName.definition();
+  const bound = Object.create(null);
+  for (const key of Object.keys(members)) bound[key] = members[key].bind(moduleOrName);
+  webModules.set(name, bound);
+}
+
+/** Generated web glue (`<Name>Spec.js`): `wrap(impl)` is the module as JS calls it. */
+export function checkWebModule(name, wrap) {
+  webSpecs.set(name, wrap);
+}
+
+// --- host events ---
+export const host = {
+  /** Subscribes to `root.send(name, payload)`; returns an unsubscribe function. */
+  on(name, handler) {
+    const listeners = (globalThis.__bakeHostListeners ??= new Map());
+    let set = listeners.get(name);
+    if (!set) listeners.set(name, (set = new Set()));
+    set.add(handler);
+    return () => set.delete(handler);
+  },
+  /** Root component props passed by the host (`launch(bundle, props:)`). Not in the first
+   *  render, which is baked without them: give the root component parameter defaults instead,
+   *  which the host's props replace right after the first commit. */
+  get props() {
+    // While baking: recorded (the bake fails with every such read) and empty.
+    if (globalThis.__bakeBaking) {
+      // Each key read is recorded by name (host.props.<key>); the props are empty.
+      return new Proxy(
+        {},
+        { get: (_, key) => (typeof key === 'string' && recordRead(`host.props.${key}`), undefined) },
+      );
+    }
+    return globalThis.__bakeInitialProps ?? {};
+  },
+};

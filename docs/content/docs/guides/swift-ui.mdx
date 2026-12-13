@@ -1,0 +1,150 @@
+---
+title: SwiftUI sheets and controls
+description: Present a sheet on iOS, customize its size and keep other platforms working.
+---
+
+<Availability scope="renderer" targets="ios" />
+
+## Open a sheet on iOS
+
+[Run a starter app](/docs/quick-start#run-the-counter) or use an [existing host](/docs/guides/ios) on iOS 16 or later.
+Wrap the controls in a SwiftUI `Host`. Keep `BottomSheet` mounted and change `isPresented` when the user taps **Open**.
+
+<FrameworkTabs label="Sheet">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+import { useState } from 'react';
+import {
+  Host, Button, BottomSheet, Group, Text, presentationDetents,
+} from '@bake-native/react/ui/swift-ui';
+
+export default function App() {
+  const [open, setOpen] = useState(false);
+  return (
+    <Host matchContents>
+      <Button label="Open" onPress={() => setOpen(true)} />
+      <BottomSheet isPresented={open} onIsPresentedChange={setOpen}>
+        <Group modifiers={[presentationDetents(['medium', 'large'])]}>
+          <Text>A native sheet</Text>
+        </Group>
+      </BottomSheet>
+    </Host>
+  );
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+import { useState } from 'octane';
+import {
+  Host, VStack, Text, Button, BottomSheet, Group,
+  buttonStyle, font, padding, presentationDetents,
+} from '@bake-native/octane/ui/swift-ui';
+
+export function App() @{
+  const [open, setOpen] = useState(false);
+  <Host matchContents>
+    <VStack spacing={12} modifiers={[padding({ all: 16 })]}>
+      <Text modifiers={[font({ textStyle: 'headline' })]}>Hello</Text>
+      <Button label="Open" systemImage="sparkles" onPress={() => setOpen(true)} modifiers={[buttonStyle('glassProminent')]} />
+    </VStack>
+    <BottomSheet isPresented={open} onIsPresentedChange={setOpen}>
+      <Group modifiers={[presentationDetents(['medium', 'large'])]}><Text>A native sheet</Text></Group>
+    </BottomSheet>
+  </Host>
+}
+```
+
+Additional examples from an Octane app on iOS follow.
+
+| iOS 26: Form, tab bar, navigation bar | iOS 26: bottom sheet |
+|---|---|
+| ![SwiftUI Form, Liquid Glass buttons and tab bar on iOS](/images/swift-ui-ios-home.jpg) | ![SwiftUI sheet with a medium detent](/images/swift-ui-ios-sheet.jpg) |
+
+| Transparent dark header | CSS card (`BakeView`) inside a sheet |
+|---|---|
+| ![Transparent navigation bar over dark background on iOS 26](/images/swift-ui-ios-header.jpg) | ![CSS card inside a SwiftUI sheet](/images/swift-ui-bakeview.jpg) |
+
+</FrameworkTab>
+</FrameworkTabs>
+
+Tap **Open**, drag the sheet between medium and large, then swipe down to dismiss it. Use `onDismiss` to open another sheet after dismissal.
+
+## Share a screen with other platforms
+
+The iOS host presents a native SwiftUI sheet. On macOS, the GPUI desktop host maps supported SwiftUI elements to its own controls.
+Use a [dialog](/docs/guides/styling-and-controls#controls) for a desktop overlay.
+
+![macOS control example with a Wi-Fi toggle, slider, theme picker and Open sheet button](/images/swift-ui-macos.jpg)
+
+React requires a fallback on web. Octane offers a web preview. Android and Windows builds reject SwiftUI components.
+
+For an iOS-only control, branch on `import.meta.env.BAKE_TARGET` and use [Universal UI](/docs/guides/ui) elsewhere.
+
+In a React component, switch between the two hosts like this.
+
+```tsx
+import { Host, Toggle } from '@bake-native/react/ui/swift-ui';
+import { Switch, Host as ControlHost } from '@bake-native/react/ui';
+
+const IS_IOS = import.meta.env.BAKE_TARGET === 'ios';
+
+export function Settings({ wifi, setWifi }: { wifi: boolean; setWifi: (v: boolean) => void }) {
+  return IS_IOS ? (
+    <Host matchContents><Toggle label="Wi-Fi" isOn={wifi} onIsOnChange={setWifi} /></Host>
+  ) : (
+    <ControlHost matchContents>
+      <Switch label="Wi-Fi" value={wifi} onValueChange={setWifi} />
+    </ControlHost>
+  );
+}
+```
+
+- **Size `<Host>` with CSS:** Use `class`/`style` (e.g., `height: '100vh'` for `TabView`), `matchContents` (`true` or `{ vertical: true }`), and `colorScheme`. Do not pass `ignoreSafeArea` on `Host` (`ui-swift-ui-prop`) — use the `ignoresSafeArea()` modifier inside.
+
+## Find a component or modifier
+
+SwiftUI `ArrangementView` takes two direct children on iOS 27.1 or later, with a stack on earlier hosts.
+For explicit `Primary` and `Secondary` slots across platforms, use the [foldable layout registry view](/docs/modules/foldables).
+
+| Feature | Minimum iOS version | Earlier hosts |
+| --- | --- | --- |
+| `presentationBackgroundInteraction` | 16.4 | Ignores the modifier |
+| `buttonStyle('glassProminent')` | 26 | Uses `borderedProminent` |
+| `glassEffect` | 26 | Uses a material background |
+| `GlassEffectContainer` | 26 | Displays the children without the glass container |
+
+| Category | Components / Modifiers |
+|---|---|
+| **Layout & text** | `ArrangementView`, `VStack`, `HStack`, `ZStack`, `Spacer`, `Divider`, `Group`, `ScrollView`, `Text`, `Label`, `Image` (SF Symbols), `ContentUnavailableView`, `LabeledContent`, `Link` |
+| **Inputs & lists** | `Button` (`role`), `Toggle`, `Slider`, `Picker` (`tag`), `TextField`, `SecureField`, `ProgressView`, `Menu`, `Form`, `List`, `Section`, `SwipeActions`/`SwipeActionGroup` |
+| **Navigation & sheets** | `NavigationStack`, `ToolbarItem`, `TabView`/`Tab`, `BottomSheet` (`fitToContents`, `fullScreen`, `onDismiss`), `GlassEffectContainer` |
+| **Style & glass modifiers** | `padding`, `frame`, `ignoresSafeArea`, `contentShape`, `listStyle`, `listRowBackground`, `scrollContentBackground`, `environment`, `background`, `foregroundStyle`, `tint`, `buttonStyle`, `buttonBorderShape`, `controlSize`, `glassEffect`, `cornerRadius`, `clipShape`, `opacity`, `shadow`, `pickerStyle`, `toggleStyle`, `disabled` |
+| **Sheet, bar & text modifiers** | `presentationDetents`, `presentationDragIndicator`, `presentationBackgroundInteraction`, `interactiveDismissDisabled`, `navigationTitle`, `navigationBarTitleDisplayMode`, `toolbarBackground`, `toolbarColorScheme`, `toolbarVisibility`, `font`, `bold`, `italic`, `multilineTextAlignment`, `lineLimit`, `monospacedDigit`, `labelsHidden`, `labelStyle`, `accessibilityLabel`, `tag` |
+
+## Put CSS content in a SwiftUI stack
+
+SwiftUI ignores `toolbarColorScheme('dark')` when `toolbarBackground('hidden')` is set—apply `environment('colorScheme', 'dark')` on `NavigationStack`.
+In React, use `BakeView` inside a SwiftUI host to embed HTML and CSS. In Octane, use `class` instead of `className`.
+
+```tsx
+<NavigationStack modifiers={[environment('colorScheme', 'dark')]}>
+  <ScrollView modifiers={[navigationTitle('Stats'), toolbarBackground('hidden'), background('#0b3d2e')]}>
+    <BakeView className="card">
+      <h3>CSS inside SwiftUI</h3>
+      <button onClick={save}>Tap</button>
+    </BakeView>
+  </ScrollView>
+</NavigationStack>
+```
+
+## Next steps
+
+<Cards>
+  <Card title="Universal UI" href="/docs/guides/ui" description="Cross-platform native controls, Header, and TabBar across all 5 targets" />
+  <Card title="Embed in an iOS app" href="/docs/guides/ios" description="Host BakeNativeRootView inside UIKit or SwiftUI apps" />
+  <Card title="Brownfield embedding" href="/docs/guides/brownfield#embedded-views-height-from-content" description="Self-sizing embedded views inside native scroll containers" />
+</Cards>

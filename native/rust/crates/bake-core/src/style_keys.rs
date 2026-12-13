@@ -1,0 +1,378 @@
+//! Single source of truth for numeric StyleKeys in BakeNative.
+//! The JS table is generated from this file by tools/signal-schema.ts.
+
+use std::ffi::CStr;
+use std::os::raw::c_char;
+
+pub const STYLE_SCHEMA_VERSION: u16 = 3;
+
+pub const UNIT_POINT: u8 = 0;
+pub const UNIT_PERCENT: u8 = 1;
+pub const UNIT_AUTO: u8 = 2;
+pub const UNIT_UNSET: u8 = 3;
+pub const UNIT_FR: u8 = 4;
+pub const UNIT_VW: u8 = 5;
+pub const UNIT_VH: u8 = 6;
+pub const UNIT_EM: u8 = 7;
+pub const UNIT_REM: u8 = 8;
+pub const UNIT_DEG: u8 = 9;
+pub const UNIT_RAD: u8 = 10;
+pub const UNIT_MAX: u8 = UNIT_RAD;
+
+/// Event handler bitmask.
+pub const HANDLER_PRESS: u32 = 1 << 0;
+pub const HANDLER_SCROLL: u32 = 1 << 1;
+pub const HANDLER_INPUT: u32 = 1 << 2;
+pub const HANDLER_CHANGE: u32 = 1 << 3;
+pub const HANDLER_FOCUS: u32 = 1 << 4;
+pub const HANDLER_BLUR: u32 = 1 << 5;
+pub const HANDLER_KEY: u32 = 1 << 6;
+pub const HANDLER_POINTER: u32 = 1 << 7;
+pub const HANDLER_SUBMIT: u32 = 1 << 8;
+pub const HANDLER_LAYOUT: u32 = 1 << 9;
+pub const HANDLER_LOAD: u32 = 1 << 10;
+pub const HANDLER_ANIMATION: u32 = 1 << 11;
+pub const HANDLER_TRANSITION: u32 = 1 << 12;
+pub const HANDLER_DISMISS: u32 = 1 << 13;
+pub const HANDLER_TOUCH_ACTION_NONE: u32 = 1 << 14;
+pub const HANDLER_TOUCH_ACTION_PAN_X: u32 = 1 << 15;
+pub const HANDLER_TOUCH_ACTION_PAN_Y: u32 = 1 << 16;
+/// `wheel` listeners: a host sends a wheel at the nearest node with them before it scrolls.
+pub const HANDLER_WHEEL: u32 = 1 << 17;
+/// Live lists with only a bind listener can omit unbind callbacks.
+pub const HANDLER_LIST_BIND_ONLY: u32 = 1 << 18;
+/// The scroll box itself is transparent to touches (pointer-events: none or box-none).
+pub const HANDLER_SCROLL_BOX_NONE: u32 = 1 << 19;
+
+#[repr(u16)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StyleKey {
+    // --- Layout & Box Model (0..47) ---
+    Display = 0,
+    BoxSizing = 1,
+    Direction = 2,
+    Width = 3,
+    Height = 4,
+    MinWidth = 5,
+    MaxWidth = 6,
+    MinHeight = 7,
+    MaxHeight = 8,
+    AspectRatio = 9,
+    Flex = 10,
+    FlexGrow = 11,
+    FlexShrink = 12,
+    FlexBasis = 13,
+    FlexDirection = 14,
+    FlexWrap = 15,
+    AlignItems = 16,
+    AlignSelf = 17,
+    AlignContent = 18,
+    JustifyContent = 19,
+    JustifyItems = 20,
+    JustifySelf = 21,
+    Gap = 22,
+    RowGap = 23,
+    ColumnGap = 24,
+    Order = 25,
+    PaddingTop = 26,
+    PaddingRight = 27,
+    PaddingBottom = 28,
+    PaddingLeft = 29,
+    MarginTop = 30,
+    MarginRight = 31,
+    MarginBottom = 32,
+    MarginLeft = 33,
+    Position = 34,
+    Top = 35,
+    Right = 36,
+    Bottom = 37,
+    Left = 38,
+    ZIndex = 39,
+    Overflow = 40,
+    OverflowX = 41,
+    OverflowY = 42,
+    GridColumns = 43,
+    GridRows = 44,
+    GridColumnStart = 45,
+    GridColumnEnd = 46,
+    GridRowStart = 47,
+    GridRowEnd = 48,
+    GridAutoFlow = 49,
+
+    // --- Visual, Borders, Shadows, Elevation, Effects (50..81) ---
+    BackgroundColor = 50,
+    Opacity = 51,
+    Visibility = 52,
+    BorderRadius = 53,
+    BorderTopLeftRadius = 54,
+    BorderTopRightRadius = 55,
+    BorderBottomRightRadius = 56,
+    BorderBottomLeftRadius = 57,
+    BorderCurve = 58, // 0=circular, 1=continuous
+    BorderWidth = 59,
+    BorderTopWidth = 60,
+    BorderRightWidth = 61,
+    BorderBottomWidth = 62,
+    BorderLeftWidth = 63,
+    BorderColor = 64,
+    BorderTopColor = 65,
+    BorderRightColor = 66,
+    BorderBottomColor = 67,
+    BorderLeftColor = 68,
+    BorderStyle = 69, // 0=solid, 1=dashed, 2=dotted, 3=none
+    OutlineWidth = 70,
+    OutlineColor = 71,
+    OutlineOffset = 72,
+    OutlineStyle = 73,
+    ShadowColor = 74,
+    ShadowOffsetX = 75,
+    ShadowOffsetY = 76,
+    ShadowRadius = 77,
+    ShadowOpacity = 78,
+    Elevation = 79,
+    FilterBlur = 80,
+    BackdropBlur = 81,
+
+    // --- Interaction & Media (82..85) ---
+    PointerEvents = 82, // 0=auto, 1=none, 2=box-none, 3=box-only
+    Cursor = 83,
+    UserSelect = 84,
+    ObjectFit = 85, // 0=cover, 1=contain, 2=fill, 3=none, 4=scale-down
+
+    // --- Transforms (86..94) ---
+    TranslateX = 86,
+    TranslateY = 87,
+    ScaleX = 88,
+    ScaleY = 89,
+    Rotate = 90, // degrees
+    SkewX = 91,
+    SkewY = 92,
+    TransformOriginX = 93, // percent default 50
+    TransformOriginY = 94, // percent default 50
+
+    // --- Typography (95..108) ---
+    Color = 95,
+    FontSize = 96,
+    FontWeight = 97,
+    FontStyle = 98, // 0=normal, 1=italic
+    LineHeight = 99,
+    LetterSpacing = 100,
+    TextAlign = 101, // 0=left/start, 1=center, 2=right/end, 3=justify
+    TextDecoration = 102, // bitmask: 1=underline, 2=line-through, 4=overline
+    TextTransform = 103, // 0=none, 1=uppercase, 2=lowercase, 3=capitalize
+    WhiteSpace = 104, // 0=normal, 1=nowrap, 2=pre, 3=pre-wrap, 4=pre-line
+    WordBreak = 105, // 0=normal, 1=break-all, 2=keep-all
+    OverflowWrap = 106, // 0=normal, 1=break-word, 2=anywhere
+    TextOverflow = 107, // 0=clip, 1=ellipsis
+    NumberOfLines = 108,
+
+    // --- List / Chart / Custom hints (109..112) ---
+    LineColor = 109,
+    ListItemCount = 110,
+    ListItemHeight = 111,
+    ListHorizontal = 112,
+}
+
+pub const STYLE_KEY_NAMES_C: &[&CStr] = &[
+    // 0..49
+    c"display",
+    c"boxSizing",
+    c"direction",
+    c"width",
+    c"height",
+    c"minWidth",
+    c"maxWidth",
+    c"minHeight",
+    c"maxHeight",
+    c"aspectRatio",
+    c"flex",
+    c"flexGrow",
+    c"flexShrink",
+    c"flexBasis",
+    c"flexDirection",
+    c"flexWrap",
+    c"alignItems",
+    c"alignSelf",
+    c"alignContent",
+    c"justifyContent",
+    c"justifyItems",
+    c"justifySelf",
+    c"gap",
+    c"rowGap",
+    c"columnGap",
+    c"order",
+    c"paddingTop",
+    c"paddingRight",
+    c"paddingBottom",
+    c"paddingLeft",
+    c"marginTop",
+    c"marginRight",
+    c"marginBottom",
+    c"marginLeft",
+    c"position",
+    c"top",
+    c"right",
+    c"bottom",
+    c"left",
+    c"zIndex",
+    c"overflow",
+    c"overflowX",
+    c"overflowY",
+    c"gridColumns",
+    c"gridRows",
+    c"gridColumnStart",
+    c"gridColumnEnd",
+    c"gridRowStart",
+    c"gridRowEnd",
+    c"gridAutoFlow",
+    // 50..81
+    c"backgroundColor",
+    c"opacity",
+    c"visibility",
+    c"borderRadius",
+    c"borderTopLeftRadius",
+    c"borderTopRightRadius",
+    c"borderBottomRightRadius",
+    c"borderBottomLeftRadius",
+    c"borderCurve",
+    c"borderWidth",
+    c"borderTopWidth",
+    c"borderRightWidth",
+    c"borderBottomWidth",
+    c"borderLeftWidth",
+    c"borderColor",
+    c"borderTopColor",
+    c"borderRightColor",
+    c"borderBottomColor",
+    c"borderLeftColor",
+    c"borderStyle",
+    c"outlineWidth",
+    c"outlineColor",
+    c"outlineOffset",
+    c"outlineStyle",
+    c"shadowColor",
+    c"shadowOffsetX",
+    c"shadowOffsetY",
+    c"shadowRadius",
+    c"shadowOpacity",
+    c"elevation",
+    c"filterBlur",
+    c"backdropBlur",
+    // 82..85
+    c"pointerEvents",
+    c"cursor",
+    c"userSelect",
+    c"objectFit",
+    // 86..94
+    c"translateX",
+    c"translateY",
+    c"scaleX",
+    c"scaleY",
+    c"rotate",
+    c"skewX",
+    c"skewY",
+    c"transformOriginX",
+    c"transformOriginY",
+    // 95..108
+    c"color",
+    c"fontSize",
+    c"fontWeight",
+    c"fontStyle",
+    c"lineHeight",
+    c"letterSpacing",
+    c"textAlign",
+    c"textDecoration",
+    c"textTransform",
+    c"whiteSpace",
+    c"wordBreak",
+    c"overflowWrap",
+    c"textOverflow",
+    c"numberOfLines",
+    // 109..112
+    c"lineColor",
+    c"listItemCount",
+    c"listItemHeight",
+    c"listHorizontal",
+];
+
+pub const STYLE_KEY_COUNT: u16 = STYLE_KEY_NAMES_C.len() as u16;
+
+impl StyleKey {
+    pub fn from_u16(raw: u16) -> Option<Self> {
+        if raw < STYLE_KEY_COUNT {
+            // SAFETY: StyleKey is repr(u16) with contiguous discriminants 0..STYLE_KEY_COUNT.
+            Some(unsafe { std::mem::transmute::<u16, StyleKey>(raw) })
+        } else {
+            None
+        }
+    }
+
+    pub fn is_inherited(self) -> bool {
+        matches!(
+            self,
+            StyleKey::Direction
+                | StyleKey::Color
+                | StyleKey::FontSize
+                | StyleKey::FontWeight
+                | StyleKey::FontStyle
+                | StyleKey::LineHeight
+                | StyleKey::LetterSpacing
+                | StyleKey::TextAlign
+                | StyleKey::TextTransform
+                | StyleKey::WhiteSpace
+                | StyleKey::WordBreak
+                | StyleKey::OverflowWrap
+                | StyleKey::Visibility
+                | StyleKey::PointerEvents
+                | StyleKey::Cursor
+                | StyleKey::UserSelect
+        )
+    }
+
+    pub fn is_layout_relevant(self) -> bool {
+        let k = self as u16;
+        if k <= StyleKey::GridAutoFlow as u16 && self != StyleKey::ZIndex {
+            return true;
+        }
+        matches!(
+            self,
+            StyleKey::BorderWidth
+                | StyleKey::BorderTopWidth
+                | StyleKey::BorderRightWidth
+                | StyleKey::BorderBottomWidth
+                | StyleKey::BorderLeftWidth
+                | StyleKey::FontSize
+                | StyleKey::FontWeight
+                | StyleKey::FontStyle
+                | StyleKey::LineHeight
+                | StyleKey::LetterSpacing
+                | StyleKey::WhiteSpace
+                | StyleKey::WordBreak
+                | StyleKey::OverflowWrap
+                | StyleKey::NumberOfLines
+        )
+    }
+
+    pub fn is_visual(self) -> bool {
+        let k = self as u16;
+        (k >= StyleKey::BackgroundColor as u16 && k <= StyleKey::ObjectFit as u16)
+            || self == StyleKey::ZIndex
+    }
+
+    pub fn is_transform(self) -> bool {
+        let k = self as u16;
+        k >= StyleKey::TranslateX as u16 && k <= StyleKey::TransformOriginY as u16
+    }
+
+    pub fn is_text_prop(self) -> bool {
+        let k = self as u16;
+        k >= StyleKey::Color as u16 && k <= StyleKey::NumberOfLines as u16
+    }
+}
+
+pub fn style_key_name_cstr(key: u16) -> *const c_char {
+    STYLE_KEY_NAMES_C
+        .get(key as usize)
+        .map(|s| s.as_ptr())
+        .unwrap_or(std::ptr::null())
+}

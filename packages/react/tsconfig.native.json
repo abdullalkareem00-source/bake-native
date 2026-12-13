@@ -1,0 +1,9 @@
+{
+  "extends": "@bake-native/core/tsconfig.native.json",
+  "compilerOptions": {
+    "types": [
+      "@bake-native/react/native-globals"
+    ],
+    "jsx": "react-jsx"
+  }
+}

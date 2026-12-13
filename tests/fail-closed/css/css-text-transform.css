@@ -1,0 +1,2 @@
+/* expect: css-text-transform */
+.a { text-transform: full-width; }
