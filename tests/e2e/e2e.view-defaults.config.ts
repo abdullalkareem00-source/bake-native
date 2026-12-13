@@ -1,7 +1,7 @@
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
 import { web } from '@e2e-dev/web';
-import { androidTarget, BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { ios, iosRun, selectedTargets } from './ios-target';
 
 // React View and Text against class rules (tests/view-defaults/app, view-defaults/*.e2e.ts): a
@@ -28,7 +28,7 @@ export default {
       log: '.e2e/logs/view-defaults-web.log',
     }),
     ios({ app: { launchArguments: ['-BakeE2EOpen', SCREEN] } }),
-    androidTarget(mobile, {
+    android({
       name: 'android',
       bundleId: BUNDLES.androidBrownfield,
       app: { launchArguments: ['-e', 'BakeE2ENoTransitions', '1', '--es', 'open', SCREEN] },

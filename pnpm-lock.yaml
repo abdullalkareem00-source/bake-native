@@ -67,18 +67,7 @@ catalogs:
       version: 19.3.1
 
 overrides:
-  '@e2e-dev/mobile>agent-device': 0.21.46
-
-patchedDependencies:
-  '@ui-sdk/core@0.1.0-beta.18':
-    hash: 421f970fa46296b758aa1d7a6a4cd863533e828618ae771e377c8a3e36d10254
-    path: patches/@ui-sdk__core@0.1.0-beta.18.patch
-  agent-device@0.21.46:
-    hash: 15bc16ccf064263166d7542c2a88318cb234fb924f657eccc97f305872a4e382
-    path: patches/agent-device@0.21.46.patch
-  three@0.187.0:
-    hash: e6d635d9fb19c1489513bcd236169fc69cd23a2aa63e294ca60652bae463b58e
-    path: patches/three@0.187.0.patch
+  '@e2e-dev/mobile>agent-device': 0.22.4
 
 importers:
 
@@ -547,7 +536,7 @@ importers:
     dependencies:
       '@ui-sdk/core':
         specifier: 0.1.0-beta.18
-        version: 0.1.0-beta.18(patch_hash=421f970fa46296b758aa1d7a6a4cd863533e828618ae771e377c8a3e36d10254)
+        version: 0.1.0-beta.18
       octane:
         specifier: catalog:octane
         version: 0.34.0(@tsrx/oxc@0.24.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
@@ -578,7 +567,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       three:
         specifier: 0.187.0
-        version: 0.187.0(patch_hash=e6d635d9fb19c1489513bcd236169fc69cd23a2aa63e294ca60652bae463b58e)
+        version: 0.187.0
     devDependencies:
       '@types/react':
         specifier: catalog:react
@@ -650,6 +639,9 @@ importers:
       '@types/node':
         specifier: catalog:devtools
         version: 24.19.4
+      magic-string:
+        specifier: 0.30.21
+        version: 0.30.21
       octane:
         specifier: catalog:octane
         version: 0.34.0(@tsrx/oxc@0.24.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@7.0.2)(vite@8.3.8(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
@@ -939,8 +931,8 @@ importers:
         specifier: ^8.18.2
         version: 8.18.2
       agent-device:
-        specifier: 0.21.46
-        version: 0.21.46(patch_hash=15bc16ccf064263166d7542c2a88318cb234fb924f657eccc97f305872a4e382)(ai@7.1.4(zod@4.6.7))
+        specifier: 0.22.4
+        version: 0.22.4(ai@7.1.4(zod@4.6.7))
       ai:
         specifier: ^7.1.4
         version: 7.1.4(zod@4.6.7)
@@ -4789,8 +4781,8 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  agent-device@0.21.46:
-    resolution: {integrity: sha512-smV9SO9btNoHIilCQmCd2i63ie01OeF6li87z8+pw4wzLMKdqGEpWphIKAtHLn3gTUHUocjgrHSrlgDu4vQOZQ==}
+  agent-device@0.22.4:
+    resolution: {integrity: sha512-TL5XZPUqoVAQRAcOoMXaGPFPrImNVVlPtx69BaOBUs/YU5lCDCqDkCA48apMUYRK4671E7ylA7JVQqzg3U3b/w==}
     engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
@@ -7223,7 +7215,7 @@ snapshots:
     dependencies:
       '@e2e-dev/core': 0.26.1(ai@7.1.4(zod@4.6.7))
       '@napi-rs/image': 1.16.0
-      agent-device: 0.21.46(patch_hash=15bc16ccf064263166d7542c2a88318cb234fb924f657eccc97f305872a4e382)(ai@7.1.4(zod@4.6.7))
+      agent-device: 0.22.4(ai@7.1.4(zod@4.6.7))
       zod: 4.6.7
     optionalDependencies:
       ai: 7.1.4(zod@4.6.7)
@@ -9666,7 +9658,7 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@ui-sdk/core@0.1.0-beta.18(patch_hash=421f970fa46296b758aa1d7a6a4cd863533e828618ae771e377c8a3e36d10254)': {}
+  '@ui-sdk/core@0.1.0-beta.18': {}
 
   '@ungap/structured-clone@1.4.0': {}
 
@@ -9890,7 +9882,7 @@ snapshots:
 
   acorn@8.19.0: {}
 
-  agent-device@0.21.46(patch_hash=15bc16ccf064263166d7542c2a88318cb234fb924f657eccc97f305872a4e382)(ai@7.1.4(zod@4.6.7)):
+  agent-device@0.22.4(ai@7.1.4(zod@4.6.7)):
     optionalDependencies:
       ai: 7.1.4(zod@4.6.7)
 
@@ -12117,7 +12109,7 @@ snapshots:
       commander: 2.20.3
       source-map-support: 0.5.21
 
-  three@0.187.0(patch_hash=e6d635d9fb19c1489513bcd236169fc69cd23a2aa63e294ca60652bae463b58e): {}
+  three@0.187.0: {}
 
   tiny-invariant@1.3.3: {}
 

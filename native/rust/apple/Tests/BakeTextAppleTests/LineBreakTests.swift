@@ -19,11 +19,12 @@ import os
 
   /// The breaks a tokenizer made for `text` finds (what `lineBreaks` did for every call before).
   static func fresh(_ text: [UInt16]) -> [Int] {
+    let locale = CFLocaleCreate(nil, CFLocaleIdentifier("en_US@lb=normal" as CFString))
     var out: [Int] = []
     text.withUnsafeBufferPointer { t in
       guard let string = CFStringCreateWithCharactersNoCopy(nil, t.baseAddress, t.count, kCFAllocatorNull) else { return }
       let tokenizer: CFStringTokenizer = CFStringTokenizerCreate(nil, string, CFRange(location: 0, length: t.count),
-                                                                 kCFStringTokenizerUnitLineBreak, nil)
+                                                                 kCFStringTokenizerUnitLineBreak, locale)
       while CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {
         let r = CFStringTokenizerGetCurrentTokenRange(tokenizer)
         if r.location > 0 && r.location < t.count { out.append(r.location) }

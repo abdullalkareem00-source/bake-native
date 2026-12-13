@@ -1,7 +1,7 @@
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
 import { web } from '@e2e-dev/web';
-import { androidTarget, BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { windowsEngine } from '@bake-native/testing/windows-engine';
 import { ios, iosRun, selectedTargets } from './ios-target';
 
@@ -31,7 +31,7 @@ export default {
       log: '.e2e/logs/intl-format-web.log',
     }),
     ios(),
-    androidTarget(mobile, {
+    android({
       name: 'android',
       bundleId: BUNDLES.androidBrownfield,
     }),

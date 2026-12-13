@@ -1,6 +1,7 @@
 import type { E2EConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
-import { androidTarget, BUNDLES, cloudMobileTarget } from '@bake-native/testing/targets';
+import { BUNDLES, cloudMobileTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { onRunExit } from './ios-target';
 import { APK } from './parity5/android-host.ts';
 
@@ -49,7 +50,7 @@ export default {
           bundleId: BUNDLES.androidDemo,
           provider: { sessions: [session], appPath: APK, bundleId: BUNDLES.androidDemo },
         })
-      : androidTarget(mobile),
+      : android(),
   ],
   actionTimeout: 60000,
   assertionTimeout: 15000,

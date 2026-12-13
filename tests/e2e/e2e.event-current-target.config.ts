@@ -1,8 +1,8 @@
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
 import { web } from '@e2e-dev/web';
 import { bakeMac } from '@bake-native/testing';
-import { androidTarget, BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { windowsEngine } from '@bake-native/testing/windows-engine';
 import { ios, iosRun, selectedTargets } from './ios-target';
 
@@ -32,7 +32,7 @@ export default {
       log: '.e2e/logs/event-current-target-web.log',
     }),
     ios({ app: { launchArguments: ['-BakeE2EOpen', SCREEN] } }),
-    androidTarget(mobile, {
+    android({
       name: 'android',
       bundleId: BUNDLES.androidBrownfield,
       app: { launchArguments: ['-e', 'BakeE2ENoTransitions', '1', '--es', 'open', SCREEN] },

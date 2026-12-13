@@ -113,13 +113,13 @@ jobs:
           restore-keys: |
             swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
 
-      # WebKit for the List scrolling check.
+      # WebKit for the List scrolling check, Chromium for the Bake Studio docs E2E check.
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/ms-playwright
-          key: playwright-webkit-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-      - run: pnpm --filter @bake-native/parity-tests exec playwright install webkit
+          key: playwright-browsers-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm --filter @bake-native/parity-tests exec playwright install webkit chromium
 
       - uses: actions/setup-java@v4
         with:

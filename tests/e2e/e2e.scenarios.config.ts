@@ -8,7 +8,8 @@ import { chatgpt } from 'e2e/oauth/chatgpt';
 import { mobile } from '@e2e-dev/mobile';
 import { mobileTools } from '@e2e-dev/mobile/tools';
 import { web } from '@e2e-dev/web';
-import { androidTarget, BUNDLES, cloudMobileTarget, webTarget } from '@bake-native/testing/targets';
+import { BUNDLES, cloudMobileTarget, webTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { ios, iosDevices, iosRun, selectedTargets } from './ios-target';
 
 // Unified Brownfield E2E config: new scenarios register in `scenarios.ts` and add a spec under
@@ -53,7 +54,7 @@ function resolveAgentModel() {
 const iosTargetEntry = ios();
 const androidLocalTarget =
   process.env.E2E_ANDROID_SERIAL || process.env.E2E_ANDROID_DEVICE
-    ? androidTarget(mobile, { name: 'android', bundleId: BUNDLES.androidBrownfield })
+    ? android({ name: 'android', bundleId: BUNDLES.androidBrownfield })
     : null;
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');

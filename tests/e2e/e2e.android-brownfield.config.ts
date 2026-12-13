@@ -1,6 +1,5 @@
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-import { androidTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 
 // examples/android-brownfield (the "Brownfield" catalog app, com.bakenative.examples.brownfield) on a
 // device or emulator this machine's adb server sees. The app users run is the app the tests run,
@@ -23,7 +22,7 @@ import { androidTarget } from '@bake-native/testing/targets';
 export default {
   tests: ['android-brownfield/**/*.e2e.ts'],
   targets: [
-    androidTarget(mobile, {
+    android({
       name: 'android-brownfield',
       bundleId: 'com.bakenative.examples.brownfield',
       serial: process.env.E2E_ANDROID_DEVICE,

@@ -1,7 +1,7 @@
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
 import { web } from '@e2e-dev/web';
-import { androidTarget, BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { ios, iosRun, selectedTargets } from './ios-target';
 
 // tests/field-focus-value (field-focus-value/*.e2e.ts): a text field focused as it opens takes the
@@ -28,7 +28,7 @@ export default {
       log: '.e2e/logs/field-focus-value-web.log',
     }),
     ios(),
-    androidTarget(mobile, { name: 'android', bundleId: BUNDLES.androidBrownfield }),
+    android({ name: 'android', bundleId: BUNDLES.androidBrownfield }),
   ],
   workers: 1,
   retries: 0,

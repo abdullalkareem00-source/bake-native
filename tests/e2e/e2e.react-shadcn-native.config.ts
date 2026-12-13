@@ -1,5 +1,5 @@
-import { mobile } from '@e2e-dev/mobile';
-import { androidTarget, BUNDLES } from '@bake-native/testing/targets';
+import { BUNDLES } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import type { E2EConfig } from 'e2e';
 import { ios, iosRun, selectedTargets } from './ios-target';
 
@@ -22,7 +22,7 @@ export default {
   tests: ['react-shadcn/native.e2e.ts', 'react-shadcn/gallery.e2e.ts'],
   targets: [
     ios(),
-    androidTarget(mobile, {
+    android({
       name: 'android',
       bundleId: BUNDLES.androidBrownfield,
       serial: process.env.E2E_ANDROID_DEVICE,

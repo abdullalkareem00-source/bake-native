@@ -39,22 +39,17 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
+import { findPackageJSON } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** This workspace's agent-device CLI as [command, ...leading args]: the pnpm copy (patched, see
- *  patches/agent-device@*.patch) that @e2e-dev/mobile drives the daemon with, so every lane and
- *  every script runs the same agent-device. Falls back to `agent-device` on PATH. */
+/** Use the installed SDK's own CLI. A different global version can replace the daemon. */
 export function agentDeviceCommand() {
-  try {
-    const entry = fileURLToPath(import.meta.resolve('agent-device')); // <package>/dist/src/index.js
-    const bin = join(dirname(entry), '..', '..', 'bin', 'agent-device.ts');
-    if (existsSync(bin)) return [process.execPath, bin];
-  } catch {
-    /* not installed here */
-  }
-  return ['agent-device'];
+  const manifest = findPackageJSON('agent-device', import.meta.url);
+  if (!manifest) throw new Error('Install the workspace agent-device dependency with pnpm install');
+  const { bin } = JSON.parse(readFileSync(manifest, 'utf8'));
+  return [process.execPath, join(dirname(manifest), bin['agent-device'])];
 }
 
 /** `execFileSync` of this workspace's agent-device CLI. */
@@ -520,21 +515,7 @@ export function daemonParentWarning(pid, ps = processes()) {
   );
 }
 
-/**
- * Makes sure the shared daemon runs and is not part of this run's process tree.
- *
- * agent-device starts its daemon detached (its own session and process group), so a SIGTERM to the
- * run's process group (`timeout`, Ctrl-C) does not reach it. But the daemon stays a child of the
- * process that started it until that process exits. When the first request comes from an e2e
- * worker (the SDK client in `mobile()`), the daemon is the worker's child for the whole run, and a
- * caller that kills the run's process tree (a tool or agent timeout walks children by ppid) kills
- * the daemon too, ending every other run's sessions. So the daemon is started here, before any
- * worker, by a short-lived `agent-device session list`: when that exits, the daemon belongs to
- * launchd. A daemon that is already running is used as it is (never restarted); if it is still
- * someone's child, that is reported.
- */
-/** Daemon settings a run must not choose for the shared daemon: a client that asks for another
- *  transport or server mode retires the healthy daemon every other lane is using. */
+/** A shared daemon must use the same transport and server mode across runs. */
 export const SHARED_DAEMON_ENV = ['AGENT_DEVICE_DAEMON_TRANSPORT', 'AGENT_DEVICE_DAEMON_SERVER_MODE'];
 
 /** Why `env` must not reach the shared daemon, or null. A private state directory may set them. */
@@ -546,24 +527,19 @@ export function sharedDaemonEnvIssue(env = process.env, dir = stateDir()) {
     : null;
 }
 
+/** SDK 0.22 clients only attach. Start the daemon in a short-lived CLI before workers
+ *  attach so a process-tree kill of the run cannot take other runs down with it. */
 export function ensureDaemon({ dir = stateDir(), log = (s) => console.error(s), env = process.env } = {}) {
   const issue = sharedDaemonEnvIssue(env, dir);
   if (issue) throw new Error(`agent-device-runner: ${issue}`);
-  try {
-    agentDevice(['session', 'list', '--json'], {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      timeout: 120000,
-      env: { ...process.env, AGENT_DEVICE_STATE_DIR: dir },
-    });
-  } catch (e) {
-    log(
-      `agent-device-runner: could not start the agent-device daemon before the run (${String(e.message).split('\n')[0]}); the first test will start it`,
-    );
-    return null;
-  }
+  agentDevice(['session', 'list', '--json', '--state-dir', dir], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    timeout: 120000,
+    env,
+  });
   const record = daemonRecord(dir);
-  if (!record) return null;
-  const warning = daemonParentWarning(record.pid);
+  if (!record) throw new Error(`agent-device did not register a daemon in ${dir}`);
+  const warning = process.platform === 'darwin' ? daemonParentWarning(record.pid) : null;
   if (warning) log(`agent-device-runner: ${warning}`);
   return { pid: record.pid, warning };
 }
@@ -751,34 +727,6 @@ async function lockSelftest() {
   return fails.length === 0;
 }
 
-/** The workspace's agent-device carries patches/agent-device@*.patch (markers of each change). */
-function patchSelftest() {
-  const want = {
-    // Both the ordinary ensure and managed paths call the same patched daemon decision.
-    'daemon-client-lifecycle.js': [
-      'bakeSharedDaemonDecision',
-      'AGENT_DEVICE_DAEMON_UNREACHABLE_GRACE_MS',
-      'AGENT_DEVICE_DAEMON_REPLACE_MISMATCHED',
-      'AGENT_DEVICE_DAEMON_TIMEOUT_RETIRE',
-    ],
-  };
-  const missing = [];
-  try {
-    const dist = dirname(fileURLToPath(import.meta.resolve('agent-device')));
-    for (const [file, markers] of Object.entries(want)) {
-      const src = readFileSync(join(dist, file), 'utf8');
-      missing.push(...markers.filter((m) => !src.includes(m)).map((m) => `${file}: ${m}`));
-    }
-  } catch (e) {
-    console.log(`agent-device patch selftest: FAIL (${e.message})`);
-    return false;
-  }
-  console.log(
-    `agent-device patch selftest: ${missing.length ? `FAIL (missing ${missing.join(', ')}; run pnpm install)` : 'ok'}`,
-  );
-  return missing.length === 0;
-}
-
 /** withoutWidgets drops only News and Reminders widgets (pages, stacks, Today) and the bake /
  *  bot simulator lists keep bot simulators out. */
 function widgetSelftest() {
@@ -817,7 +765,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     return i >= 0 ? argv[i + 1] : undefined;
   };
   if (argv[0] === 'selftest' || argv.includes('--selftest')) {
-    const results = [selftest(), await lockSelftest(), patchSelftest(), widgetSelftest()];
+    const { daemonSelftest } = await import('./agent-device-selftest.ts');
+    await daemonSelftest({ ensureDaemon, daemonRecord, agentDeviceCommand });
+    const results = [selftest(), await lockSelftest(), widgetSelftest()];
     process.exit(results.every(Boolean) ? 0 : 1);
   } else if (argv[0] === 'cleanup') {
     const r = await cleanup({ session: opt('--session'), udid: opt('--udid'), dryRun: argv.includes('--dry-run') });
@@ -844,11 +794,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (found.length) process.exitCode = 1;
   } else if (argv[0] === 'ensure-daemon') {
     const r = ensureDaemon();
-    console.log(
-      r
-        ? `agent-device daemon pid ${r.pid}${r.warning ? ' (see the warning above)' : ', owned by launchd'}`
-        : 'no agent-device daemon',
-    );
+    console.log(`agent-device daemon pid ${r.pid}`);
   } else {
     console.error(
       'usage: agent-device-runner.ts cleanup --session <name> --udid <udid> [--dry-run] | sim-defaults --udid <udid> [--fix] | sim-widgets --udid <udid> [--fix] | ensure-daemon | selftest',
