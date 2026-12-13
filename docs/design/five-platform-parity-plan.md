@@ -27,7 +27,15 @@
 4. **7장(Verification Commands)**의 명령으로 빌드 + `parity5` + `a11y` + `pnpm check`를 검증한다.
 5. 완료된 항목을 `[x]`로 바꾸고, 1장 지표 테이블과 8장 Iteration Log에 결과를 기록한다.
 
-### 현재 핸드오프 (Iteration 38, 2026-12-13)
+### 현재 핸드오프 (Iteration 39, 2026-12-13)
+
+4건의 공통 코어·GPUI 수정을 반영해 macOS에서 **기존 실패 셀 +10건이 신규 `✓ same`**으로 전환되며 **80%를 돌파했다(누적 310 / 385 = 80.5%)**:
+1. **`bake-core` RTL 루트 좌측 오버플로 좌표 시프트 (`layout.rs`, `css_bridge.rs`, `doc.rs`, `doc/commit.rs`, `doc/host_apply.rs`)**: `html`/`body`의 `direction: rtl`을 루트 노드로 전파(`root_direction`)하고, 좌측 오버플로(`rtl_left_overflow`)만큼 비-fixed 루트 자식의 문서 좌표를 우측 시프트하며 `root.scroll_x`를 같은 델타만큼 이동시켜 초기 뷰포트가 우측 끝을 가리키도록 정렬했다(`rtl_root_shifts_left_overflow_and_starts_scrolled_to_right_edge` 테스트 통과). `app-rtl-root` 태블릿·데스크톱 4셀의 구조 차이가 **0건**으로 해소됐다.
+2. **GPUI RTL `text-align: start | end` 물리 정렬 (`bake-host-gpui/src/scene.rs`)**: `resolve_physical_text_align`으로 `direction: rtl` 시 `start → right`, `end → left`로 매핑하면서 인라인 `StyleKey::TextAlign` 오버라이드(`raw_align == 1`)를 보존했다(`resolve_physical_text_align_flips_start_and_end_under_rtl` 단위 테스트 추가).
+3. **GPUI `white-space: pre-wrap` 줄바꿈 끝 공백 행잉 및 반투명 둥근 박스 (`bake-host-gpui/src/element.rs`)**: CSS Text 3 §4.1.3에 따라 `text-align: center | right` 정렬 폭 계산에서 줄 끝 행잉 공백을 제외하고, `opacity < 1.0` 둥근 박스도 `paint_with_opacity` + `Decoration::Rounded`로 그려 **`codex-relay-chat-light/dark-desktop` 및 `codex-relay-pair-light/dark-desktop` 4/4 전원 `✓ same`** 달성.
+4. **GPUI 전체 CSS 그라데이션 래스터화 + 둥근 모서리 클리핑 (`bake-host-gpui` `gradients.rs`, `decorations.rs`, `element.rs`)**: 2-stop `linear-gradient`를 포함한 모든 CSS 그라데이션을 정확한 CSS 각도·선분 길이로 래스터화하고 `BoxCanvas` 둥근 모서리 마스크를 적용해 **`showcase-motion` 6/6 전원 `✓ same`** 달성(`rounded_gradient_masks_outer_corners_and_preserves_center` 단위 테스트 추가).
+
+### 이전 핸드오프 (Iteration 38, 2026-12-13)
 
 `52969fced` 기준 Android 실기기 타겟 검증(`div.c1-title` 말줄임표 `0 px diff`, `p.ifc.nested` 높이 `77 → 52.5 px` Chromium 일치)을 완료하고, 이어서 5건의 전 플랫폼·GPUI 렌더링/스크롤 수정을 반영해 macOS에서 **기존 실패 셀 +17건이 신규 `✓ same`**으로 전환됐다(누적 **300 / 385 = 77.9%**):
 1. **`bake-svg` 1.0 디바이스 픽셀 스트로크 hairline 임계값 (`native/rust/crates/bake-svg/src/raster.rs`)**: `style.width * res_scale <= 1.0`(Skia `SkTreatAsHairline` `len0 <= 1.0 && len1 <= 1.0` 및 `boxes.rs`와 동일)을 hairline 경로로 전환해 `12×12` Lucide 아이콘(`BadgeCheckIcon` 등 `stroke-width="2"` in `viewBox="0 0 24 24"`)의 45° 대각선 픽셀 오차를 제거했다(`unit_device_stroke_uses_hairline_path` 단위 테스트 추가).
@@ -403,6 +411,22 @@ pnpm --filter @bake-native/e2e-tests exec e2e run --config e2e.react-shadcn.conf
 > - **Findings / Blockers**: 새로 발견한 엔진·호스트 이슈
 > - **Next Recommended Task**: `<Task ID>` — 다음 세션이 바로 집을 작업
 > ```
+
+### Iteration 39 — 2026-12-13 — `showcase-motion` 6/6 + `codex-relay` 데스크톱 4/4 `✓ same` (누적 310/385 = 80.5%) 및 `bake-core` RTL 루트 시프트
+
+- **전 플랫폼 코어 수정 (`bake-core`)**:
+  - `css_bridge.rs`: `root_direction()`으로 `html`/`body`의 `direction: rtl` 조회.
+  - `layout.rs`: `rtl_left_overflow()` 추가 및 `scrollable_size()`에 RTL 좌측 오버플로 폭 포함.
+  - `doc.rs` · `doc/commit.rs` · `doc/host_apply.rs`: `root_rtl_shift`만큼 루트 직계 비-fixed 자식의 X 좌표를 우측 시프트하고 `root.scroll_x`를 동일 델타만큼 보정(`core_tests::rtl_root_shifts_left_overflow_and_starts_scrolled_to_right_edge` 추가·통과).
+- **GPUI 렌더링·텍스트 정렬 수정 (`bake-host-gpui`)**:
+  - `scene.rs`: `resolve_physical_text_align()`으로 RTL `start`/`end` 물리 정렬 + 인라인 `textAlign` 오버라이드 보존(단위 테스트 추가).
+  - `element.rs`: `white-space: pre-wrap` 줄바꿈 끝 행잉 공백이 `text-align: center | right` 중심을 밀지 않도록 트리밍 정렬 폭 계산; `Decoration::Rounded`를 `opacity < 1.0` 박스까지 확장(`paint_with_opacity`).
+  - `gradients.rs` · `decorations.rs` · `element.rs`: 모든 CSS `linear-gradient`를 `Decoration::Gradient { bg, radii }`로 라우팅하고 `BoxCanvas` 둥근 모서리 마스크 적용(단위 테스트 추가).
+- **macOS `parity5` 타겟 검증**:
+  - **`showcase-motion` 6 / 6 `✓ same`**, **`codex-relay-chat` 데스크톱 2 / 2 `✓ same`**, **`codex-relay-pair` 데스크톱 2 / 2 `✓ same`** → **+10셀** 통과 전환(누적 **310 / 385 = 80.5%**), `app-starter+mutated` **2 / 2 `✓ caught`**.
+  - `app-rtl-root`: 태블릿·데스크톱 4셀 구조 차이 **0건** 달성(잔여 `0.158%–0.238%`는 히브리어 시스템 폴백 폰트 차이).
+- **다음 단계 (Wave 40)**:
+  - `css-c1-paint` 6셀(GPUI `outline`, `inset` `box-shadow`, `text-shadow`, CSS `filter`) + `font-face` 6셀(GPUI `@font-face` 패밀리/가변 웨이트 매칭) + Android `word-break: break-all` (`css-c1`) 및 실기기 재검증.
 
 ### Iteration 38 — 2026-12-13 — `app-transit`/`react-shadcn-data`/`norrow-shop`/`scroll-scrolled` +17 macOS `✓ same` (누적 300/385 = 77.9%) 및 Galaxy A18 `52969fced` 검증
 

@@ -83,6 +83,14 @@ impl Doc {
             if (*node).line_box {
                 rel = self.line_box_frame(node, rel);
             }
+            if !(*node).parent.is_null()
+                && (*(*node).parent).is_root
+                && (*node).computed.position != POSITION_FIXED
+                && !is_top_layer
+                && self.root_rtl_shift > 0.0
+            {
+                rel.x += self.root_rtl_shift;
+            }
             if is_list_slot {
                 let sw = snap_edge(rel.w, self.dpr).max(0.0);
                 let sh = snap_edge(rel.h, self.dpr).max(0.0);

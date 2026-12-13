@@ -470,6 +470,20 @@ impl CssEngine {
         }
     }
 
+    /// Resolved document `direction` (`0 = ltr`, `1 = rtl`) from `html` / `body`.
+    pub fn root_direction(&self) -> u8 {
+        let Some(resolver) = self.resolver.as_ref() else {
+            return 0;
+        };
+        if resolver.html_style().direction == CssDirection::Rtl
+            || resolver.body_style().direction == CssDirection::Rtl
+        {
+            1
+        } else {
+            0
+        }
+    }
+
     /// True when any active stylesheet defines a `::before` / `::after` / `::backdrop` rule.
     pub fn has_pseudo_rules(&self, use_modal: bool) -> bool {
         let resolver = if use_modal {

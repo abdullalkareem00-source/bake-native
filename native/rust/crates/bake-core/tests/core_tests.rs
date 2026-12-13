@@ -2941,3 +2941,32 @@ fn entering_dialog_paints_its_centered_first_keyframe_before_the_first_clock_tic
         assert_eq!(middle.transform.unwrap().ty, -80.0);
     }
 }
+
+#[test]
+fn rtl_root_shifts_left_overflow_and_starts_scrolled_to_right_edge() {
+    unsafe {
+        let mut rec = RecordingHost::default();
+        let mut doc = Doc::new(make_callbacks(&mut rec), 1 as *mut c_void);
+        doc.load_stylesheet(
+            "html { direction: rtl; }
+             body { margin: 0; }
+             .app { width: 100%; }
+             .wide { display: flex; width: 1000px; height: 40px; }",
+        );
+        let app = doc.create_node(Tag::Div);
+        doc.set_class_list(app, "app");
+        let wide = doc.create_node(Tag::Div);
+        doc.set_class_list(wide, "wide");
+        doc.insert_node(app, wide, std::ptr::null_mut());
+        doc.insert_node(doc.root, app, std::ptr::null_mut());
+        doc.commit(400.0, 800.0);
+
+        // 1000px RTL row in a 400px viewport overflows 600px to the left.
+        assert!((doc.root_rtl_shift - 600.0).abs() < 0.5, "shift={}", doc.root_rtl_shift);
+        assert!(((*doc.root).scroll_x - 600.0).abs() < 0.5, "scroll_x={}", (*doc.root).scroll_x);
+        let app_f = (*app).applied.frame.unwrap();
+        assert!((app_f.x - 600.0).abs() < 0.5, "app.x={}", app_f.x);
+        let dump = doc.layout_dump_json();
+        assert!(dump.contains("\"document\":[1000,"), "dump={dump}");
+    }
+}

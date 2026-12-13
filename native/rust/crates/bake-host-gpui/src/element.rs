@@ -863,7 +863,6 @@ fn paint_record(
             && !has_grad
             && !rec.border_is_ring
             && !rec.opacity_group_has_ancestor_bg
-            && rec.opacity == 1.0
             && match padding_box {
                 None => clamped_r.iter().any(|&r| r > 0.0)
                     && svg_cache.borrow_mut().decorations.get(
@@ -874,7 +873,13 @@ fn paint_record(
                             background: rec.bg_argb,
                         },
                         bounds.size.width.into(), bounds.size.height.into(), window.scale_factor(),
-                    ).is_some_and(|image| window.paint_image(bounds, Corners::all(px(0.0)), image, 0, false).is_ok()),
+                    ).is_some_and(|image| {
+                        let mut ok = false;
+                        paint_with_opacity(rec.opacity, bounds, window, cx, |window, _cx| {
+                            ok = window.paint_image(bounds, Corners::all(px(0.0)), image, 0, false).is_ok();
+                        });
+                        ok
+                    }),
                 Some(([t, r, b, l], inner)) if has_bg && !has_border
                     && inner.iter().all(|[rx, ry]| (rx - ry).abs() < 1e-3)
                     && inner.iter().any(|[rx, _]| *rx > 0.0) =>
@@ -893,7 +898,13 @@ fn paint_record(
                             background: rec.bg_argb,
                         },
                         iw, ih, window.scale_factor(),
-                    ).is_some_and(|image| window.paint_image(inner_bounds, Corners::all(px(0.0)), image, 0, false).is_ok())
+                    ).is_some_and(|image| {
+                        let mut ok = false;
+                        paint_with_opacity(rec.opacity, inner_bounds, window, cx, |window, _cx| {
+                            ok = window.paint_image(inner_bounds, Corners::all(px(0.0)), image, 0, false).is_ok();
+                        });
+                        ok
+                    })
                 }
                 _ => false,
             };
@@ -1065,23 +1076,25 @@ fn paint_record(
 
         // 2b. CSS background-image
         if gradient_image {
-            let (bounds, corners) = if let Some(([t, r, b, l], radii)) = padding_box {
+            let (grad_bounds, grad_radii) = if let Some(([t, r, b, l], radii)) = padding_box {
                 let w = (f32::from(bounds.size.width) - l - r).max(0.0);
                 let h = (f32::from(bounds.size.height) - t - b).max(0.0);
-                let [top_left, top_right, bottom_right, bottom_left] = radii.map(|[x, y]| px(x.min(y)));
                 (
                     Bounds::new(bounds.origin + point(px(l), px(t)), size(px(w), px(h))),
-                    Corners { top_left, top_right, bottom_right, bottom_left },
+                    radii.map(|[x, y]| x.min(y)),
                 )
             } else {
-                (bounds, corners)
+                (bounds, clamped_r)
             };
             let image = svg_cache.borrow_mut().decorations.get(
-                crate::decorations::Decoration::Gradient(rec.css_background.clone()),
-                bounds.size.width.into(), bounds.size.height.into(), window.scale_factor(),
+                crate::decorations::Decoration::Gradient {
+                    bg: rec.css_background.clone(),
+                    radii: grad_radii,
+                },
+                grad_bounds.size.width.into(), grad_bounds.size.height.into(), window.scale_factor(),
             ).expect("gradient raster is infallible");
-            paint_with_opacity(rec.opacity, bounds, window, cx, |window, _cx| {
-                let _ = window.paint_image(bounds, corners, image, 0, false);
+            paint_with_opacity(rec.opacity, grad_bounds, window, cx, |window, _cx| {
+                let _ = window.paint_image(grad_bounds, Corners::all(px(0.0)), image, 0, false);
             });
         }
         if let Some(bg_img) = &rec.bg_image {
@@ -1293,7 +1306,24 @@ fn paint_record(
                             } else {
                                 ell_shaped.as_ref().map_or(0.0, |e| f32::from(e.width))
                             };
-                            let total_w = s_w + ell_w;
+                            // CSS Text 3 §4.1.3: preserved trailing spaces at the end of a wrapped
+                            // line hang and do not shift `text-align: center | right`.
+                            let align_w = if (*text_align == 1 || *text_align == 2) && !has_ell {
+                                let trimmed = s.trim_end_matches([' ', '\t']);
+                                if trimmed.len() < s.len() {
+                                    let t_base: f32 = shape_single(trimmed, window).width.into();
+                                    if has_ls {
+                                        (t_base + ls * (trimmed.chars().count() as f32)).max(0.0)
+                                    } else {
+                                        t_base
+                                    }
+                                } else {
+                                    s_w
+                                }
+                            } else {
+                                s_w
+                            };
+                            let total_w = align_w + ell_w;
                             let extra_w = (f32::from(text_bounds.size.width) - total_w).max(0.0);
                             let x_off = match *text_align {
                                 1 => px(extra_w * 0.5),

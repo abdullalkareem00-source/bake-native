@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 #[derive(PartialEq)]
 pub(crate) enum Decoration {
-    Gradient(Rare<BackgroundStyle>),
+    Gradient {
+        bg: Rare<BackgroundStyle>,
+        radii: [f32; 4],
+    },
     Rounded {
         radii: [f32; 4],
         widths: [f32; 4],
@@ -18,7 +21,33 @@ pub(crate) enum Decoration {
 impl Decoration {
     fn raster(&self, w: u32, h: u32, scale: f32) -> Option<image::RgbaImage> {
         match self {
-            Self::Gradient(bg) => Some(crate::gradients::raster(bg, w, h, scale)),
+            Self::Gradient { bg, radii } => {
+                let mut img = crate::gradients::raster(bg, w, h, scale);
+                if radii.iter().any(|&r| r > 0.0) {
+                    let mut canvas =
+                        bake_svg::BoxCanvas::new(w, h, bake_svg::Transform::IDENTITY, (0, 0))?;
+                    bake_svg::paint_plain_box(
+                        &mut canvas,
+                        w as f32,
+                        h as f32,
+                        radii.map(|r| r * scale),
+                        [0.0; 4],
+                        0,
+                        0xFFFF_FFFF,
+                    );
+                    let mask = canvas.finish().data;
+                    let raw: &mut [u8] = img.as_mut();
+                    for (px, m) in raw.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                        let ma = m[3] as u32;
+                        if ma == 0 {
+                            px.fill(0);
+                        } else if ma < 255 {
+                            px[3] = ((px[3] as u32 * ma + 127) / 255) as u8;
+                        }
+                    }
+                }
+                Some(img)
+            }
             Self::Rounded {
                 radii,
                 widths,
@@ -73,7 +102,7 @@ impl DecorationCache {
     ) -> Option<Arc<RenderImage>> {
         // Bound texture dimensions even for a background spanning a long page.
         let scale = match decoration {
-            Decoration::Gradient(_) => scale.min(4096.0 / w.max(h)),
+            Decoration::Gradient { .. } => scale.min(4096.0 / w.max(h)),
             Decoration::Rounded { .. } => {
                 // Keep oversize layers on the GPU instead of resampling a thin border.
                 if w.max(h) * scale > 4096.0 || w * h * scale * scale > 1_048_576.0 {
@@ -136,5 +165,22 @@ mod tests {
         assert_eq!(image.get_pixel(1, 1)[3], 0);
         assert_eq!(image.get_pixel(16, 1).0, [0, 0, 255, 128]);
         assert_eq!(image.get_pixel(16, 2)[3], 0);
+    }
+
+    #[test]
+    fn rounded_gradient_masks_outer_corners_and_preserves_center() {
+        let mut bg = Rare::<BackgroundStyle>::new();
+        bg.write().background_gradient = Some(bake_css::LinearGradient {
+            direction: bake_css::GradientDirection::Angle(135.0),
+            stops: vec![
+                bake_css::GradientStop { color: bake_css::Rgba::BLACK, position: None },
+                bake_css::GradientStop { color: bake_css::Rgba::WHITE, position: None },
+            ],
+        });
+        let grad = Decoration::Gradient { bg, radii: [10.0; 4] };
+        let image = grad.raster(32, 32, 1.0).unwrap();
+        assert_eq!(image.get_pixel(0, 0)[3], 0);
+        assert_eq!(image.get_pixel(31, 0)[3], 0);
+        assert_eq!(image.get_pixel(16, 16)[3], 255);
     }
 }

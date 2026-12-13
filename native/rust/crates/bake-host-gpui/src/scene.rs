@@ -1419,7 +1419,11 @@ unsafe fn visit_node(
                 font_weight: meta.map_or(n.computed.inherited.font_weight, |m| m.weight),
                 italic: meta.map_or(n.computed.inherited.font_style != 0, |m| m.italic != 0),
                 line_height,
-                text_align: meta.map_or(n.computed.inherited.text_align, |m| m.text_align),
+                text_align: resolve_physical_text_align(
+                    meta.map_or(n.computed.inherited.text_align, |m| m.text_align),
+                    n.css_computed.as_ref().map(|s| s.text_align),
+                    n.computed.inherited.direction == 1,
+                ),
                 max_lines,
                 ellipsis: meta.map_or(
                     n.computed.text_overflow == 1 || n.computed.number_of_lines > 0,
@@ -1778,6 +1782,31 @@ unsafe fn visit_node(
     }
 }
 
+/// Resolve CSS logical/physical `text-align` to GPUI's physical alignment (`0 = left`, `1 = center`,
+/// `2 = right`, `3 = justify`), honoring `direction: rtl` so `start` aligns right and `end` left
+/// while preserving inline `StyleKey::TextAlign` overrides (where `raw_align` overrides `css_align`).
+pub(crate) fn resolve_physical_text_align(
+    raw_align: u8,
+    css_align: Option<bake_css::CssTextAlign>,
+    rtl: bool,
+) -> u8 {
+    use bake_css::CssTextAlign;
+    match raw_align {
+        1 => 1,
+        3 => 3,
+        0 => match css_align {
+            Some(CssTextAlign::Left) => 0,
+            _ if rtl => 2,
+            _ => 0,
+        },
+        2 => match css_align {
+            Some(CssTextAlign::End) if rtl => 0,
+            _ => 2,
+        },
+        _ => raw_align,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1839,5 +1868,20 @@ mod tests {
         r.border_colors = [0; 4];
         assert!(!r.has_visible_border());
         assert_eq!(r.uniform_border_color(), Some(0));
+    }
+
+    #[test]
+    fn resolve_physical_text_align_flips_start_and_end_under_rtl() {
+        use bake_css::CssTextAlign;
+        assert_eq!(resolve_physical_text_align(0, Some(CssTextAlign::Start), false), 0);
+        assert_eq!(resolve_physical_text_align(0, Some(CssTextAlign::Start), true), 2);
+        assert_eq!(resolve_physical_text_align(2, Some(CssTextAlign::End), false), 2);
+        assert_eq!(resolve_physical_text_align(2, Some(CssTextAlign::End), true), 0);
+        assert_eq!(resolve_physical_text_align(0, Some(CssTextAlign::Left), true), 0);
+        assert_eq!(resolve_physical_text_align(2, Some(CssTextAlign::Right), true), 2);
+        assert_eq!(resolve_physical_text_align(1, Some(CssTextAlign::Center), true), 1);
+        // Inline style override (`raw_align == 1`) must win over inherited CSS `Start`.
+        assert_eq!(resolve_physical_text_align(1, Some(CssTextAlign::Start), false), 1);
+        assert_eq!(resolve_physical_text_align(1, Some(CssTextAlign::Start), true), 1);
     }
 }

@@ -4,10 +4,7 @@ use bake_css::{BackgroundStyle, LinearGradient, Rgba};
 pub(crate) fn needs_image(bg: &BackgroundStyle) -> bool {
     bg.background_radial.is_some()
         || bg.background_conic.is_some()
-        || bg
-            .background_gradient
-            .as_ref()
-            .is_some_and(|g| g.stops.len() > 2)
+        || bg.background_gradient.is_some()
 }
 
 // Interpolate in premultiplied sRGB, then give GPUI straight BGRA like the image decoder.

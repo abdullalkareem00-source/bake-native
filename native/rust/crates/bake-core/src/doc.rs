@@ -298,6 +298,10 @@ pub struct Doc {
     pub dark_mode: bool,
     pub locale: String,
     pub rtl: bool,
+    /// Horizontal offset applied to non-fixed root children when a `direction: rtl` root
+    /// overflows to the left, shifting document coordinates to start at `x = 0` while `root.scroll_x`
+    /// starts at `root_rtl_shift` so the viewport initially shows the right edge (matching Chromium).
+    pub root_rtl_shift: f32,
     pub root_font_size: f32,
     pub safe_insets: [f32; 4], // top, right, bottom, left
     /// A `<label>`, its text, its `for` or an id changed: the next commit names every labelable
@@ -337,6 +341,7 @@ impl Doc {
             dark_mode: false,
             locale: "en".to_owned(),
             rtl: false,
+            root_rtl_shift: 0.0,
             root_font_size: 16.0,
             safe_insets: [0.0; 4],
             labels_dirty: false,

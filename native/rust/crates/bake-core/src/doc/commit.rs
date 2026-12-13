@@ -122,6 +122,25 @@ impl Doc {
             }
             self.layout_state.finish(w, h);
 
+            // An RTL root whose content overflows to the left (negative x in Taffy) shifts its
+            // document coordinates right by `left_overflow` and advances `root.scroll_x` by the
+            // same delta so the viewport stays pinned to the right end (matching Chromium).
+            let new_rtl_shift = if (*root).computed.inherited.direction == 1 {
+                self.layout.rtl_left_overflow((*root).layout_id)
+            } else {
+                0.0
+            };
+            let shift_delta = new_rtl_shift - self.root_rtl_shift;
+            if shift_delta.abs() > 1e-4 {
+                self.root_rtl_shift = new_rtl_shift;
+                (*root).scroll_x = ((*root).scroll_x + shift_delta).max(0.0);
+                if !(*root).view.is_null() {
+                    if let Some(f) = self.host.set_scroll_to {
+                        f(self.host.ctx, (*root).view, (*root).scroll_x, (*root).scroll_y, 0);
+                    }
+                }
+            }
+
             // 4. Walk tree to apply frames, visuals, transforms, text, custom views, controls,
             //    sticky constraints, a11y, background images, handlers, and bottom-up attachments.
             self.apply_tree(
@@ -209,6 +228,9 @@ impl Doc {
                         if let Some(ov_y) = self.css.root_overflow_y() {
                             resolved.overflow_y = ov_y;
                         }
+                    }
+                    if self.css.root_direction() == 1 {
+                        resolved.inherited.direction = 1;
                     }
                     // `body`'s margin: Chromium lays the page out inside it (8px unless reset).
                     if let Some([t, r, bm, l]) = self.css.body_margin() {
