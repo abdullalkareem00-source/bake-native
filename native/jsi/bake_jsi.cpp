@@ -2031,7 +2031,8 @@ void JsiBridge::install(float viewport_w, float viewport_h, float dpr) {
 
   // Bootstrap standard Web globals (DOMException, AbortSignal/AbortController, Rust-backed
   // URL/URLSearchParams, queueMicrotask fallback, minimal fetch, native Proxy, host event bus).
-  const char *bootstrap_js = R"JS(
+  // Split across std::string chunks to stay well under MSVC's 16,380-byte literal limit (C2026).
+  std::string bootstrap_js = std::string(R"JS(
     (function(g) {
       var def = function(name, value) {
         if (typeof g[name] === 'undefined') {
@@ -2173,7 +2174,7 @@ void JsiBridge::install(float viewport_w, float viewport_h, float dpr) {
         def('AbortSignal', AbortSignal);
         def('AbortController', AbortController);
       }
-
+  )JS") + R"JS(
       if (typeof g.URLSearchParams === 'undefined' && typeof g.__bn.formParse === 'function') {
         var US = Symbol('bake.url');
         var noUpdate = function() {};
@@ -2345,7 +2346,7 @@ void JsiBridge::install(float viewport_w, float viewport_h, float dpr) {
         Object.defineProperty(URL.prototype, Symbol.toStringTag, { value: 'URL' });
         def('URL', URL);
       }
-
+  )JS" + R"JS(
       if (typeof g.fetch !== 'function') {
         g.fetch = function(url, init) {
           init = init || {};
@@ -2454,7 +2455,7 @@ void JsiBridge::install(float viewport_w, float viewport_h, float dpr) {
       }
     })(globalThis);
   )JS";
-  rt_.evaluateJavaScript(std::make_shared<jsi::StringBuffer>(bootstrap_js), "bake_bootstrap.js");
+  rt_.evaluateJavaScript(std::make_shared<jsi::StringBuffer>(std::move(bootstrap_js)), "bake_bootstrap.js");
   rt_.drainMicrotasks();
 }
 
