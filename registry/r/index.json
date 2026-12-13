@@ -1782,10 +1782,10 @@
               "platforms": [
                 "windows"
               ],
-              "sha256": "b2bd6a1e97932944f4b92891ff16d420196d31dad8e83c04f86b1ad9c4546f49"
+              "sha256": "a44b86140f590083be4ef116161988112242e8f37054a2151c9fc106ab5ab511"
             }
           ],
-          "sha256": "1d8acb50d222fef63a907f0838155a611360218e7ec3d0fbde4e7a0638b84a21"
+          "sha256": "7bdec07c2de4fafcd129fbbc667f24a3261e1a34499be87178a58cb9e3f42f1a"
         },
         "2.0.2": {
           "module": "Clipboard",
@@ -1850,10 +1850,10 @@
               "platforms": [
                 "windows"
               ],
-              "sha256": "b2bd6a1e97932944f4b92891ff16d420196d31dad8e83c04f86b1ad9c4546f49"
+              "sha256": "a44b86140f590083be4ef116161988112242e8f37054a2151c9fc106ab5ab511"
             }
           ],
-          "sha256": "af876d7c58f08698fdad83aaf2803a1b5bf051fb43a06a9212945a7698e604e6"
+          "sha256": "27807ab0ee49faf5d5caaad1855a23cef932f2a8345639d7b4a11187b8112ea5"
         },
         "2.0.3": {
           "module": "Clipboard",
@@ -1918,10 +1918,10 @@
               "platforms": [
                 "windows"
               ],
-              "sha256": "b2bd6a1e97932944f4b92891ff16d420196d31dad8e83c04f86b1ad9c4546f49"
+              "sha256": "a44b86140f590083be4ef116161988112242e8f37054a2151c9fc106ab5ab511"
             }
           ],
-          "sha256": "5a95aff090fe7a008649bf5f3641b490842ef401dd70e4cf2ef0d80994a41f1c"
+          "sha256": "b157ca812f4b6516956f450f13db3b7afca03ad922b52e4f45ce443f27e2c6c5"
         },
         "2.0.4": {
           "module": "Clipboard",
@@ -1986,10 +1986,10 @@
               "platforms": [
                 "windows"
               ],
-              "sha256": "b2bd6a1e97932944f4b92891ff16d420196d31dad8e83c04f86b1ad9c4546f49"
+              "sha256": "a44b86140f590083be4ef116161988112242e8f37054a2151c9fc106ab5ab511"
             }
           ],
-          "sha256": "7d32a42a74ad60e6b8ae22642733efa9c59f1778924ba1875b1fd3dc51baeff0"
+          "sha256": "40472edae569ae5db239a6f8910a15040779e1b13b4d6870c06a3b986681d991"
         }
       }
     },

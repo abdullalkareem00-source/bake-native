@@ -782,7 +782,7 @@ final class BakeUIKitTests: XCTestCase {
             SUINode(id: 51, kind: "contentunavailableview", props: [
               "title": .string("Connect Your Computer"),
               "systemImage": .string("laptopcomputer.and.iphone"),
-              "description": .string("Install Laplet on your Mac."),
+              "description": .string("Install Example on your Mac."),
             ]),
             SUINode(id: 52, kind: "button", props: ["label": .string("Send Download Link")]),
           ]
@@ -829,7 +829,7 @@ final class BakeUIKitTests: XCTestCase {
     }
 
     let twoHosts = hostTree(hosts: [(101, "Mac mini", "#ffd60a"), (102, "MacBook Air", "#30d158")], linkText: "")
-    let twoHostsTyping = hostTree(hosts: [(101, "Mac mini", "#6e6e73"), (102, "MacBook Air", "#30d158")], linkText: "laplet://abc")
+    let twoHostsTyping = hostTree(hosts: [(101, "Mac mini", "#6e6e73"), (102, "MacBook Air", "#30d158")], linkText: "example://abc")
     let oneHost = hostTree(hosts: [(102, "MacBook Air", "#30d158")], linkText: "")
     let emptyState = hostTree(hosts: [], linkText: "")
 

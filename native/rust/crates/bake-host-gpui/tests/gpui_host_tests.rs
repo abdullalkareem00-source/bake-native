@@ -677,15 +677,15 @@ fn gpui_custom_sync_module_and_builtin_fallback_and_quit() {
     let mut host = BakeDesktopHost::new(400.0, 300.0, 2.0);
     host.set_module_handler(Arc::new(|_req_id, module, method, args, handle| {
         match (module, method) {
-            ("LapletDesktop", "ping") => {
+            ("ExampleDesktop", "ping") => {
                 let who = args.first().and_then(|v| v.as_str()).unwrap_or("world");
                 DesktopModuleResult::Sync(Ok(JsiValue::Object(vec![(
                     "pong".to_owned(),
                     JsiValue::String(who.to_owned()),
                 )])))
             }
-            ("LapletDesktop", "boom") => DesktopModuleResult::Sync(Err("custom boom".to_owned())),
-            ("LapletDesktop", "quit") => {
+            ("ExampleDesktop", "boom") => DesktopModuleResult::Sync(Err("custom boom".to_owned())),
+            ("ExampleDesktop", "quit") => {
                 handle.request_quit();
                 DesktopModuleResult::Sync(Ok(JsiValue::Bool(true)))
             }
@@ -694,15 +694,15 @@ fn gpui_custom_sync_module_and_builtin_fallback_and_quit() {
     }));
 
     let js = r#"
-        var res = native.LapletDesktop.ping("laplet");
+        var res = native.ExampleDesktop.ping("example");
         var info = native.Platform.info();
         var errMsg = "";
         try {
-            native.LapletDesktop.boom();
+            native.ExampleDesktop.boom();
         } catch (e) {
             errMsg = String(e && e.message ? e.message : e);
         }
-        var quitOk = native.LapletDesktop.quit();
+        var quitOk = native.ExampleDesktop.quit();
         console.log("sync:" + res.pong + "|" + info.backend + "|" + info.os + "|" + errMsg + "|" + quitOk);
     "#;
 
@@ -712,7 +712,7 @@ fn gpui_custom_sync_module_and_builtin_fallback_and_quit() {
     let expected_os = bake_host_gpui::platform::platform_os_name();
     assert!(
         host.logs().iter().any(|(_, m)| {
-            m == &format!("sync:laplet|gpui|{expected_os}|custom boom|true")
+            m == &format!("sync:example|gpui|{expected_os}|custom boom|true")
         }),
         "expected custom sync + builtin Platform.info fallback, logs={:?}",
         host.logs()
@@ -730,7 +730,7 @@ fn gpui_custom_async_module_settle_promise_from_worker_thread() {
     let captured_clone = captured_reqs.clone();
 
     host.set_module_handler(Arc::new(move |req_id, module, method, args, handle| {
-        if module == "LapletDesktop" && method == "status" {
+        if module == "ExampleDesktop" && method == "status" {
             captured_clone.lock().unwrap().push((req_id, args.to_vec()));
             let h = handle.clone();
             std::thread::spawn(move || {
@@ -744,7 +744,7 @@ fn gpui_custom_async_module_settle_promise_from_worker_thread() {
             });
             return DesktopModuleResult::AsyncPending;
         }
-        if module == "LapletDesktop" && method == "failAsync" {
+        if module == "ExampleDesktop" && method == "failAsync" {
             let h = handle.clone();
             std::thread::spawn(move || {
                 h.settle_promise(req_id, Err("tunnel offline".to_owned()));
@@ -764,7 +764,7 @@ fn gpui_custom_async_module_settle_promise_from_worker_thread() {
         __bn.insert(root, lbl, null);
         __bn.commit();
 
-        var p1 = native.LapletDesktop.status();
+        var p1 = native.ExampleDesktop.status();
         console.log("is_promise:" + (typeof p1 === "object" && typeof p1.then === "function"));
         p1.then(function(st) {{
             __bn.text(lbl, "port:" + st.port);
@@ -772,7 +772,7 @@ fn gpui_custom_async_module_settle_promise_from_worker_thread() {
             console.log("async_ok:" + st.running + ":" + st.port);
         }});
 
-        native.LapletDesktop.failAsync().catch(function(e) {{
+        native.ExampleDesktop.failAsync().catch(function(e) {{
             console.log("async_err:" + (e && e.message ? e.message : String(e)));
         }});
         "#,
@@ -831,23 +831,23 @@ fn gpui_emit_host_event_delivers_to_module_listener() {
     let subscribed_clone = subscribed.clone();
 
     host.set_module_handler(Arc::new(move |_req_id, module, method, args, _handle| {
-        if module == "LapletDesktop" && method == "onHostEvent" {
+        if module == "ExampleDesktop" && method == "onHostEvent" {
             subscribed_clone.lock().unwrap().push(args.to_vec());
             return DesktopModuleResult::Sync(Ok(JsiValue::Null));
         }
         DesktopModuleResult::Unhandled
     }));
 
-    // Mirrors `@bake-native/core`'s `native.LapletDesktop.onHostEvent(fn)` registration:
-    // binds a listener for `"LapletDesktop.onHostEvent"` and invokes native `onHostEvent(true)`.
+    // Mirrors `@bake-native/core`'s `native.ExampleDesktop.onHostEvent(fn)` registration:
+    // binds a listener for `"ExampleDesktop.onHostEvent"` and invokes native `onHostEvent(true)`.
     let js = r#"
-        function subscribeLapletEvent(fn) {
-            var path = "LapletDesktop.onHostEvent";
+        function subscribeExampleEvent(fn) {
+            var path = "ExampleDesktop.onHostEvent";
             globalThis.__bnHostListeners[path] = globalThis.__bnHostListeners[path] || [];
             globalThis.__bnHostListeners[path].push(fn);
-            native.LapletDesktop.onHostEvent(true);
+            native.ExampleDesktop.onHostEvent(true);
         }
-        subscribeLapletEvent(function(payload) {
+        subscribeExampleEvent(function(payload) {
             console.log("host_evt:" + payload.kind + ":" + payload.url);
         });
     "#;
@@ -859,12 +859,12 @@ fn gpui_emit_host_event_delivers_to_module_listener() {
     let handle = host.host_handle();
     let t = std::thread::spawn(move || {
         handle.emit_host_event(
-            "LapletDesktop.onHostEvent",
+            "ExampleDesktop.onHostEvent",
             JsiValue::Object(vec![
                 ("kind".to_owned(), JsiValue::String("tray-toggle".to_owned())),
                 (
                     "url".to_owned(),
-                    JsiValue::String("https://laplet.local/?a=1&b=2".to_owned()),
+                    JsiValue::String("https://example.local/?a=1&b=2".to_owned()),
                 ),
             ]),
         );
@@ -879,7 +879,7 @@ fn gpui_emit_host_event_delivers_to_module_listener() {
     assert!(
         host.logs()
             .iter()
-            .any(|(_, m)| m == "host_evt:tray-toggle:https://laplet.local/?a=1&b=2"),
+            .any(|(_, m)| m == "host_evt:tray-toggle:https://example.local/?a=1&b=2"),
         "expected host event delivery, logs={:?}",
         host.logs()
     );

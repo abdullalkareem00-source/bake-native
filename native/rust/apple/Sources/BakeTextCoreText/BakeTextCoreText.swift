@@ -430,6 +430,10 @@ package enum BakeTextCoreText {
   /// serves one string at a time, so a call takes one out and puts it back.
   private static let idleTokenizers = OSAllocatedUnfairLock(uncheckedState: [CFStringTokenizer]())
   nonisolated(unsafe) private static let noText = "" as CFString
+  // Pin ICU's CSS `line-break: normal` rules instead of inheriting the host's system locale
+  // (on macOS 26+, `en_US` without `@lb=normal` defaults to strict kinsoku and drops breaks before U+30FC).
+  nonisolated(unsafe) private static let lineBreakLocale: CFLocale? =
+    CFLocaleCreate(nil, CFLocaleIdentifier("en_US@lb=normal" as CFString))
 
   /// Unicode line break opportunities from CFStringTokenizer (the platform UAX #14 iterator).
   static func lineBreaks(_ text: UnsafePointer<UInt16>?, _ length: Int, _ out: UnsafeMutablePointer<Int>,
@@ -442,7 +446,7 @@ package enum BakeTextCoreText {
       CFStringTokenizerSetString(idle, string, range)
       tokenizer = idle
     } else {
-      tokenizer = CFStringTokenizerCreate(nil, string, range, kCFStringTokenizerUnitLineBreak, nil)
+      tokenizer = CFStringTokenizerCreate(nil, string, range, kCFStringTokenizerUnitLineBreak, lineBreakLocale)
     }
     var n = 0
     while n < capacity && CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {

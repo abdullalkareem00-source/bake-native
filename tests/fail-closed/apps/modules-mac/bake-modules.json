@@ -6,14 +6,14 @@
       "registry": "bakenative",
       "module": "Clipboard",
       "version": "2.0.4",
-      "sha256": "7d32a42a74ad60e6b8ae22642733efa9c59f1778924ba1875b1fd3dc51baeff0",
+      "sha256": "40472edae569ae5db239a6f8910a15040779e1b13b4d6870c06a3b986681d991",
       "files": {
         "Clipboard.ios.swift": "871fad2ddbaf096f2cb19e6ef2817a08a629a431880160d0871fde71c0aeb2d6",
         "Clipboard.kt": "0a0cce1cc2681b316e150b87b2351302abb764fea264bed39aef4a2d5947fa05",
         "Clipboard.mac.swift": "9192c55abbf45b031bea6805d3702a011418dc8a826a42a476cf93d99a95b91a",
         "Clipboard.native.ts": "f96410dad65b653a9ff46162a23d5c524b46ceb067868d60f090b349b0fb0695",
         "Clipboard.web.ts": "7f8d932d3a120e1bc9fafa06d53cb45f73466c7858b64c43427ca448abbea5e0",
-        "clipboard.rs": "b2bd6a1e97932944f4b92891ff16d420196d31dad8e83c04f86b1ad9c4546f49"
+        "clipboard.rs": "a44b86140f590083be4ef116161988112242e8f37054a2151c9fc106ab5ab511"
       }
     },
     "linking": {
