@@ -6,7 +6,7 @@
 // release workflow (.github/workflows/release.yml) publishes only through it. So for every public
 // workspace package not yet on the registry, --apply publishes a placeholder 0.0.0 (a README and
 // package.json, nothing else) and adds the trusted publisher the workflow needs
-// (repository gronxb/bake-native, workflow release.yml, no environment, `npm stage publish`).
+// (repository gronxb/bake-native, workflow release.yml, no environment, direct `npm publish`).
 // A package that already has a trusted publisher is left alone. npm asks for the account's
 // second factor on each write; run it in a terminal. --deprecate also deprecates the placeholders
 // (npm asks for the second factor on every deprecation; publish and trust can skip it for 5 minutes).
@@ -135,7 +135,7 @@ for (const { pkg, trusted } of plan) {
       REPOSITORY,
       '--file',
       WORKFLOW,
-      '--allow-stage-publish',
+      '--allow-publish',
       '--yes',
     ]);
 }

@@ -9,7 +9,7 @@ on:
         options: [screens, router-core, react-router, octane-router]
         default: screens
       dry_run:
-        description: Pack and validate without staging on npm
+        description: Pack and validate without publishing to npm
         type: boolean
         default: true
 
@@ -18,7 +18,7 @@ permissions:
   id-token: write
 
 jobs:
-  stage:
+  publish:
     runs-on: ubuntu-latest
     env:
       PACKAGE: ${{ inputs.package }}
@@ -35,4 +35,4 @@ jobs:
       - if: "${{ !inputs.dry_run }}"
         env:
           NPM_CONFIG_PROVENANCE: ${{ !github.event.repository.private }}
-        run: node tools/release/publish.ts --independent "$PACKAGE" --stage
+        run: node tools/release/publish.ts --independent "$PACKAGE" --publish

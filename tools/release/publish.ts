@@ -1,20 +1,20 @@
 #!/usr/bin/env node
-// Packs and stages the npm packages of a release (the release workflow's last step):
+// Packs and publishes the npm packages of a release (the release workflow's last step):
 //   node tools/release/publish.ts --dry-run [--only <name,...>] [--out <dir>]
+//   node tools/release/publish.ts --publish [--provenance] [--out <dir>]
 //   node tools/release/publish.ts --stage [--provenance] [--out <dir>]
 // --independent <name> releases one package on its own version. --screens selects screens.
-// The default release stages the runtime packages, with the
+// The default release publishes the runtime packages, with the
 // @bake-native/toolchain-* packages first so @bake-native/core's optional dependencies exist when it lands.
 // Each is packed with `pnpm pack` (which rewrites workspace: and catalog: ranges to versions) and
 // the tarball is checked: no workspace: / catalog: left, a LICENSE and THIRD_PARTY_NOTICES.txt (the
 // other packages' notices are written here first, tools/release/third-party.ts), every toolchain package
 // staged and verified (tools/release/stage-toolchain.ts) with exactly the table's bin/ and
 // apple/ files in its tarball and, for macOS and Linux, each tool executable in it, @bake-native/core's dist built, the version table
-// consistent (tools/check-versions.ts). Then --stage runs `npm stage publish <tarball>` (npm 12;
-// in CI it authenticates with the workflow's OIDC token through npm trusted publishing, no
-// token secret): the version waits on npmjs.com until a maintainer approves it
-// (`npm stage approve <id>`). --dry-run runs `npm publish --dry-run` instead (packs, uploads
-// nothing). A version already on the registry is skipped, so re-running a release is safe.
+// consistent (tools/check-versions.ts). Then --publish runs `npm publish <tarball>` (in CI it
+// authenticates with the workflow's OIDC token through npm trusted publishing, no token secret);
+// --stage runs `npm stage publish <tarball>` for manual approval; --dry-run runs `npm publish --dry-run`
+// (packs, uploads nothing). A version already on the registry is skipped, so re-running a release is safe.
 // A prerelease version (x.y.z-rc.1) goes to the `next` dist-tag. Writes <out>/summary.json.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -31,6 +31,7 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const { values } = parseArgs({
   options: {
     'dry-run': { type: 'boolean', default: false },
+    publish: { type: 'boolean', default: false },
     stage: { type: 'boolean', default: false },
     screens: { type: 'boolean', default: false },
     independent: { type: 'string' },
@@ -40,8 +41,9 @@ const { values } = parseArgs({
   },
 });
 const dryRun = values['dry-run'];
-if (dryRun === values.stage) {
-  console.error('pass exactly one of --dry-run and --stage');
+const modeCount = Number(dryRun) + Number(values.publish) + Number(values.stage);
+if (modeCount !== 1) {
+  console.error('pass exactly one of --dry-run, --publish, and --stage');
   process.exit(2);
 }
 const win = process.platform === 'win32';
@@ -96,8 +98,8 @@ let packages = workspaceDirs()
 if (values.only) {
   // A release publishes every package or none (@bake-native/core pins each toolchain package's version):
   // --only is for a local dry run on a machine that has one host's toolchain.
-  if (values.stage) {
-    console.error('--only is for --dry-run; a release stages every package');
+  if (!dryRun) {
+    console.error('--only is for --dry-run; a release publishes every package');
     process.exit(2);
   }
   const only = values.only.split(',');
@@ -136,14 +138,14 @@ for (const { dir, pkg } of packages) {
     ])
       if (!existsSync(join(dir, f)))
         problems.push(`create-bake-app: ${f} missing (pnpm --filter create-bake-app build)`);
-    // New mobile projects install this package from npm. Approve its separate release first.
-    if (values.stage && existsSync(join(screensDir, 'package.json'))) {
+    // New mobile projects install this package from npm. Publish @bake-native/screens first.
+    if (!dryRun && existsSync(join(screensDir, 'package.json'))) {
       const screens = JSON.parse(readFileSync(join(screensDir, 'package.json'), 'utf8'));
       const spec = `${screens.name}@${screens.version}`;
       const view = npm(['view', spec, 'version'], { cwd: dir });
       if (view.status !== 0 || view.stdout.trim() !== screens.version)
         problems.push(
-          `create-bake-app: ${spec} is unavailable on npm. Stage it with Release Screens or Router and approve it before releasing create-bake-app.`,
+          `create-bake-app: ${spec} is unavailable on npm. Publish ${spec} before releasing create-bake-app.`,
         );
     }
   }
@@ -254,7 +256,9 @@ for (const { published, tarball, entries } of tarballs) {
   }
   const args = dryRun
     ? ['publish', tarball, '--access', 'public', '--tag', distTag, '--json', '--dry-run']
-    : ['stage', 'publish', tarball, '--access', 'public', '--tag', distTag];
+    : values.stage
+      ? ['stage', 'publish', tarball, '--access', 'public', '--tag', distTag]
+      : ['publish', tarball, '--access', 'public', '--tag', distTag];
   if (values.provenance) args.push('--provenance');
   // npm refuses even a dry run over a published version: the pack checks above still ran.
   const r: any = onRegistry ? { status: 0, stdout: '' } : npm(args, { cwd: out });
@@ -262,7 +266,7 @@ for (const { published, tarball, entries } of tarballs) {
     console.error(`✗ npm ${args.join(' ')}\n${r.stdout}\n${r.stderr}`);
     process.exit(1);
   }
-  if (!dryRun) console.log(r.stdout.trim()); // the stage id(s) to approve
+  if (!dryRun && r.stdout.trim()) console.log(r.stdout.trim());
   let info: Record<string, any> = {};
   try {
     const parsed = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
@@ -281,8 +285,9 @@ for (const { published, tarball, entries } of tarballs) {
   };
   summary.push(row);
   const kb = (n) => `${(n / 1024).toFixed(1)} kB`;
+  const prefix = dryRun ? '(dry run) ' : values.stage ? '(staged) ' : '(published) ';
   console.log(
-    `${dryRun ? '(dry run) ' : '(staged) '}${row.name}@${row.version} → ${distTag}: ${row.files} files, ${kb(row.size)} packed, ${kb(row.unpackedSize)} unpacked  (${relative(repo, tarball)})`,
+    `${prefix}${row.name}@${row.version} → ${distTag}: ${row.files} files, ${kb(row.size)} packed, ${kb(row.unpackedSize)} unpacked  (${relative(repo, tarball)})`,
   );
 }
 writeFileSync(

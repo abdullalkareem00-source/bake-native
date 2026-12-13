@@ -1,18 +1,20 @@
 name: release
 
-# npm releases with Changesets (docs/content/docs/guides/releasing.mdx):
+# npm releases with Changesets:
 # 1. A push to main with pending changesets (.changeset/*.md) opens or updates the
 #    "Version Packages" pull request (`pnpm version-packages`: changeset version, then the version
 #    table and the Swift runtime version follow @bake-native/core).
-# 2. Once that pull request is merged, @bake-native/core's version is not on npm yet: every host's
-#    toolchain (hermesc and the GPUI desktop host bakenative-app as compat.json lists them; on
-#    macOS arm64 also the prebuilt Apple runtime iOS apps link, BakeNative.xcframework) is built on
-#    its own runner, staged into packages/toolchain-*, and every public package is packed,
-#    checked and staged with `npm stage publish` (npm trusted publishing over this workflow's
-#    OIDC token: no token secret). A maintainer approves the staged versions on npmjs.com
-#    (`npm stage approve`); the GitHub release for vX.Y.Z is left as a draft until then.
-# workflow_dispatch runs steps 2 as a dry run (pack + `npm publish --dry-run`, nothing staged).
-# The trusted publisher on npm names this file (release.yml) and no environment.
+# 2. Once that pull request is merged:
+#    - Any unpublished independent package (@bake-native/screens, @bake-native/router-core,
+#      @bake-native/react-router, @bake-native/octane-router) is published directly to npm via
+#      OIDC trusted publishing (`npm publish` with provenance, no manual stage approval).
+#    - If @bake-native/core's version is not on npm yet, every host's toolchain (hermesc, the GPUI
+#      desktop host bakenative-app, and on macOS arm64 BakeNative.xcframework) is built on its own
+#      runner, staged into packages/toolchain-*, and every public package is packed, verified, and
+#      published directly with `npm publish` over this workflow's OIDC token, followed by the
+#      published GitHub release vX.Y.Z.
+# workflow_dispatch runs a dry run by default (pack + `npm publish --dry-run`, nothing published).
+# The trusted publisher on npm names this file (release.yml) with --allow-publish and no environment.
 on:
   push:
     branches: [main]
@@ -39,6 +41,7 @@ jobs:
       pull-requests: write
     outputs:
       release: ${{ steps.plan.outputs.release }}
+      independent_release: ${{ steps.plan.outputs.independent_release }}
       dry_run: ${{ steps.plan.outputs.dry_run }}
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -75,25 +78,76 @@ jobs:
         run: |
           version=$(node -p "require('./packages/core/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          has_unpublished_independent=false
+          for pkg in screens router-core react-router octane-router; do
+            pkg_ver=$(node -p "require('./packages/$pkg/package.json').version")
+            if ! npm view "@bake-native/$pkg@$pkg_ver" version --fetch-retries=0 >/dev/null 2>&1; then
+              echo "@bake-native/$pkg@$pkg_ver is not on npm"
+              has_unpublished_independent=true
+            fi
+          done
           if [ "$EVENT" = workflow_dispatch ]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "independent_release=$has_unpublished_independent" >> "$GITHUB_OUTPUT"
             echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
-          elif [ "$PENDING" = false ] && ! npm view "@bake-native/core@$version" version >/dev/null 2>&1; then
-            echo "@bake-native/core $version is not on npm: release it"
-            echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "dry_run=false" >> "$GITHUB_OUTPUT"
           else
-            echo "release=false" >> "$GITHUB_OUTPUT"
+            if [ "$PENDING" = false ] && ! npm view "@bake-native/core@$version" version --fetch-retries=0 >/dev/null 2>&1; then
+              echo "@bake-native/core $version is not on npm: release it"
+              echo "release=true" >> "$GITHUB_OUTPUT"
+              echo "dry_run=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              echo "dry_run=false" >> "$GITHUB_OUTPUT"
+            fi
+            if [ "$PENDING" = false ] && [ "$has_unpublished_independent" = true ]; then
+              echo "independent_release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "independent_release=false" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
-      - name: Verify the Screens package is published before building toolchains
-        if: steps.plan.outputs.release == 'true' && steps.plan.outputs.dry_run == 'false'
+  publish-independent:
+    needs: version
+    if: needs.version.outputs.independent_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    env:
+      DRY_RUN: ${{ needs.version.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts
+      - name: npm 12 (OIDC trusted publishing)
+        run: npm install -g npm@12 && npm --version
+      - name: Publish independent packages (screens, router)
+        env:
+          NPM_CONFIG_PROVENANCE: ${{ !github.event.repository.private }}
         run: |
-          screens=$(node -p 'const p = require("./packages/create-bake-app/dist/screens/package.json"); p.name + "@" + p.version')
-          if [ "$(npm view "$screens" version --fetch-retries=0)" != "${screens##*@}" ]; then
-            echo "::error::$screens is unavailable on npm. Run Release Screens and approve it first."
-            exit 1
-          fi
+          mode="--publish"
+          if [ "$DRY_RUN" = true ]; then mode="--dry-run"; fi
+          for pkg in screens router-core react-router octane-router; do
+            node tools/release/publish.ts --independent "$pkg" "$mode"
+          done
+      - name: Wait for @bake-native/screens registry visibility
+        if: env.DRY_RUN != 'true'
+        run: |
+          screens=$(node -p 'const p = require("./packages/screens/package.json"); p.name + "@" + p.version')
+          for i in $(seq 1 20); do
+            if [ "$(npm view "$screens" version --fetch-retries=0 2>/dev/null)" = "${screens##*@}" ]; then
+              echo "$screens is visible on npm"
+              exit 0
+            fi
+            echo "waiting for $screens on npm ($i/20)..."
+            sleep 5
+          done
+          echo "::error::$screens was not visible on npm after publish."
+          exit 1
 
   # One @bake-native/toolchain-<key> package per host: hermesc (static CRT on Windows) and the GPUI
   # desktop host (bakenative-app) compat.json lists for that host. bakenative-app links the Hermes
@@ -102,8 +156,8 @@ jobs:
   # for iOS and the iOS simulator, so its Hermes VM is built for those slices and the Rust core for
   # their targets (tools/release/build-apple-runtime.ts).
   toolchain:
-    needs: version
-    if: needs.version.outputs.release == 'true'
+    needs: [version, publish-independent]
+    if: always() && !cancelled() && needs.version.outputs.release == 'true' && (needs.publish-independent.result == 'success' || needs.publish-independent.result == 'skipped')
     strategy:
       # Each host caches its own toolchain. Let successful hosts finish if another fails.
       fail-fast: false
@@ -224,7 +278,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write # the draft GitHub release and its tag
+      contents: write # the GitHub release and its tag
       id-token: write # npm trusted publishing (OIDC) and provenance
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -237,7 +291,7 @@ jobs:
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
-      - name: npm 12 (npm stage publish)
+      - name: npm 12 (OIDC trusted publishing)
         run: npm install -g npm@12 && npm --version
       - run: corepack enable && pnpm install --frozen-lockfile && pnpm --filter bake-native --filter @bake-native/react --filter @bake-native/octane --filter create-bake-app build
       - uses: actions/download-artifact@v4
@@ -254,20 +308,19 @@ jobs:
       - name: Pack and dry-run
         if: env.DRY_RUN == 'true'
         run: node tools/release/publish.ts --dry-run
-      - name: Pack and stage on npm
+      - name: Pack and publish on npm
         if: env.DRY_RUN != 'true'
         env:
           NPM_CONFIG_PROVENANCE: ${{ !github.event.repository.private }}
-        run: node tools/release/publish.ts --stage
+        run: node tools/release/publish.ts --publish
       - uses: actions/upload-artifact@v4
         with:
           name: npm-tarballs
           path: out/release/
-      - name: Draft GitHub release
+      - name: Create GitHub release
         if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           node tools/release/notes.ts "$VERSION" > out/notes.md
-          printf '\n---\nStaged on npm: approve with `npm stage list @bake-native/core` / `npm stage approve <id>` (each package), then publish this release.\n' >> out/notes.md
-          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "v$VERSION" --notes-file out/notes.md out/release/*.tgz
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file out/notes.md out/release/*.tgz
