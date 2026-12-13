@@ -26,12 +26,16 @@ jobs:
   # build-hermes plugin. Built once per pin and plugin change; the other jobs restore it.
   hermes:
     name: Hermes (macOS)
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 90
     outputs:
       key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version
       - name: Cache key (pinned SHA + plugin)
         id: key
         run: |
@@ -64,7 +68,7 @@ jobs:
   check:
     name: pnpm check (macOS)
     needs: hermes
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 90
     env:
       # tools/check.ts builds the Rust core for the Swift hosts
@@ -74,6 +78,10 @@ jobs:
       BAKE_RUST_SLICES: macos
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -119,7 +127,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-37 build-tools;37.0.0'
+          packages: 'platforms;android-37.0 build-tools;37.0.0'
       - name: pnpm check
         run: pnpm check
 

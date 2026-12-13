@@ -195,7 +195,9 @@ jobs:
           # Use the same SDK used to verify the release archive locally.
           sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
-      - uses: actions/cache@v4
+      - name: Restore hermesc source cache
+        id: hermesc-cache
+        uses: actions/cache/restore@v4
         with:
           path: vendor
           key: hermesc-${{ matrix.key }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('tools/build-hermes/hermesc.ts') }}
@@ -217,10 +219,16 @@ jobs:
       - name: Build hermesc
         shell: bash
         run: node tools/build-hermes/hermesc.ts --out out/toolchain
-      - name: Cache the Hermes VM (bakenative-app, the Apple runtime)
+      - name: Save hermesc source cache
+        if: steps.hermesc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vendor
+          key: hermesc-${{ matrix.key }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('tools/build-hermes/hermesc.ts') }}
+      - name: Restore the Hermes VM cache (bakenative-app, the Apple runtime)
         if: steps.pin.outputs.vm == 'true'
         id: vm-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: native/hermes/artifacts
           key: hermes-vm-${{ matrix.key }}-${{ steps.pin.outputs.platforms-key }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('native/hermes/**', 'tools/build-hermes/windows.ps1', 'tools/build-hermes/Plugins/**') }}
@@ -233,6 +241,12 @@ jobs:
         if: steps.pin.outputs.vm == 'true' && runner.os == 'Windows' && steps.vm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: tools/build-hermes/windows.ps1 -SkipSmoke
+      - name: Save the Hermes VM cache
+        if: steps.pin.outputs.vm == 'true' && steps.vm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: native/hermes/artifacts
+          key: hermes-vm-${{ matrix.key }}-${{ steps.pin.outputs.platforms-key }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('native/hermes/**', 'tools/build-hermes/windows.ps1', 'tools/build-hermes/Plugins/**') }}
       - name: Build the Rust tools and apps (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
