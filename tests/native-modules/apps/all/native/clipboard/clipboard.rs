@@ -163,7 +163,7 @@ mod tests {
     #[ignore = "run on an isolated Windows desktop because it replaces the system clipboard"]
     fn clipboard_text_remains_after_writer_window_closes() {
         let module = ClipboardModule;
-        let link = "laplet://connect?name=우리%20PC%20🐙";
+        let link = "example://connect?name=My%20PC%20🐙";
         module.write_text(link.into()).unwrap();
         // The temporary writer HWND and the clipboard lock have both been released.
         assert_eq!(module.read_text().unwrap().as_deref(), Some(link));
