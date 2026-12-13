@@ -198,9 +198,9 @@ const SHADCN_WEB_ONLY_CONFIG = `  fonts: ['geist'],
 export const TEMPLATE_INFO: Record<BakeTemplate, TemplateMetadata> = {
   blank: {
     label: 'blank',
-    hint: 'Minimal counter starter',
-    summary: 'a minimal counter starter',
-    entryDesc: () => 'the counter starter screen',
+    hint: 'Hello World with a counter, docs and examples',
+    summary: 'a Hello World screen with a counter and links to the docs and examples',
+    entryDesc: () => 'replace this file to remove the entire starter screen',
     layout: () => '',
     configBlock: '',
   },

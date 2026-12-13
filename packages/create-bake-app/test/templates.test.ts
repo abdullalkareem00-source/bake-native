@@ -21,6 +21,8 @@ for (const renderer of RENDERERS) {
       const instructions = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
       assert.ok(instructions.includes('`' + name + '`'));
       const extension = renderer === 'react' ? '.tsx' : '.tsrx';
+      assert.ok(instructions.includes('src/App' + extension + '`'));
+      assert.ok(instructions.includes(`@bake-native/${renderer}`));
       for (const skill of ['bakenative-app', 'bakenative-native']) {
         const path = `.agents/skills/${skill}/SKILL.md`;
         assert.ok(files.includes(path));
@@ -30,6 +32,22 @@ for (const renderer of RENDERERS) {
         if (skill === 'bakenative-app') assert.ok(body.includes('src/App' + extension + '`'));
       }
       assert.ok(files.includes('src/App' + extension));
+      if (template === 'blank') {
+        const app = readFileSync(join(dir, 'src/App' + extension), 'utf8');
+        assert.match(app, /<View\b[^>]*>[\s\S]*<div\b[^>]*>Hello World<\/div>/);
+        assert.ok(app.includes('src/App' + extension));
+        assert.ok(app.includes('AGENTS.md'));
+        assert.ok(app.includes('Increment') && app.includes('Reset'));
+        // Replacing App must leave no starter components or styling on the new screen.
+        assert.deepEqual(files.filter((file) => file.startsWith('src/')).sort(), [
+          'src/App' + extension,
+          'src/styles.css',
+        ]);
+        const styles = readFileSync(join(dir, 'src/styles.css'), 'utf8');
+        assert.doesNotMatch(styles, /@keyframes|\.[a-zA-Z_-]|\b(?:button|svg|span|div)\b/);
+        assert.ok(app.includes('https://bake-native.com/docs/quick-start'));
+        assert.ok(app.includes('https://bake-native.com/demo/'));
+      }
       assert.ok(files.includes('src/styles.css'));
       assert.ok(files.filter((file) => /\.tsr?x$/.test(file)).every((file) => file.endsWith(extension)));
       assert.equal(files.includes('components.json'), renderer === 'react' && template === 'shadcn');

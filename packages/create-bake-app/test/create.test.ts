@@ -190,7 +190,7 @@ test('create-bake-app scaffolds blank (default) with every placeholder filled', 
   assert.deepEqual(tree(app).sort(), expected);
   assertNoUnfilledPlaceholders(app, expected);
   assertCleanDependencies(app);
-  assert.match(readFileSync(join(app, 'src/App.tsx'), 'utf8'), /const APP = 'My Blank';/);
+  assert.match(readFileSync(join(app, 'README.md'), 'utf8'), /^# My Blank\n/);
   assert.match(
     readFileSync(join(app, 'android/app/build.gradle.kts'), 'utf8'),
     /applicationId = appBranding.getProperty\("appId", "com\.example\.myblank"\)/,
