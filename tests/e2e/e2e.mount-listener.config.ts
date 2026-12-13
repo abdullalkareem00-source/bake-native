@@ -1,7 +1,7 @@
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
 import { web } from '@e2e-dev/web';
-import { androidTarget, BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { ios, iosRun, selectedTargets } from './ios-target';
 
 // A ref listener added in a mount effect (mount-listener/listener.e2e.ts), with
@@ -30,7 +30,7 @@ export default {
       log: '.e2e/logs/mount-listener-web.log',
     }),
     ios(),
-    androidTarget(mobile, { name: 'android', bundleId: BUNDLES.androidBrownfield }),
+    android({ name: 'android', bundleId: BUNDLES.androidBrownfield }),
   ],
   workers: 1,
   retries: 0,

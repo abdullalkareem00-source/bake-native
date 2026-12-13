@@ -1,7 +1,7 @@
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
 import { bakeMac } from '@bake-native/testing';
-import { BUNDLES, androidTarget } from '@bake-native/testing/targets';
+import { BUNDLES } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { ios, iosRun, selectedTargets } from './ios-target';
 
 // Tap -> first frame of heavy screens (first-frame/first-frame.e2e.ts), from the device's own
@@ -28,7 +28,7 @@ export default {
   tests: ['first-frame/**/*.e2e.ts'],
   targets: [
     ios({ videoTouches: false }),
-    androidTarget(mobile, {
+    android({
       videoTouches: false,
       bundleId: BUNDLES.androidBrownfield,
       serial: process.env.E2E_ANDROID_DEVICE,

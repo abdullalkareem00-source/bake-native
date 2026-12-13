@@ -34,9 +34,11 @@ import {
   checkFreeSimulator,
   checkSimulatorDefaults,
   checkSimulatorWidgets,
-  ensureDaemon,
   lockSession,
 } from './agent-device-runner.ts';
+import { ensureLocalDaemon, selectedTargets } from './mobile-run.ts';
+
+export { selectedTargets };
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -71,28 +73,20 @@ export function iosAction(args: string[]): string {
 
 /** The brownfield app on the run's simulator (@bake-native/testing `iosTarget`). */
 export function ios(options: Record<string, unknown> = {}) {
-  armIosRun(typeof options.name === 'string' ? options.name : 'ios');
+  const name = typeof options.name === 'string' ? options.name : 'ios';
+  armIosRun(name);
+  ensureLocalDaemon(name, Boolean(options.device || process.env.E2E_IOS_DEVICE));
   return iosTarget(mobile, { session: iosSession(), ...options });
 }
 
 /** The runner's main process (workers are forked with an IPC channel). */
 const isMainProcess = () => typeof process.send !== 'function';
 
-/** The `--target` names of this `e2e run` (empty: every target). */
-export function selectedTargets(argv: string[] = process.argv): string[] {
-  const names: string[] = [];
-  argv.forEach((a, i) => {
-    if (a === '--target' || a === '-t') names.push(...(argv[i + 1] ?? '').split(','));
-    else if (a.startsWith('--target=')) names.push(...a.slice('--target='.length).split(','));
-  });
-  return names.filter(Boolean);
-}
-
 /** Steps for the runner's exit, run before the session lock is released. */
 const atExit: Array<() => void> = [];
 let locked = false;
 
-/** Session lock and daemon start for an `e2e run` that includes the ios target `name` (see the top). */
+/** Session lock for an `e2e run` that includes the ios target `name` (see the top). */
 function armIosRun(name: string): void {
   // Without E2E_IOS_DEVICE the ios target fails on its own; a web-only run needs neither.
   if (locked || !process.env.E2E_IOS_DEVICE || !isMainProcess() || !process.argv.includes('run')) return;
@@ -110,7 +104,6 @@ function armIosRun(name: string): void {
     }
     release();
   });
-  ensureDaemon();
 }
 
 let armed = false;
@@ -122,6 +115,7 @@ export function iosRun(hint: string): void {
   if (!isMainProcess() || armed) return;
   armed = true;
   armIosRun('ios');
+  ensureLocalDaemon('ios', true);
   for (const device of devices) {
     checkFreeSimulator(device);
     checkSimulatorDefaults(device);

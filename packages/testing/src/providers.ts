@@ -37,7 +37,7 @@ export const PC_ANDROID_DEFAULTS = Object.freeze({
 });
 
 /** The daemon RPC protocol the pinned agent-device speaks (its /health `rpcProtocolVersion`). */
-export const AGENT_DEVICE_RPC_PROTOCOL = 2;
+export const AGENT_DEVICE_RPC_PROTOCOL = 3;
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -380,8 +380,8 @@ async function startCloudRpcBridge({
         JSON.stringify({
           ok: true,
           service: 'agent-device-proxy',
-          version: agentDeviceVersion || '0.21.46',
-          rpcProtocolVersion: 3,
+          version: agentDeviceVersion,
+          rpcProtocolVersion: AGENT_DEVICE_RPC_PROTOCOL,
           capabilities: ['checked-rpc'],
         }),
       );
@@ -680,7 +680,7 @@ export function agentDeviceCloud({
         platform: request.platform,
         env: runEnv,
         captureDevice,
-        agentDeviceVersion: request.agentDeviceVersion ?? '0.21.46',
+        agentDeviceVersion: request.agentDeviceVersion || '0.22.4',
         attached,
       });
       const leaseId = `${attached ? 'attached' : 'leased'}:${sessionName}`;

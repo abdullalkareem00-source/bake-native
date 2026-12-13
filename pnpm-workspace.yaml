@@ -43,19 +43,16 @@ catalogs:
     react: 19.3.1
     react-dom: 19.3.1
 
-# agent-device: a timed-out request no longer kills the shared daemon, and a daemon whose process is
-# alive gets a grace period before a client replaces it as unreachable (docs/content/docs/testing.mdx).
 # @ui-sdk/core: without an Intl global (Hermes on Android and Windows) it formats numbers, compares
 # text and canonicalizes locales by hand, and reads Intl through globalThis where there is one, so
 # bake build's global-Intl lint passes and examples/ui-sdk-showcase builds for every target.
 patchedDependencies:
   three@0.187.0: patches/three@0.187.0.patch
   '@ui-sdk/core@0.1.0-beta.18': patches/@ui-sdk__core@0.1.0-beta.18.patch
-  agent-device@0.21.46: patches/agent-device@0.21.46.patch
 
 onlyBuiltDependencies:
   - esbuild
 
 overrides:
-  # Keep the engine and helper CLI on the same patched shared-daemon client.
-  '@e2e-dev/mobile>agent-device': 0.21.46
+  # Keep the engine's attach-only SDK and the CLI that starts its daemon on the same version.
+  '@e2e-dev/mobile>agent-device': 0.22.4

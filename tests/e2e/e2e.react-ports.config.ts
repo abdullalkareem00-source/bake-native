@@ -1,7 +1,7 @@
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
 import { web } from '@e2e-dev/web';
-import { androidTarget, BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { BUNDLES, webTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { ios, iosRun, selectedTargets } from './ios-target';
 
 // The React example ports in use (react-ports/*.e2e.ts): handlers that read event.currentTarget
@@ -24,7 +24,7 @@ export default {
       log: '.e2e/logs/react-ports-web.log',
     }),
     ios(),
-    androidTarget(mobile, {
+    android({
       name: 'android',
       bundleId: BUNDLES.androidBrownfield,
       app: { launchArguments: ['-e', 'BakeE2ENoTransitions', '1'] },

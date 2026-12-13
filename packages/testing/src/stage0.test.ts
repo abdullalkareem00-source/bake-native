@@ -57,7 +57,7 @@ const request = (over = {}) => ({
   targetName: 'android-pc',
   slot: 0,
   slots: 1,
-  agentDeviceVersion: '0.21.39',
+  agentDeviceVersion: '0.22.4',
   runId: 'r',
   env: { BAKE_PC_ANDROID_SERIAL: 'emulator-5580', BAKE_PC_AGENT_DEVICE_TOKEN: 'tok' },
   signal: new AbortController().signal,
@@ -73,7 +73,7 @@ test('pcAndroid: a lease names the tunnelled daemon and the serial', async () =>
   const p = pcAndroid({
     fetch: async (url, o) => {
       seen.push(url);
-      return health({ ok: true, version: '0.21.39', rpcProtocolVersion: AGENT_DEVICE_RPC_PROTOCOL })();
+      return health({ ok: true, version: '0.22.4', rpcProtocolVersion: AGENT_DEVICE_RPC_PROTOCOL })();
     },
   });
   const lease = await p.acquire(request());
@@ -87,7 +87,7 @@ test('pcAndroid: a lease names the tunnelled daemon and the serial', async () =>
 });
 
 test('pcAndroid: fails closed', async () => {
-  const ok = health({ ok: true, version: '0.21.39', rpcProtocolVersion: 2 });
+  const ok = health({ ok: true, version: '0.22.4', rpcProtocolVersion: 3 });
   assert.throws(() => pcAndroid({ baseUrl: 'http://192.0.2.10:4310' }), /neither loopback nor on the tailnet/);
   assert.throws(() => pcAndroid({ baseUrl: 'http://100.128.0.1:4310' }), /tailnet/);
   assert.throws(() => pcAndroid({ baseUrl: 'http://ts.net.example.com:4310' }), /tailnet/);
@@ -102,12 +102,12 @@ test('pcAndroid: fails closed', async () => {
   await assert.rejects(pcAndroid({ fetch: ok, serial: 'emulator-5556' }).acquire(request()), /reserved/);
   await assert.rejects(pcAndroid({ fetch: ok }).acquire(request({ slots: 2 })), /one emulator/);
   await assert.rejects(
-    pcAndroid({ fetch: health({ ok: true, version: '0.20.0', rpcProtocolVersion: 2 }) }).acquire(request()),
+    pcAndroid({ fetch: health({ ok: true, version: '0.20.0', rpcProtocolVersion: 3 }) }).acquire(request()),
     /0\.20\.0/,
   );
   await assert.rejects(
-    pcAndroid({ fetch: health({ ok: true, version: '0.21.39', rpcProtocolVersion: 3 }) }).acquire(request()),
-    /protocol 3/,
+    pcAndroid({ fetch: health({ ok: true, version: '0.22.4', rpcProtocolVersion: 2 }) }).acquire(request()),
+    /protocol 2/,
   );
   await assert.rejects(pcAndroid({ fetch: health({}, 401) }).acquire(request()), /401/);
   await assert.rejects(
@@ -140,7 +140,7 @@ test('pcAndroid: a tailnet daemon URL is accepted', async () => {
     baseUrl: 'http://pc.tailnet.ts.net:4310/agent-device/',
     fetch: async (url) => {
       seen.push(url);
-      return health({ ok: true, version: '0.21.39', rpcProtocolVersion: 2 })();
+      return health({ ok: true, version: '0.22.4', rpcProtocolVersion: 3 })();
     },
   });
   const lease = await p.acquire(request());
@@ -412,6 +412,7 @@ test('agentDeviceCloud: locates active sessions, rejects expired ones, and bridg
       assert.equal(healthRes.status, 200);
       const healthBody: any = await healthRes.json();
       assert.equal(healthBody.ok, true);
+      assert.equal(healthBody.version, '0.22.4');
       assert.equal(healthBody.rpcProtocolVersion, 3);
 
       const unauth = await fetch(`${lease.daemon.baseUrl}/rpc`, {

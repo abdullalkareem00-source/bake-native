@@ -636,6 +636,7 @@ const STEPS = {
       'packages/testing/src/stage0.test.ts',
       'packages/testing/src/simctl.test.ts',
       'tests/e2e/scenarios.test.ts',
+      'tests/e2e/mobile-run.test.ts',
       'tests/e2e/android/android.test.ts',
       'tests/e2e/parity5/app-stamp.test.ts',
       'tests/e2e/parity5/platform-status.test.ts',

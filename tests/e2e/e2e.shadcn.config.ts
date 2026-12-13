@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
 import { web } from '@e2e-dev/web';
-import { androidTarget, webTarget } from '@bake-native/testing/targets';
+import { webTarget } from '@bake-native/testing/targets';
+import { android } from './android-target';
 import { windowsEngine } from '@bake-native/testing/windows-engine';
 import { ios, iosRun } from './ios-target';
 
@@ -39,7 +39,7 @@ export default {
     // Only with a device named: the other legs run without one.
     ...(process.env.E2E_ANDROID_SERIAL || process.env.E2E_ANDROID_DEVICE
       ? [
-          androidTarget(mobile, {
+          android({
             name: 'android',
             bundleId: 'com.bakenative.example',
             session: process.env.E2E_ANDROID_SESSION,
