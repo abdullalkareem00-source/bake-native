@@ -11,7 +11,7 @@
   <a href="https://www.npmjs.com/package/@bake-native/react">npm</a>
 </p>
 
-[![Norrow runs on iOS, Android, macOS, Windows, and the web](docs/public/videos/bakenative-every-platform-poster.jpg)](https://bake-native.com/)
+[![Norrow runs on iOS, Android, macOS, Windows, and the web](docs/readme/bakenative-every-platform.gif)](https://bake-native.com/)
 
 ## Cold start on a real device
 
@@ -21,7 +21,7 @@ Recorded on a physical **iPhone 12** (iOS 26.6.1, Release) running the same Norr
   <tr>
     <td width="50%" align="center">
       <a href="https://bake-native.com/#lp-norrow">
-        <img src="docs/public/videos/norrow-iphone12-indexed-poster.jpg" alt="Greenfield cold start on iPhone 12: BakeNative 0.302 s vs Nitro UI 0.785 s vs Expo 1.037 s" />
+        <img src="docs/readme/norrow-iphone12-indexed.gif" alt="Greenfield cold start on iPhone 12: BakeNative 0.302 s vs Nitro UI 0.785 s vs Expo 1.037 s" />
       </a>
       <br />
       <strong>Greenfield cold start</strong> · <a href="docs/public/videos/norrow-iphone12-indexed.mp4">Watch MP4</a> · <a href="https://bake-native.com/#lp-norrow">Live demo</a>
@@ -30,7 +30,7 @@ Recorded on a physical **iPhone 12** (iOS 26.6.1, Release) running the same Norr
     </td>
     <td width="50%" align="center">
       <a href="https://bake-native.com/#lp-norrow">
-        <img src="docs/public/videos/norrow-iphone12-brownfield-indexed-poster.jpg" alt="Brownfield cold start on iPhone 12: BakeNative 0.300 s vs Nitro UI 0.817 s vs Expo 1.035 s" />
+        <img src="docs/readme/norrow-iphone12-brownfield-indexed.gif" alt="Brownfield cold start on iPhone 12: BakeNative 0.300 s vs Nitro UI 0.817 s vs Expo 1.035 s" />
       </a>
       <br />
       <strong>Brownfield cold start</strong> · <a href="docs/public/videos/norrow-iphone12-brownfield-indexed.mp4">Watch MP4</a> · <a href="https://bake-native.com/#lp-norrow">Live demo</a>
