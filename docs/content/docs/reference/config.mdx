@@ -1,194 +1,158 @@
 ---
-title: App settings (bake.config.ts)
-description: Configure platforms, app icons, splash screens, permissions, fonts and build behavior in one file.
+title: Configure your app
+description: Find a bake.config.ts field, see what to add and check the result.
 ---
 
 <Availability scope="cli" />
 
-Put `bake.config.ts` next to `package.json`.
+Open `bake.config.ts` beside `package.json`. Merge the highlighted lines into your existing export and keep your app ID and other targets.
 
 ```ts title="bake.config.ts"
 import { defineConfig } from 'bake-native';
 
 export default defineConfig({
-  targets: [{ target: 'ios', minimumOSVersion: '16.0' }, 'android', 'mac', 'windows', 'web'],
-  fonts: ['geist'],
-  permissions: { camera: 'Scan a receipt.' },
+  targets: ['ios', 'android', 'web'],
+  app: { appId: 'com.example.receipts' }, // [!code ++]
 });
 ```
 
 <Callout title="Do I need app?">
-  Use [`app`](#app) for standalone apps. Embedded features can omit it.
+  Use [`app`](/docs/reference/config-mobile#app) for standalone apps. Embedded features can omit it.
   One project can keep `app` and ship both ways.
 </Callout>
 
-## Choose platforms [#targets]
+## Platforms and access
 
-`targets` accepts platform names or objects with a `target` field. List each platform once. Omitting the field in a config selects `['web']`.
+### Choose platforms (`targets`) [#targets]
 
-| Platform | Optional fields on its target object |
-| --- | --- |
-| `web` | Use the string `'web'`. |
-| `ios` | `minimumOSVersion` defaults to `'16.0'`. Add `infoPlist` values as strings, booleans or string arrays. |
-| `android` | Set `minSdk`, extra `usesPermissions` or `usesFeatures` entries such as `{ name: 'android.hardware.camera', required: false }`. |
-| `mac` | `minimumSystemVersion` defaults to `'14.0'`. Add `dmg` and `resources` for packaging. |
-| `windows` | Add `nsis` and `resources` for packaging. |
+Without `targets`, the config selects web only. [Set the platform list, iOS minimum version and Info.plist entries](/docs/reference/config-platforms#targets).
 
-[Run one platform](/docs/quick-start#run-the-counter) with `bake run`. `bake dev` defaults to web or the first target.
+### Android API level (`android.minSdk`) [#android]
 
-`bake build` and `bake check` cover every target unless you pass [`--target`](/docs/reference/cli#options).
+Android defaults to API 29. [Set the minimum SDK, required hardware and manifest permissions](/docs/reference/config-platforms#android).
 
-### Android API level [#android]
+### Permissions [#permissions]
 
-Set `android: { minSdk: 31 }` at the top level or `{ target: 'android', minSdk: 31 }` in `targets`.
-Valid levels are 29–37, with 29 as the default. Android `filter: blur()` and `filter: drop-shadow()` require API 31 or later.
+A declaration alone does not request runtime access. [Explain each permission and override it by platform](/docs/reference/config-platforms#permissions).
 
-### Desktop installers and resources [#desktop-installers-and-resources-inside-targets]
+## App identity and launch artwork
 
-For installers, set `app` in `bake.config.ts` and a three-part numeric `version` in `package.json`. Each version part must fit in 16 bits.
+### App identity and icons (`app`) [#app]
 
-| Target option | Result |
-| --- | --- |
-| `dmg: true` | Create a macOS disk image. An object can set `volumeName`, `background`, `window`, `iconSize`, `textSize`, `appPosition` and `applicationsPosition`. |
-| `nsis: true` | Create a per-user Windows installer with NSIS 3+. Set `installMode: 'perMachine'` and optional `hooks` in an object to customize it. |
-| `nsis: { script: './installer.nsi' }` | Supply a full script. Omit `hooks` and `installMode`. |
-| `resources: { data: './assets/data' }` | Copy files under `Contents/Resources/data` on macOS or next to the executable in `data` on Windows. |
+Each standalone native target needs an app ID. [Set the display name, app ID and adaptive icon](/docs/reference/config-mobile#app).
 
-## App identity, icons and splash screens [#app]
+### Splash image (`app.splash`) [#splash]
 
-[Set up a mobile app](/docs/guides/run-mobile#app-icon-and-splash-screen) with `bake run` or [package it](/docs/guides/packaging) with `--standalone`.
+Save a centered logo as `assets/splash.png`. Add `splash` inside the existing `app` object.
+If you already have `app.android`, put its splash override beside `adaptiveIcon`.
 
-| Field | What to provide |
-| --- | --- |
-| `app.name` | Display name |
-| `app.appId` | Reverse-DNS ID such as `com.example.receipts` |
-| `app.icon` | Relative PNG path, 1024 × 1024 on iOS |
-| `app.splash.image` | Optional relative PNG path |
-| `app.splash.backgroundColor` | Opaque `#RRGGBB`, default `#ffffff` when splash is configured |
-| `app.android.adaptiveIcon` | Both `foregroundImage` (PNG) and `backgroundColor` (`#RRGGBB`) |
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
 
-Override `appId`, `icon` or individual splash fields under `app.ios` or `app.android`.
-Each declared native target needs an ID when `app` is present.
+export default defineConfig({
+  targets: ['ios', 'android'],
+  app: {
+    appId: 'com.example.receipts',
+    splash: { // [!code ++]
+      image: './assets/splash.png', // [!code ++]
+      backgroundColor: '#FFFFFF', // [!code ++]
+    }, // [!code ++]
+    android: { splash: { backgroundColor: '#DCEBFF' } }, // [!code ++]
+  },
+});
+```
 
-The CLI validates `app` when loading the config, including PNG paths relative to `bake.config.ts`.
-This also applies to [feature packages](/docs/guides/binary-distribution#feature-identity).
+Rebuild with `npx bake run ios` or `npx bake run android`. Close the app and tap its icon to see the logo.
+
+[Use different artwork on Android](/docs/reference/config-mobile#android-splash).
+
+## Desktop packaging
 
 ### macOS and Windows [#macos-and-windows]
 
-Use `app.mac.icon` for an ICNS file and `app.windows.icon` for an ICO file.
-Both platforms support individual `appId` overrides. Set `app.publisher` and `app.copyright` for distribution metadata.
+[Set desktop icons and check which window and tray settings need a custom host](/docs/reference/config-desktop#macos-and-windows).
 
-Under `app.desktop.window`, set `titleBar` to `'system'` or `'hidden'` and `alwaysOnTop` to a boolean.
-Disabling `startVisible` or `showInTaskbar` requires `app.desktop.tray` so the user can reopen the window.
-Use `tray.click: 'toggle'` or include a `show` or `toggle` item in `tray.menu`.
+### Installers and resources [#desktop-installers-and-resources-inside-targets]
 
-## Declare permissions [#permissions]
+Desktop installers use the version in `package.json`. [Package a DMG or NSIS installer with extra files](/docs/reference/config-desktop#desktop-installers-and-resources-inside-targets).
 
-A reason string adds an iOS usage description and the corresponding Android permissions.
-
-Use `{ usage, ios, android }` for overrides. Set one platform to `false` to omit it.
-Per-target permissions override the shared values.
-
-| Need | Keys |
-| --- | --- |
-| Photos and audio | `camera`, `photos`, `microphone` |
-| Location | `location`, `locationAlways` |
-| Personal data | `contacts`, `calendars`, `biometrics` |
-| Other | `bluetooth`, `notifications` |
-
-Permissions with an iOS usage description need a nonempty reason. For notifications, `true` is sufficient for the declaration.
-
-Request access at runtime where required. A missing declaration for a protected module member can trigger `permission-missing`.
-
-## Style the app
+## Fonts and styles
 
 ### Fonts [#fonts]
 
-Use `geist`, `geist-italic`, `geist-mono` or `geist-mono-italic` in `fonts`.
-A custom face takes `family`, a relative `src`, optional `weight` (number or range) and `style` (`normal` or `italic`).
+Start with bundled fonts. No download or local font file is required.
 
-```ts
-const fonts = [{ family: 'Brand', src: './assets/Brand.ttf', weight: 400 }] as const;
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android', 'mac', 'windows', 'web'],
+  fonts: ['geist', 'geist-italic', 'geist-mono'], // [!code ++]
+});
 ```
 
-Use TTF or OTF for all targets. Android excludes WOFF2. [Load fonts in CSS](/docs/guides/styling-and-controls#fonts).
+Use the family names in the stylesheet imported by your app. Each preset provides weights 100–900.
+Add `'geist-mono-italic'` for italic monospace text.
 
-### CSS for web only [#css]
+```css title="src/styles.css"
+h1 { font-family: "Geist"; font-weight: 700; }
+em { font-family: "Geist"; font-style: italic; }
+code { font-family: "Geist Mono"; }
+```
 
-Set `css: { webOnly: [':has()', '::placeholder', 'appearance: button', '@container'] }` to filter unsupported generated rules on native targets.
-Entries can match properties, declarations, selectors or at-rules. For hand-written CSS, use `@supports not (-bake-native: true)`.
+[Run the app](/docs/quick-start#run-the-counter) with a heading and a code sample. Check for a bold heading and evenly spaced code characters.
 
-## Configure startup
+[Register a custom font and match its weight and style](/docs/reference/config-styles#custom-fonts).
 
-### Languages [#locales]
+### CSS for web only (`css`) [#css]
 
-Set `locales: ['en', 'ko']` to declare distinct BCP 47 tags, default first. Without a list the default is English.
+Use `css.webOnly` for styles that tooling generates. [Filter unsupported generated CSS on native targets](/docs/reference/config-styles#css).
 
-Windows rejects right-to-left locales. Check [which snapshots were emitted](/docs/reference/manifest#locales-and-frames).
+## Startup
 
-### Launch screens [#screens]
+### Languages (`locales`) [#locales]
 
-Use `screens: ['login', 'main']` to start on the first named screen.
+The first tag is the default. Omit `locales` for English. [Choose the default language and ship translated snapshots](/docs/reference/config-startup#locales).
 
-For separate entries, try `screens: { login: { entry: './src/Login.tsx', default: true } }`.
-Mark at most one default. Otherwise the first key wins.
+### Launch screens (`screens`) [#screens]
 
-Screen IDs must match `^[a-z0-9][a-z0-9_-]*$`.
+Use screen IDs such as `login` in the config. [Choose a default screen and give each screen its own entry](/docs/reference/config-startup#screens).
 
-Use `login` here and `/login` for [routes](/docs/guides/screens).
+### First screen (`bake`) [#bake]
 
-### First screen [#bake]
+Native builds bake the first screen by default. [Decide whether to generate a first-frame snapshot](/docs/reference/config-startup#bake).
 
-`bake` defaults to `true`. On native targets, only Octane apps without Strong mode can set `bake: false` for the whole app.
+### Start after the first screen (`resumable`) [#resumable]
 
-React and Strong Octane require a predictable first screen. Show a placeholder and load host data in an effect, or [opt out for an individual screen](/docs/guides/screens).
+By default, JavaScript starts right after the baked frame. [Choose when JavaScript starts](/docs/reference/config-startup#resumable).
 
-### Start after the first screen [#resumable]
+## Build options
 
-The boot shell requires a baked native build without hot reload. Enabling it conflicts with `bake: false`.
+### Framework (`renderer`) [#renderer]
 
-| Setting | When the main chunk loads |
-| --- | --- |
-| `resumable: true` (default) | Right after the baked first screen, or on an earlier interaction. Effects run without a tap. |
-| `resumable: 'interaction'` | On the first interaction. The build fails if a baked screen has nothing to tap, type into or scroll. |
-| `resumable: false` | Immediately, with no boot shell |
+The CLI detects React from `src/App.tsx` and Octane from `src/App.tsrx`. [Select the renderer when multiple entries exist](/docs/reference/config-build#renderer).
 
-Without a snapshot, startup is immediate. `bake build` has no flag for this.
+### Octane compiler (`compiler`) [#compiler]
 
-## Choose how code builds
+Octane uses `compiler.strong` for Strong mode. [Configure Strong mode and dependency checks](/docs/reference/config-build#compiler).
 
-### Framework [#renderer]
+### Direct signal updates (`direct`) [#direct]
 
-The CLI infers React from `src/App.tsx` and Octane from `src/App.tsrx`.
-If both exist, set `renderer` to `'react'` or `'octane'`.
+Octane enables direct updates by default. [Exclude components from direct updates](/docs/reference/config-build#direct).
 
-### Octane compiler [#compiler]
+### Module registries (`registries`) [#registries]
 
-`compiler.strong` enables Strong mode. `compiler.strongDependencies` accepts `require` and an `allow` list.
-Set `bakenative.strictAot` in `package.json` for the [AOT checks](/docs/reference/cli#aot-fast-path-check).
+Add a named source for `bake add`. [Install modules from a private registry](/docs/reference/config-build#registries).
 
-### Direct signal updates [#direct]
+### Vite [#vite]
 
-Octane can update inline `transform` and `opacity` bindings directly by default.
-Use `direct: false` or `direct: { exclude: ['src/legacy/**'] }` to opt out.
+Set `vite` here. BakeNative ignores `vite.config.ts`. [Share compile-time constants across builds](/docs/reference/config-build#vite).
 
-### Module registries [#registries]
+### License notices (`notices`) [#notices]
 
-Set `registries: { acme: 'https://example.com/r' }` to enable `bake add acme/name`.
-Values may also be local directories or objects with `url` and `headers`.
-Use environment placeholders in headers for [private registries](/docs/modules/registry#other-registries).
+Use `notices` for code or assets you distribute yourself. [Include licenses for additional libraries](/docs/reference/config-build#notices).
 
-### Vite
-
-Configure [Vite](/docs/guides/vite) here. BakeNative ignores `vite.config.ts`.
-
-### License notices [#notices]
-
-Use `notices` for additional licenses. Each entry requires `name`, `license` and a relative `file` path.
-
-`version` and `url` are optional. See [packaging](/docs/guides/packaging).
-
-## Validate changes
+## Validate changes [#validate-changes]
 
 ```npm
 npx bake check

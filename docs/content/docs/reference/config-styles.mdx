@@ -1,0 +1,124 @@
+---
+title: Fonts and CSS
+description: Use bundled Geist or your own font files and filter unsupported generated CSS on native platforms.
+---
+
+<Availability scope="cli" />
+
+<Callout>
+  Add the highlighted fields to [bake.config.ts](/docs/reference/config). Keep your existing targets.
+  BakeNative automatically imports `src/styles.css` when the file exists.
+</Callout>
+
+## Fonts [#fonts]
+
+Add bundled Geist to register the selected faces before the first native frame. No separate download is required.
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android', 'mac', 'windows', 'web'],
+  fonts: ['geist', 'geist-italic', 'geist-mono'], // [!code ++]
+});
+```
+
+Use the registered family names in your stylesheet. Each preset provides weights 100–900.
+Add `'geist-mono-italic'` for italic monospace text.
+
+```css title="src/styles.css"
+h1 { font-family: "Geist"; font-weight: 700; }
+em { font-family: "Geist"; font-style: italic; }
+code { font-family: "Geist Mono"; }
+```
+
+Place this sample inside your screen in `src/App.tsx` (React) or `src/App.tsrx` (Octane).
+
+```tsx
+<section>
+  <h1>Receipts</h1>
+  <em>Paid</em>
+  <code>INV-001</code>
+</section>
+```
+
+[Run the app](/docs/quick-start#run-the-counter). Look for a bold **Receipts** heading, italic *Paid* and evenly spaced characters in `INV-001`.
+
+## Use your own font [#custom-fonts]
+
+Create `assets` beside `bake.config.ts`. Copy your variable font and regular-weight italic file there, using the names below or updating `src` to match.
+
+<Files>
+  <File name="bake.config.ts" />
+  <Folder name="assets" defaultOpen>
+    <File name="Brand.ttf" />
+    <File name="Brand-Italic.ttf" />
+  </Folder>
+  <Folder name="src" defaultOpen>
+    <File name="styles.css" />
+  </Folder>
+</Files>
+
+If you already have a `fonts` array, append these entries. Skip the second one if you only use upright text.
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android'],
+  fonts: [ // [!code ++]
+    { family: 'Brand', src: './assets/Brand.ttf', weight: [100, 900] }, // [!code ++]
+    { family: 'Brand', src: './assets/Brand-Italic.ttf', weight: 400, style: 'italic' }, // [!code ++]
+  ], // [!code ++]
+});
+```
+
+```css title="src/styles.css"
+h1 { font-family: "Brand"; font-weight: 700; }
+em { font-family: "Brand"; font-weight: 400; font-style: italic; }
+```
+
+| Field | How to choose it |
+| --- | --- |
+| `family` | Match the CSS family name across faces. |
+| `src` | Use a file inside the app, relative to the project root. TTF and OTF work everywhere. WOFF2 excludes Android. WOFF requires web only. |
+| `weight` | Use a single weight (default 400) or the variable font's ascending range within 1–1000. |
+| `style` | Use `normal` (default) or `italic` to match the file. |
+
+Rebuild and check that **Receipts** and *Paid* now use Brand on first launch. If the font looks wrong, compare the requested weight and style with the registered face.
+
+For fonts declared in CSS, see [@font-face](/docs/guides/styling-and-controls#fonts).
+
+## CSS for web only [#css]
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['web', 'android'],
+  css: { webOnly: [':has()', '::placeholder', 'appearance: button', '@container'] }, // [!code ++]
+});
+```
+
+Use `css.webOnly` when a generator emits CSS that a native target rejects. Only matching unsupported CSS is removed on that target.
+
+| Entry | What it matches |
+| --- | --- |
+| `'appearance'` | Any unsupported value of this property |
+| `'appearance: button'` | Only this declaration |
+| `':has()'`, `'::placeholder'` | Selectors using this pseudo-class or pseudo-element |
+| `'@container'` | The at-rule and its contents |
+
+```npm
+npx bake build
+```
+
+When Android skips a match, look for `web-only CSS left out` in the build report. The web build keeps those rules.
+
+For CSS you write yourself, wrap browser-only styles directly in your stylesheet.
+
+```css title="src/styles.css"
+@supports not (-bake-native: true) {
+  button:hover { cursor: pointer; }
+}
+```

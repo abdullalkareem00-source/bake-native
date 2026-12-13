@@ -1,0 +1,121 @@
+---
+title: App icons and splash images
+description: Set a mobile app ID, add launcher icons and check the splash image on a cold launch.
+---
+
+<Availability scope="cli" targets="ios android" />
+
+For a standalone app, create an `assets/` folder beside `bake.config.ts`. All image paths start at that config file.
+Merge the highlighted lines into your existing settings and keep your app ID, renderer and targets.
+
+## App identity and launcher icons [#app]
+
+Put a 1024 × 1024 PNG at `assets/icon.png` for iOS. Android can reuse it.
+For an adaptive Android icon, also save the foreground artwork with a transparent background at `assets/foreground.png`.
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android'],
+  app: { // [!code ++]
+    name: 'Receipts', // [!code ++]
+    appId: 'com.example.receipts', // [!code ++]
+    icon: './assets/icon.png', // [!code ++]
+    android: { // [!code ++]
+      adaptiveIcon: { // [!code ++]
+        foregroundImage: './assets/foreground.png', // [!code ++]
+        backgroundColor: '#155EEF', // [!code ++]
+      }, // [!code ++]
+    }, // [!code ++]
+  }, // [!code ++]
+});
+```
+
+Use `name` for the display name and your own reverse-DNS `appId` for the installed app.
+Each declared native target needs an ID when `app` is present. Override `appId` or `icon` in `app.ios` or `app.android` as needed.
+
+Android masks the adaptive foreground over the opaque background. Supply both fields or omit `adaptiveIcon`.
+[Run the mobile app](/docs/guides/run-mobile#app-icon-and-splash-screen) and check the name and icon on the home screen.
+
+## Splash image and background [#splash]
+
+Save a centered logo as `assets/splash.png`. Add `splash` beside `icon` in the existing `app` object.
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android'],
+  app: {
+    appId: 'com.example.receipts',
+    splash: { // [!code ++]
+      image: './assets/splash.png', // [!code ++]
+      backgroundColor: '#FFFFFF', // [!code ++]
+    }, // [!code ++]
+  },
+});
+```
+
+Both platforms now use the same PNG on white. Use an opaque `#RRGGBB` color. A configured splash defaults to `#ffffff`.
+
+For a background without custom artwork, omit `image` from both shared and platform settings.
+
+### Use different artwork on Android [#android-splash]
+
+Android 12 and later use the system splash icon slot. Save a copy with extra space around your logo at `assets/splash-android.png`.
+If you already have `app.android`, put its `splash` beside `adaptiveIcon`.
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android'],
+  app: {
+    appId: 'com.example.receipts',
+    splash: { image: './assets/splash.png', backgroundColor: '#FFFFFF' },
+    android: { // [!code ++]
+      splash: { // [!code ++]
+        image: './assets/splash-android.png', // [!code ++]
+        backgroundColor: '#DCEBFF', // [!code ++]
+      }, // [!code ++]
+    }, // [!code ++]
+  },
+});
+```
+
+Each omitted field inherits its shared value. Remove only `app.android.splash.image` to reuse the original logo on pale blue.
+Use `app.ios.splash` for iOS overrides.
+
+## Check the splash on launch [#check-splash]
+
+Stop the running command and rebuild on your chosen device.
+
+<Tabs items={['iOS', 'Android']}>
+<Tab value="iOS">
+
+```npm
+npx bake run ios
+```
+
+iOS shows the original logo on white.
+
+</Tab>
+<Tab value="Android">
+
+```npm
+npx bake run android
+```
+
+With the Android override, expect the padded logo on pale blue. Otherwise, expect the shared logo on white.
+
+</Tab>
+</Tabs>
+
+Close the rebuilt app completely and tap its icon. Look for the logo before the [first screen](/docs/reference/config-startup#screens).
+Hot reload skips this launch step.
+
+<Callout title="Shipping an embedded feature?">
+  The host controls its icon and splash. The CLI still validates any `app` settings and relative PNG paths when loading the config.
+  See [feature identity](/docs/guides/binary-distribution#feature-identity) or [package a standalone app](/docs/guides/packaging) with `--standalone`.
+</Callout>

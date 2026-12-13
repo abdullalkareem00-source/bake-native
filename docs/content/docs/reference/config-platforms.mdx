@@ -1,0 +1,132 @@
+---
+title: Platforms and permissions
+description: Choose targets, set minimum OS versions and declare native permissions.
+---
+
+<Availability scope="cli" />
+
+<Callout>
+  Change the existing `targets` list in [bake.config.ts](/docs/reference/config). Replace a platform string with its object to customize it.
+</Callout>
+
+## Choose platforms [#targets]
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: [ // [!code ++]
+    'web', // [!code ++]
+    { // [!code ++]
+      target: 'ios', // [!code ++]
+      minimumOSVersion: '17.0', // [!code ++]
+      infoPlist: { UIFileSharingEnabled: false }, // [!code ++]
+    }, // [!code ++]
+    'android', 'mac', 'windows', // [!code ++]
+  ], // [!code ++]
+});
+```
+
+`targets` accepts platform names or objects with a `target` field. List each platform once. Omitting `targets` selects `['web']`.
+
+| Platform | Optional fields on its target object |
+| --- | --- |
+| `web` | Use the string `'web'`. |
+| `ios` | `minimumOSVersion` starts at `'16.0'` (default). Use strings, booleans or string arrays in `infoPlist`. |
+| `android` | Set `minSdk`, extra `usesPermissions` or `usesFeatures` entries such as `{ name: 'android.hardware.camera', required: false }`. |
+| `mac` | `minimumSystemVersion` defaults to `'14.0'`. Add `dmg` and `resources` for packaging. |
+| `windows` | Add `nsis` and `resources` for packaging. |
+
+This example raises the minimum iOS version to 17 and turns off file sharing in the generated Info.plist.
+For desktop packaging, see [installers and resources](/docs/reference/config-desktop#desktop-installers-and-resources-inside-targets).
+
+[Run one platform](/docs/quick-start#run-the-counter) with `bake run`. `bake dev` defaults to web or the first target.
+
+`bake build` and `bake check` cover every target unless you pass [`--target`](/docs/reference/cli#options).
+
+## Android API level [#android]
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', 'android'],
+  android: { minSdk: 31 }, // [!code ++]
+});
+```
+
+Choose an API level from 29 (default) through 37. Android `filter: blur()` and `filter: drop-shadow()` require API 31 or later.
+
+Run `npx bake check` to check your CSS against that minimum. Raising it excludes older Android devices.
+
+### Android permissions and hardware
+
+To add manifest entries, move `minSdk` into the Android target. If you keep both values, they must match.
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', { // [!code ++]
+    target: 'android', // [!code ++]
+    minSdk: 31, // [!code ++]
+    usesPermissions: ['android.permission.VIBRATE'], // [!code ++]
+    usesFeatures: [{ name: 'android.hardware.camera', required: false }], // [!code ++]
+  }], // [!code ++]
+});
+```
+
+`usesPermissions` adds Android permission names. Each `usesFeatures` entry names hardware, optional by default.
+Set `required: true` only if the app cannot run without it.
+
+Rebuild with `npx bake run android` on API 31 or newer. Check the merged manifest for `VIBRATE` and an optional camera.
+To access the camera, also declare `permissions.camera` below.
+
+## Declare permissions [#permissions]
+
+```ts title="bake.config.ts"
+import { defineConfig } from 'bake-native';
+
+export default defineConfig({
+  targets: ['ios', { target: 'android', permissions: { microphone: false } }], // [!code ++]
+  permissions: { // [!code ++]
+    camera: 'Scan a receipt.', // [!code ++]
+    microphone: 'Record a voice note.', // [!code ++]
+    photos: { usage: 'Attach a photo.', ios: 'Choose a receipt photo.', android: false }, // [!code ++]
+    notifications: true, // [!code ++]
+  }, // [!code ++]
+});
+```
+
+Declare only the permissions your app uses. A reason string supplies the iOS usage description and selects the default Android permissions.
+
+| Setting | Effect |
+| --- | --- |
+| `usage` | Default reason for iOS. Provide a nonempty reason whenever iOS requires one. |
+| `ios` | Replace `usage` with a more specific reason or set `false` to skip iOS. |
+| `android` | Replace the defaults with one permission name or an array of names. Set `false` to skip Android. |
+| `targets[].permissions` | Override individual shared permissions for that target. Here Android omits the microphone. |
+
+### Choose a permission
+
+Android names below omit the `android.permission.` prefix. Use the full name in overrides.
+
+| Key | iOS use | Android defaults |
+| --- | --- | --- |
+| `camera` | Camera | `CAMERA` and an optional camera feature |
+| `photos` | Photo library | `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO` |
+| `microphone` | Audio recording | `RECORD_AUDIO` |
+| `location` | Location while in use | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` |
+| `locationAlways` | Always and when in use | `ACCESS_BACKGROUND_LOCATION` |
+| `notifications` | No usage string needed | `POST_NOTIFICATIONS` |
+| `biometrics` | Face ID | `USE_BIOMETRIC` |
+| `contacts` | Contacts | `READ_CONTACTS` |
+| `calendars` | Calendars | `READ_CALENDAR` |
+| `bluetooth` | Bluetooth | `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` |
+
+### Check the prompt
+
+Request access at runtime where required. A missing declaration for a protected module member can trigger `permission-missing`.
+
+For example, [add a scanner](/docs/modules/views#camera-view) with `requestPermission={true}` and rebuild.
+On an iPhone that hasn't granted or denied access, open the scanner and look for **Scan a receipt.** in the prompt.
