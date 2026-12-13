@@ -1,5 +1,6 @@
 package com.bakenative
 
+import android.animation.AnimatorSet
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
@@ -75,8 +76,132 @@ class BakeScreenStackTest {
         val args = listOf("detail", "default", mapOf("context" to mapOf("postpone" to held)))
         assertEquals(true, stack.call("push", args))
         assertEquals(false, stack.call("push", args))
-        views["detail"] = View(activity).also { container.addView(it) }
+        views["detail"] = FrameLayout(activity).also { container.addView(it) }
         main.idleFor(150, TimeUnit.MILLISECONDS)
+    }
+
+    @Test
+    fun edgeToEdgeStackKeepsItsFullHeightUnderThePinnedHeader() {
+        BakeNativeRootView.skipNativeInitForTest = true
+        val root = try {
+            BakeNativeRootView(activity)
+        } finally {
+            BakeNativeRootView.skipNativeInitForTest = false
+        }
+        root.headerInHostBar = false
+        root.layout(0, 0, 1080, 2400)
+        val header = root.host.createView(10) as BakeHeaderView
+        first.addView(header)
+        root.host.setCustomPayload(header, 0, """{"title":"Home"}""")
+        root.showScreenHeader(first)
+        assertTrue(root.pageScrollView.top > 0)
+        root.ignoresSafeArea = true
+        assertEquals(0, root.pageScrollView.top)
+        assertEquals(2400, root.pageScrollView.height)
+        root.destroy()
+    }
+
+    @Test
+    fun defaultPushAndReturnMoveTheWholePageInOppositeDirections() {
+        push(held = false)
+        main.idleFor(1, TimeUnit.SECONDS)
+        val detail = requireNotNull(manager.findFragmentByTag("detail"))
+        assertTrue(first.isTransitionGroup)
+        val view = requireNotNull(detail.view) as FrameLayout
+        assertTrue(view.isTransitionGroup)
+        val enter = detail.enterTransition as Fade
+        view.layout(0, 0, 400, 800)
+        val incoming = enter.onAppear(container, view, null, null)!!
+        incoming.start()
+        assertTrue(view.translationX > 0f)
+        incoming.end()
+        assertEquals(0f, view.translationX, 0f)
+        val outgoing = (detail.returnTransition as Fade).onDisappear(container, view, null, null)!!
+        outgoing.start()
+        (outgoing as AnimatorSet).currentPlayTime = outgoing.totalDuration / 2
+        assertTrue(view.translationX > 0f)
+        outgoing.end()
+        assertEquals(0f, view.translationX, 0f)
+    }
+
+    @Test
+    fun interruptedPageFadePreservesRestingTranslationAndRespectsRootRtl() {
+        val view = FrameLayout(activity)
+        container.layout(0, 0, 400, 800)
+        view.layout(0, 0, 400, 800)
+
+        // Start enter, pause mid-flight, then interrupt with return before cancelling the first animator.
+        val enter = PageFade(1f).onAppear(container, view, null, null) as AnimatorSet
+        enter.start()
+        enter.currentPlayTime = enter.totalDuration / 2
+        assertTrue(view.translationX > 0f)
+
+        val interrupt = PageFade(1f).onDisappear(container, view, null, null) as AnimatorSet
+        enter.cancel()
+        interrupt.start()
+        interrupt.end()
+        assertEquals(0f, view.translationX, 0f)
+
+        // RTL on the attached scene root flips slide direction even if a disappearing snapshot lacks layoutDirection.
+        activity.applicationInfo.flags =
+            activity.applicationInfo.flags or android.content.pm.ApplicationInfo.FLAG_SUPPORTS_RTL
+        container.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        assertEquals(View.LAYOUT_DIRECTION_RTL, container.layoutDirection)
+        val detached = View(activity)
+        val rtlEnter = PageFade(1f).onAppear(container, detached, null, null) as AnimatorSet
+        rtlEnter.start()
+        assertTrue(detached.translationX < 0f)
+        rtlEnter.end()
+        assertEquals(0f, detached.translationX, 0f)
+
+        val rtlExit = PageFade(1f).onDisappear(container, detached, null, null) as AnimatorSet
+        rtlExit.start()
+        rtlExit.currentPlayTime = rtlExit.totalDuration / 2
+        assertTrue(detached.translationX < 0f)
+        rtlExit.end()
+        assertEquals(0f, detached.translationX, 0f)
+    }
+
+    @Test
+    fun mixedTransitionsRestoreEachPagesTransitionGroupOnResume() {
+        push(held = false)
+        main.idleFor(1, TimeUnit.SECONDS)
+        val detail = views["detail"] as FrameLayout
+        assertTrue(detail.isTransitionGroup)
+
+        // Pushing a non-PageFade screen clears transitionGroup so shared elements can resolve.
+        val zoom = FrameLayout(activity).also { container.addView(it) }
+        views["photo"] = zoom
+        assertEquals(true, stack.call("push", listOf("photo", "zoom", emptyMap<String, Any>())))
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertFalse(detail.isTransitionGroup)
+        assertFalse(zoom.isTransitionGroup)
+
+        // Popping back to detail restores transitionGroup for detail's own PageFade return.
+        stack.call("pop", emptyList())
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertTrue(detail.isTransitionGroup)
+
+        // Reverse order: pushing default on top of a zoom screen sets transitionGroup,
+        // and popping restores false when returning to the zoom screen.
+        stack.call("pop", emptyList())
+        main.idleFor(1, TimeUnit.SECONDS)
+        val zoomBase = FrameLayout(activity).also { container.addView(it) }
+        views["zoom-base"] = zoomBase
+        assertEquals(true, stack.call("push", listOf("zoom-base", "zoom", emptyMap<String, Any>())))
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertFalse(zoomBase.isTransitionGroup)
+
+        val leaf = FrameLayout(activity).also { container.addView(it) }
+        views["leaf"] = leaf
+        assertEquals(true, stack.call("push", listOf("leaf", "default", emptyMap<String, Any>())))
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertTrue(zoomBase.isTransitionGroup)
+        assertTrue(leaf.isTransitionGroup)
+
+        stack.call("pop", emptyList())
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertFalse(zoomBase.isTransitionGroup)
     }
 
     @Test

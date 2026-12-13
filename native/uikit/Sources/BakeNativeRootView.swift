@@ -273,6 +273,7 @@ public final class BakeNativeRootView: UIView {
   public var ignoresSafeArea: Bool = false {
     didSet {
       guard oldValue != ignoresSafeArea else { return }
+      if pinnedTabBar != nil { layoutPinnedTabBarIfNeeded() }
       updateSafeAreaAndLayoutIfNeeded()
     }
   }
@@ -387,7 +388,8 @@ public final class BakeNativeRootView: UIView {
   /// insets (`effectiveLayoutSafeInsets()`) are 0; a pinned tab bar covers the bottom itself.
   private func cssSafeInsets() -> UIEdgeInsets {
     if ignoresSafeArea { return safeAreaInsets }
-    return UIEdgeInsets(top: 0, left: 0, bottom: pinnedTabBar != nil ? 0 : safeAreaInsets.bottom, right: 0)
+    let hasVisibleTabBar = pinnedTabBar?.isHidden == false
+    return UIEdgeInsets(top: 0, left: 0, bottom: hasVisibleTabBar ? 0 : safeAreaInsets.bottom, right: 0)
   }
 
   private func effectiveSafeFrame(insets: UIEdgeInsets? = nil) -> CGRect {
@@ -2051,7 +2053,7 @@ public final class BakeNativeRootView: UIView {
         tabBarBottomInset = 0
         syncPageScrollBottomInset()
       }
-      if prevTabBar != nil || prevInset != 0 {
+      if pinnedTabBar !== prevTabBar || prevInset != 0 {
         setNeedsLayout()
       }
       return
@@ -2078,8 +2080,9 @@ public final class BakeNativeRootView: UIView {
     if tabBar.frame != targetFrame {
       tabBar.applyFrame(targetFrame)
     }
-    if abs(tabBarBottomInset - barH) > 0.5 {
-      tabBarBottomInset = barH
+    let bottomInset = ignoresSafeArea ? 0 : barH
+    if abs(tabBarBottomInset - bottomInset) > 0.5 {
+      tabBarBottomInset = bottomInset
       syncPageScrollBottomInset()
     }
     if pinnedTabBar !== prevTabBar || abs(tabBarBottomInset - prevInset) > 0.5 {
