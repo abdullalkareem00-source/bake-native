@@ -245,9 +245,11 @@ final class BakeUIKitTests: XCTestCase {
     root.onJsLog = { _, msg in logs.append(msg) }
     root.loadBundle(baked: baked, bundle: bundle, initialSize: root.bounds.size, deferHermes: true)
     XCTAssertTrue(root.metrics.bakedLoaded)
-    let button = try XCTUnwrap(findDescendants(in: root) { $0 is BakeView }.first)
+    let page = root.pageContentViewForTesting
+    let button = try XCTUnwrap(page.subviews.first as? BakeView)
     XCTAssertTrue(button.accessibilityActivate())
     XCTAssertEqual(root.metrics.viewsCreatedOnAdopt, 1)
+    XCTAssertTrue(page.subviews.last === button)
     XCTAssertEqual(logs.filter { $0 == "replayed:press" }.count, 1)
   }
 

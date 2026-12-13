@@ -28,7 +28,11 @@ targets.append(contentsOf: [
     name: "BakeNativeKit",
     dependencies: kitDeps,
     path: "native/uikit/Sources",
-    linkerSettings: [.linkedLibrary("c++")]
+    linkerSettings: [
+      .linkedLibrary("c++"),
+      // Apps without FormatJS leave the JSI install hook undefined.
+      .unsafeFlags(["-Xlinker", "-U", "-Xlinker", "_bake_app_install_intl"]),
+    ]
   ),
   .testTarget(
     name: "BakeNativeKitTests",
