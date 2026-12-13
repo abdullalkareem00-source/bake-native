@@ -6,7 +6,7 @@ import { parseModuleSpec } from './native-specs.ts';
 import { usedViews, viewIssues } from './native-views.ts';
 import { appModules, LOCK_FILE, readLock, verifyModules } from './registry.ts';
 import { lowerCss, withoutSourceMarks } from './css-lower.ts';
-import { splitNativeChunks } from './native-chunks.ts';
+import { splitNativeChunks, type ResumableWake } from './native-chunks.ts';
 import { linkNativeImports } from './native-bundle.ts';
 import {
   failClosed,
@@ -46,9 +46,8 @@ export async function buildNativeSources(opts: Record<string, any>, gen: string,
   const chunks = outputs.filter((o: any) => o.type === 'chunk');
   const dev = opts.hmr ? devModules(chunks, opts.root) : null;
   const resumable = !dev && Boolean(opts.resumable) && Boolean(opts.bake && !bakeExcluded(opts));
-  const resumableIdleMs =
-    resumable && typeof opts.resumableIdleMs === 'number' && opts.resumableIdleMs > 0 ? opts.resumableIdleMs : null;
-  const split = dev ? null : splitNativeChunks(chunks, { resumable, idleMs: resumableIdleMs, root: opts.root });
+  const resumableWake: ResumableWake = opts.resumableWake ?? 'frame';
+  const split = dev ? null : splitNativeChunks(chunks, { resumable, wake: resumableWake, root: opts.root });
   // Hermes records the script URL in bytecode for stack traces. Give it the stable OTA
   // file name so two staged builds of identical code have the same HBC and frame cache key.
   const js = dev ? dev.js : split!.js;
@@ -200,7 +199,7 @@ export async function buildNativeSources(opts: Record<string, any>, gen: string,
     js,
     split,
     resumable,
-    resumableIdleMs,
+    resumableWake,
     css,
     fonts,
     inline,

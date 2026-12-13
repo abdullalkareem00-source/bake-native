@@ -219,12 +219,12 @@ export interface BakeConfig {
    */
   bake?: boolean;
   /**
-   * Enabled by default for baked native builds. Set false for immediate startup. Emits a small `app.hbc` that
-   * defers evaluating `chunks/app-main-<hash>.hbc` until first interaction (or after `idleMs` ms
-   * when `{ idleMs }` is configured so React `useEffect` and warm first-tap latency run after
-   * frame 0 settles without blocking boot).
+   * When a baked native app evaluates `chunks/app-main-<hash>.hbc` behind its small `app.hbc` shell.
+   * `true` (the default): right after the baked frame, so mount effects and animations start without
+   * input. `'interaction'`: on the first input (Octane handles a first press with its per-screen
+   * handler chunk). `false`: at once, with no shell.
    */
-  resumable?: boolean | { idleMs?: number };
+  resumable?: boolean | 'interaction';
   /**
    * Native module registries besides the official one, by alias: `bake add <alias>/<name>` copies
    * from them. A value is an https URL or a directory holding the registry's index.json

@@ -87,6 +87,8 @@ export function generateLarge20BakeOctane(outDir: string, screenCount = 20): voi
       null,
       2,
     ),
+    // The per-screen QRL arm: the first press runs before app-main is evaluated.
+    'bake.config.ts': "export default { resumable: 'interaction' };\n",
   };
   const imports: string[] = [];
   const routes: string[] = [];

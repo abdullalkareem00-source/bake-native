@@ -1,6 +1,6 @@
 # Resumable boot benchmarks: dead-zone 26–54 ms → 3.3–4.6 ms
 
-> **TL;DR** In headless Hermes, `--resumable` cut boot `app.hbc` by 99.4–99.8% and JS Ready to 3.3–4.6 ms. Octane QRL UI taps took 0.10–0.11 ms without `app-main`; React with a 50 ms idle pre-wake took 0.165 ms.
+> **TL;DR** In headless Hermes, resumable cut boot `app.hbc` by 99.4–99.8% and JS Ready to 3.3–4.6 ms. Octane QRL UI taps took 0.10–0.11 ms without `app-main`; React with a 50 ms pre-wake took 0.165 ms.
 
 Status: Done · Owner: gronxb · Date: 2026-12-12 · Type: reference
 

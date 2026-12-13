@@ -30,9 +30,8 @@ For a project with iOS enabled, look in `dist/ios/`. Substitute `android`, `mac`
 | `react` or `octane` | Framework version used to compile the bundle |
 | `files` | SHA-256 digests by relative path for code, styles, snapshots, assets and fonts |
 | `chunks` | Sorted list of lazy bytecode chunks, omitted for single-chunk builds |
-| `resumable` | `true` when built with `--resumable` / `resumable` config (omitted otherwise) |
+| `resumable` | `true` (starts right after the baked frame) or `"interaction"` (starts on the first input); omitted without a boot shell |
 | `resumableQrl` | Number of extracted Octane QRL handlers |
-| `resumableIdleMs` | Optional idle delay in milliseconds |
 | `assets` | Source paths mapped to hashed media filenames |
 | `fonts` | Font descriptors, sources and CSS in registration order |
 | `frame` | Default snapshot metadata ([`frame`](#frame)), or `null` when `bake: false` |

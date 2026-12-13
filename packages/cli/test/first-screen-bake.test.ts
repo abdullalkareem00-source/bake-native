@@ -122,7 +122,7 @@ test.skipIf(!process.env.BAKE_HEADLESS && !existsSync(headless))(
   'Hermes adopts a baked button after a new leading sibling in the same order as a fresh mount',
   () => {
     const { dist, baked } = bake({
-      'bake.config.ts': "export default { targets: ['mac'], resumable: { idleMs: 1 } };",
+      'bake.config.ts': "export default { targets: ['mac'], resumable: true };",
       'src/App.tsx': `export function App() {
   const baking = (globalThis as any).__bakeBaking;
   return <div>{!baking && <span>First</span>}<button>Second</button><span>{baking ? 'Old' : null}</span></div>;

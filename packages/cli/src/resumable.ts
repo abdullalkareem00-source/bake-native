@@ -403,22 +403,23 @@ export function buildResumableQrlBootShell(
   plan: ResumableQrlPlan,
   chunkMap: Record<string, string>,
   mainLogicalId = 'app-main',
-  idleMs: number | null = null,
+  wakeAfterFrame = true,
 ): string {
-  return qrlBootShell(lazyChunkRuntime, chunkMap, mainLogicalId, idleMs, `var id=${JSON.stringify(plan.chunk.logicalId)};`);
+  return qrlBootShell(lazyChunkRuntime, chunkMap, mainLogicalId, wakeAfterFrame, `var id=${JSON.stringify(plan.chunk.logicalId)};`);
 }
 
 function qrlBootShell(
   lazyChunkRuntime: string,
   chunkMap: Record<string, string>,
   mainLogicalId: string,
-  idleMs: number | null,
+  wakeAfterFrame: boolean,
   resolveScreen: string,
 ): string {
-  const hasIdle = typeof idleMs === 'number' && idleMs > 0;
-  const idleDecl = hasIdle ? ',it=0' : '';
-  const idleClear = hasIdle ? 'if(it){if(typeof clearTimeout==="function")clearTimeout(it);it=0;}' : '';
-  const idleSchedule = hasIdle ? `it=typeof setTimeout==="function"?setTimeout(wake,${idleMs}):0;` : '';
+  // Right after the baked frame: the next timer turn, cancelled by an earlier input. Not 0 ms: hosts
+  // drain zero-delay timers with the boot script's own work (scheduler flushes) before the first commit.
+  const idleDecl = wakeAfterFrame ? ',it=0' : '';
+  const idleClear = wakeAfterFrame ? 'if(it){if(typeof clearTimeout==="function")clearTimeout(it);it=0;}' : '';
+  const idleSchedule = wakeAfterFrame ? 'it=typeof setTimeout==="function"?setTimeout(wake,1):0;' : '';
   return (
     lazyChunkRuntime +
     chunkManifest(chunkMap) +
@@ -536,7 +537,7 @@ export function buildMultiScreenResumableQrlBundle(
   defaultScreen: string,
   chunkMap: Record<string, string>,
   mainLogicalId = 'app-main',
-  idleMs: number | null = null,
+  wakeAfterFrame = true,
 ): MultiScreenQrlBundle {
   const extraChunks: { logicalId: string; jsRel: string; hbcRel: string; code: string }[] = [];
   const screenQrlMap: Record<string, string> = {};
@@ -557,6 +558,6 @@ export function buildMultiScreenResumableQrlBundle(
     `var file=${JSON.stringify(screenQrlMap)}[scr];if(typeof file==="string"){` +
     `var id="qrl-screen-"+file.slice(0,-9);` +
     `__bnChunk.m[id]=file.slice(-8);}`;
-  const bootJs = qrlBootShell(lazyChunkRuntime, chunkMap, mainLogicalId, idleMs, resolveScreen);
+  const bootJs = qrlBootShell(lazyChunkRuntime, chunkMap, mainLogicalId, wakeAfterFrame, resolveScreen);
   return { bootJs, extraChunks, handlerCount };
 }

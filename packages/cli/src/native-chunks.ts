@@ -8,15 +8,22 @@ export const CJS_FACTORY_HEAD = '(function (require, module, exports) {\n';
 export const DEV_FACTORY_HEAD = `(function (require, module, exports, ${DEV_HOT}, $RefreshReg$, $RefreshSig$) {\n`;
 export const DEV_FACTORY_TAIL = '\n})';
 
+/**
+ * When a resumable app evaluates its runtime chunk (`resumable` in bake.config.ts): `frame` right after
+ * the baked frame (`true`), `interaction` on the first input (`'interaction'`).
+ */
+export type ResumableWake = 'frame' | 'interaction';
+
 export const LAZY_CHUNK_RUNTIME =
   'globalThis.__bnChunk=(function(){var f={},c={};function r(id){if(c[id])return c[id].exports;if(!f[id]){var p="chunks/"+id+"-"+__bnChunk.m[id]+".hbc";if(!globalThis.__bn||typeof globalThis.__bn.evalChunk!=="function")throw new Error("lazy chunk loader unavailable: "+p);globalThis.__bn.evalChunk(p);if(!f[id])throw new Error("chunk did not register: "+id);}var mod=c[id]={exports:{}};f[id](r,mod,mod.exports);return mod.exports;}return{d:function(id,fn){f[id]=fn;},r:r,f:f,c:c};})();';
 
-function resumableBootShell(mainLogicalId: string, idleMs: number | null = null): string {
+function resumableBootShell(mainLogicalId: string, wakeAfterFrame: boolean): string {
   // The runtime chains the previous host listener. Restore it before loading the runtime to avoid recursion.
-  const hasIdle = typeof idleMs === 'number' && idleMs > 0;
-  const idleDecl = hasIdle ? ',it=0' : '';
-  const idleClear = hasIdle ? 'if(it){if(typeof clearTimeout==="function")clearTimeout(it);it=0;}' : '';
-  const idleSchedule = hasIdle ? `it=typeof setTimeout==="function"?setTimeout(wake,${idleMs}):0;` : '';
+  // Right after the baked frame: the next timer turn, cancelled by an earlier input. Not 0 ms: hosts
+  // drain zero-delay timers with the boot script's own work (scheduler flushes) before the first commit.
+  const idleDecl = wakeAfterFrame ? ',it=0' : '';
+  const idleClear = wakeAfterFrame ? 'if(it){if(typeof clearTimeout==="function")clearTimeout(it);it=0;}' : '';
+  const idleSchedule = wakeAfterFrame ? 'it=typeof setTimeout==="function"?setTimeout(wake,1):0;' : '';
   return (
     `(function(){var ph=globalThis.__bnHostEvent,w=false${idleDecl};function wake(){if(w)return;w=true;${idleClear}globalThis.__bnHostEvent=ph;__bnChunk.r(${JSON.stringify(mainLogicalId)});}globalThis.__bnWake=wake;` +
     `if(globalThis.__bakeBaking||!globalThis.__bn||typeof globalThis.__bn.hasBakedTree!=="function"||!globalThis.__bn.hasBakedTree()){wake();return;}` +
@@ -253,7 +260,7 @@ export function lazyRouteScreensPlugin(parseAst: (code: string) => any) {
  */
 export function splitNativeChunks(
   chunks: any[],
-  opts: { resumable?: boolean; idleMs?: number | null; root?: string } = {},
+  opts: { resumable?: boolean; wake?: ResumableWake; root?: string } = {},
 ) {
   const entry = chunks.find((c) => c.isEntry) ?? chunks[0];
   if (!entry) throw new Error('native build produced no entry chunk');
@@ -346,7 +353,7 @@ export function splitNativeChunks(
     js =
       LAZY_CHUNK_RUNTIME +
       chunkManifest(chunkMap) +
-      resumableBootShell('app-main', opts.idleMs ?? null);
+      resumableBootShell('app-main', (opts.wake ?? 'frame') === 'frame');
   } else {
     js =
       LAZY_CHUNK_RUNTIME +

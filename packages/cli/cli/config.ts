@@ -28,6 +28,7 @@ import { flag } from '@optique/core/primitives';
 import type { ValueParser } from '@optique/core/valueparser';
 import { loadConfig } from 'unconfig';
 import { validateViteConfig } from '../src/vite-config.ts';
+import type { ResumableWake } from '../src/native-chunks.ts';
 import { configFonts } from './fonts.js';
 import { appEntries, type NoticeComponent } from '../src/notices.ts';
 import { standaloneApp } from './standalone-app.js';
@@ -156,7 +157,7 @@ export function configBuildFields(config: LoadedConfig | null) {
     screens: config?.screens,
     unbaked: config ? !config.bake : false,
     resumable: config?.resumable.enabled ?? true,
-    resumableIdleMs: config?.resumable.idleMs ?? null,
+    resumableWake: config?.resumable.wake ?? 'frame',
   };
 }
 
@@ -301,7 +302,7 @@ export interface LoadedConfig {
   /** `bake` (true when not set): whether `bake build --bake` bakes this app's first screen. */
   bake: boolean;
   /** `resumable` (enabled by default for baked native builds). */
-  resumable: { enabled: boolean; idleMs: number | null };
+  resumable: { enabled: boolean; wake: ResumableWake };
   /** `registries` ({} when not set). */
   registries: Record<string, string | BakeRegistry>;
   /** `direct`: on (default) and the excluded globs. */
@@ -381,7 +382,7 @@ export function validateConfig(
   permissions: ResolvedPermissions;
   androidMinSdk: number;
   screens?: ResolvedScreens;
-  resumable: { enabled: boolean; idleMs: number | null };
+  resumable: { enabled: boolean; wake: ResumableWake };
   direct: { on: boolean; exclude: string[] };
   css: LoadedConfig['css'];
   fontSettings: LoadedConfig['fontSettings'];
@@ -1518,34 +1519,22 @@ function validateBake(bake: unknown, text: string, fail: (where: string, what: s
   );
 }
 
-/** `resumable`: boolean or `{ idleMs?: number }`. */
+/**
+ * `resumable`: `true` (the default) shows the baked frame and evaluates the app right after it,
+ * `'interaction'` waits for the first input, `false` evaluates the app at once.
+ */
 function validateResumable(
   resumable: unknown,
   text: string,
   fail: (where: string, what: string) => never,
-): { enabled: boolean; idleMs: number | null } {
-  if (resumable === false) return { enabled: false, idleMs: null };
-  if (resumable === true) return { enabled: true, idleMs: null };
-  if (resumable === null || typeof resumable !== 'object' || Array.isArray(resumable)) {
-    fail(
-      locate(text, 'resumable'),
-      `resumable must be true, false, or { idleMs?: number }, not ${JSON.stringify(resumable)}`,
-    );
-  }
-  const obj = resumable as Record<string, unknown>;
-  for (const k of Object.keys(obj)) {
-    if (k !== 'idleMs') {
-      fail(locate(text, k) || locate(text, 'resumable'), `resumable: unknown key "${k}" (expected idleMs)`);
-    }
-  }
-  if (obj.idleMs === undefined) return { enabled: true, idleMs: null };
-  if (typeof obj.idleMs !== 'number' || !Number.isInteger(obj.idleMs) || obj.idleMs < 1) {
-    fail(
-      locate(text, 'idleMs') || locate(text, 'resumable'),
-      `resumable.idleMs must be a positive integer (ms), not ${JSON.stringify(obj.idleMs)}`,
-    );
-  }
-  return { enabled: true, idleMs: obj.idleMs };
+): { enabled: boolean; wake: ResumableWake } {
+  if (resumable === false) return { enabled: false, wake: 'frame' };
+  if (resumable === true) return { enabled: true, wake: 'frame' };
+  if (resumable === 'interaction') return { enabled: true, wake: 'interaction' };
+  fail(
+    locate(text, 'resumable'),
+    `resumable must be true (start right after the baked frame), 'interaction' (start on the first input) or false (start at once), not ${JSON.stringify(resumable)}`,
+  );
 }
 
 /** `android`: an object with `minSdk`, an integer from ANDROID_MIN_SDK to ANDROID_MAX_SDK. Returns the minSdk and whether it was set explicitly. */

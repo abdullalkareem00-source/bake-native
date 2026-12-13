@@ -41,7 +41,7 @@ import {
 } from './build-modules.ts';
 
 function prepareBootShell(
-  { js, split, resumable, resumableIdleMs }: NativeSources,
+  { js, split, resumable, resumableWake }: NativeSources,
   { declaredScreens, preview, screenPreviews }: NativePreviews,
   { react, parseAst }: BuildTools,
 ) {
@@ -69,7 +69,13 @@ function prepareBootShell(
         split.extraChunks.push({ logicalId: qc.logicalId, jsRel: qc.jsRel, hbcRel: qc.hbcRel, code: qc.code });
         split.lazyChunkCode?.set(qc.hbcRel, qc.code);
         split.extraChunks.sort((a, b) => (a.hbcRel < b.hbcRel ? -1 : a.hbcRel > b.hbcRel ? 1 : 0));
-        js = buildResumableQrlBootShell(LAZY_CHUNK_RUNTIME, qrlPlan, split.chunkMap, 'app-main', resumableIdleMs);
+        js = buildResumableQrlBootShell(
+          LAZY_CHUNK_RUNTIME,
+          qrlPlan,
+          split.chunkMap,
+          'app-main',
+          resumableWake === 'frame',
+        );
         qrlChunkCount = qrlPlan.handlers.length;
       }
     } else if (declaredScreens && screenPreviews.size > 0) {
@@ -92,7 +98,7 @@ function prepareBootShell(
           declaredScreens.defaultScreen,
           split.chunkMap,
           'app-main',
-          resumableIdleMs,
+          resumableWake === 'frame',
         );
         for (const c of multi.extraChunks) {
           split.extraChunks.push(c);
@@ -136,7 +142,7 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
     chunks,
     dev,
     resumable,
-    resumableIdleMs,
+    resumableWake,
     css,
     fonts,
     inline,
@@ -441,8 +447,7 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
         hermesBytecode: compiled.hermesBytecode,
         ...(react ? { react: version } : { octane: version }),
         files: Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
-        ...(resumable ? { resumable: true } : {}),
-        ...(resumableIdleMs !== null ? { resumableIdleMs } : {}),
+        ...(resumable ? { resumable: resumableWake === 'frame' ? true : resumableWake } : {}),
         ...(qrlChunkCount > 0 ? { resumableQrl: qrlChunkCount } : {}),
         ...(emittedChunks.length ? { chunks: emittedChunks.map((c) => c.id).sort() } : {}),
         assets: emitted.manifest,

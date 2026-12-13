@@ -143,17 +143,17 @@ Use `login` here and `/login` for [routes](/docs/guides/screens).
 
 React and Strong Octane require a predictable first screen. Show a placeholder and load host data in an effect, or [opt out for an individual screen](/docs/guides/screens).
 
-### Deferred startup [#resumable]
+### Start after the first screen [#resumable]
 
-Deferred startup requires a baked native build without hot reload. Enabling it conflicts with `bake: false`.
+The boot shell requires a baked native build without hot reload. Enabling it conflicts with `bake: false`.
 
 | Setting | When the main chunk loads |
 | --- | --- |
-| `resumable: false` | Immediately |
-| `resumable: true` (default) | On the first interaction that needs the main chunk. Octane can handle some taps separately. |
-| `resumable: { idleMs: 50 }` | On the first interaction that needs it or after 50 ms, whichever comes first. Use a positive integer. |
+| `resumable: true` (default) | Right after the baked first screen, or on an earlier interaction. Effects run without a tap. |
+| `resumable: 'interaction'` | On the first interaction that needs the main chunk. Octane can handle some taps separately. |
+| `resumable: false` | Immediately, with no boot shell |
 
-Without a snapshot, startup is immediate. Use `idleMs` for effects that need no input.
+Without a snapshot, startup is immediate. `bake build` has no flag for this.
 
 ## Choose how code builds
 

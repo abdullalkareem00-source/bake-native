@@ -134,9 +134,6 @@ Web produces a site in `dist/web/`. Each native directory contains bytecode, CSS
 | `--root`, `--out` | Change the project root and output directory. Defaults are `.` and `dist`. |
 | `--style` | Load a stylesheet before `src/styles.css`. Repeat for multiple files. |
 | `--viewport` | Set reference dimensions for the snapshot, such as `390x844`. The device still determines the layout. |
-| `--resumable` | Enable deferred startup, the default for baked native builds without hot reload. See [startup options](/docs/reference/config#resumable). |
-| `--no-resumable` | Load the main chunk immediately, overriding deferred startup and any configured idle timer. |
-| `--resumable-idle` | Enable the same native startup mode with an idle timer in milliseconds, minimum `1`. |
 | `--hermesc`, `--hermesc-flags` | Choose the Hermes compiler and its flags. Builds default to `-O`, development to `-O0`. |
 
 Keep the compiler's optional toolchain dependency installed. An explicit `--hermesc` takes precedence over `BAKE_HERMESC` and the installed compiler.

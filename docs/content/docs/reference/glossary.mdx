@@ -40,10 +40,9 @@ A native app can show its first screen before JavaScript starts. The host draws 
 
 | Term | Meaning |
 | --- | --- |
-| [Resumability](/docs/concepts/resumability) | Deferring application startup work until the user interacts or an idle timer fires. |
+| [Resumability](/docs/concepts/resumability) | Showing the baked first screen from a small boot shell and starting the app right after it or on the first interaction. |
 | Boot shell | The small `app.hbc` entry point in a resumable build that loads more code as needed. |
 | Lazy chunk | A bytecode file bundled with the app and evaluated on demand. |
-| Idle wake-up | Starting deferred code after the configured `idleMs` delay if interaction has not already started it. |
 | QRL (Quick Resource Locator) | A reference to a handler and its code chunk. Octane can group eligible handlers by screen. |
 | Zero hydration | Handling an eligible interaction without starting the full application runtime. |
 | [Delta OTA update](/docs/guides/updates) | Delivering changed files over the air. Stable chunk identifiers help unchanged screens retain their original hashes. |

@@ -51,7 +51,7 @@ are derived from those canonical traces (`benchmarks/trace.ts`).
      - **Section E1 (20-Screen Large App `Large20`, ~2 MiB JS, 24,000 indexed
        items)**: Generated from the single deterministic generator
        `benchmarks/apps/large20/generate.ts` for all 4 arms (Bake Native Octane
-       `--bake --resumable`, Bake Native React `--bake --resumable-idle 50`,
+       `resumable: 'interaction'`, Bake Native React default `resumable: true`,
        Nitro UI Static Hermes, React Native Fabric).
      - **Section E2 (Cold-Hermes Resumability, 14 arms)**: Cold OS processes on
        real `bake_headless` comparing monolithic vs pre-baked vs resumable idle

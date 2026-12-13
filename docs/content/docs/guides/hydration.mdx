@@ -66,26 +66,27 @@ The same effect replaces the placeholder with a timestamp on every platform. Che
 
 ![Opened at shows an ISO timestamp after mounting in Chromium](/images/hydration-web.jpg)
 
-## Defer app code until interaction [#resumable-boot-shells-and-lazy-hbc-chunks]
+## Load app code after the first screen [#resumable-boot-shells-and-lazy-hbc-chunks]
 
-Baked native builds defer startup by default. To run effects even without input, add an idle timer to `bake.config.ts`.
+Baked native builds load app code from a small boot shell by default. Pick when the app starts in `bake.config.ts`.
 
 ```ts title="bake.config.ts"
-resumable: { idleMs: 50 },
+resumable: true, // default: start right after the baked first screen
+// resumable: 'interaction', // start on the first tap
+// resumable: false, // no boot shell: start at once
 ```
 
-This example lets the app load after 50 milliseconds or earlier if the user interacts.
-Use `resumable: true` to omit the timer. Without a snapshot, the app starts immediately.
+With `true`, mount effects and animations run without a tap. A tap that arrives first starts the app at once.
+Without a baked first screen, the app starts immediately.
 
 ```npm
 npx bake build
 ```
 
 Copy the entire output, including `chunks/`, to the host. Relaunch and test both an immediate tap and a delayed tap.
-Compare the result with `npx bake build --no-resumable` for immediate startup.
 
-<Callout type="info" title="When should I use a timer?">
-  Use a timer if an effect needs to start even when nobody taps the screen.
+<Callout type="info" title="When should I wait for the first tap?">
+  Use `'interaction'` when the first screen only waits for input, so nothing loads until the user taps.
   [Resumability](/docs/concepts/resumability) explains how React and Octane handle the first interaction.
 </Callout>
 

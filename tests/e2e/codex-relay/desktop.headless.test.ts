@@ -19,8 +19,8 @@ test.skipIf(!desktopTarget)(
     const bin = hostBinary();
     const dist = buildExample(join(repo, 'examples/codex-relay'), '1280x800');
     const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'));
+    // The default wakes right after the baked frame, so saved connections restore with no input.
     expect(manifest.resumable).toBe(true);
-    expect(manifest.resumableIdleMs).toBe(50);
     const relay = await startE2eeRelayServer();
     const reply = 'End-to-end encrypted relay session active across all screens.';
     try {

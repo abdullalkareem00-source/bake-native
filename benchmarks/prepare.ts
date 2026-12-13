@@ -155,11 +155,9 @@ function buildBakeNativeIosApp(destAppPath, teamId) {
   const large20ReactDir = resolve(CACHE_DIR, 'large20/react');
   generateLarge20BakeOctane(large20OctaneDir, 20);
   generateLarge20BakeReact(large20ReactDir, 20);
-  buildBakeBundle('ios', large20OctaneDir, resolve(assetsDir, 'octane-large20-resumable'), {}, ['--resumable']);
-  buildBakeBundle('ios', large20ReactDir, resolve(assetsDir, 'react-large20-resumable'), {}, [
-    '--resumable-idle',
-    '50',
-  ]);
+  // resumable comes from each generated bake.config.ts (Octane waits for the first input, React wakes after the baked frame).
+  buildBakeBundle('ios', large20OctaneDir, resolve(assetsDir, 'octane-large20-resumable'));
+  buildBakeBundle('ios', large20ReactDir, resolve(assetsDir, 'react-large20-resumable'));
 
   execFileSync('xcodegen', ['generate'], { cwd: iosDir, stdio: 'inherit' });
   execFileSync(
@@ -553,7 +551,7 @@ export function prepareAndroidApps({ grep = '', rebuild = false } = {}) {
       else generateLarge20BakeOctane(genDir);
       execFileSync(
         process.execPath,
-        [BAKE_CLI, 'build', '--target', 'android', ...(isReact ? ['--resumable-idle', '50'] : ['--resumable'])],
+        [BAKE_CLI, 'build', '--target', 'android'],
         { cwd: genDir, stdio: 'inherit', env: { ...process.env } },
       );
       copyBundleRuntimeFiles(resolve(genDir, 'dist/android'), resolve(out, 'large20'));

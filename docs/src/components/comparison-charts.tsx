@@ -1323,18 +1323,18 @@ const TRACE_SOURCE_LABEL: Record<TraceSummary['traceSource'], string> = {
 
 const RESUMABILITY_ARM_SHORT_LABEL: Record<string, string> = {
   'octane-20screen-monolithic': 'Octane · Monolithic',
-  'octane-20screen-resumable-idle': 'Octane · Idle',
+  'octane-20screen-resumable-idle': 'Octane · After frame',
   'octane-20screen-resumable-qrl': 'Octane · QRL',
   'react-20screen-monolithic': 'React · Monolithic',
-  'react-20screen-resumable-idle': 'React · Idle',
+  'react-20screen-resumable-idle': 'React · After frame',
 };
 
 const RESUMABILITY_ARM_LABEL: Record<string, string> = {
   'octane-20screen-monolithic': 'Octane · Monolithic',
-  'octane-20screen-resumable-idle': 'Octane · Resumable (idle)',
+  'octane-20screen-resumable-idle': 'Octane · Resumable (after frame)',
   'octane-20screen-resumable-qrl': 'Octane · Per-Screen QRL',
   'react-20screen-monolithic': 'React · Monolithic',
-  'react-20screen-resumable-idle': 'React · Resumable (idle)',
+  'react-20screen-resumable-idle': 'React · Resumable (after frame)',
 };
 
 function TraceTimelineStrip({
@@ -1408,7 +1408,7 @@ function TraceTimelineStrip({
     presentNames.has('native_init') && { label: 'OS / Native init', color: '#64748b' },
     presentNames.has('snapshot_decode_commit') && { label: 'Frame 0 (baked)', color: '#10b981' },
     (presentNames.has('hermes_init') || presentNames.has('boot_eval')) && { label: 'Hermes & boot', color: '#0ea5e9' },
-    presentNames.has('idle_wake') && { label: 'Idle hydration', color: '#f59e0b' },
+    presentNames.has('idle_wake') && { label: 'Hydration after frame', color: '#f59e0b' },
     presentNames.has('handler_exec') && { label: 'First tap', color: '#f43f5e' },
   ].filter(Boolean) as Array<{ label: string; color: string }>;
 
@@ -1457,7 +1457,7 @@ function TraceTimelineStrip({
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-fd-muted-foreground tabular-nums">
                   {fc != null && <span>Frame 0 {fmt(fc, 1)} ms</span>}
                   {jsReady != null && <span>· JS {fmt(jsReady, 1)} ms</span>}
-                  {idleSpan && <span>· Idle {fmt(idleSpan.durMs, 1)} ms</span>}
+                  {idleSpan && <span>· After frame {fmt(idleSpan.durMs, 1)} ms</span>}
                   {presented != null && (
                     <span className={isBest ? 'font-semibold text-sky-600 dark:text-sky-400' : 'font-semibold text-fd-foreground'}>
                       · Total {fmt(presented, 1)} ms
@@ -1751,7 +1751,7 @@ export function ResumabilityChart() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-semibold text-fd-foreground">
-            20-Screen App — Monolithic vs Resumable Idle vs Octane QRL
+            20-Screen App — Monolithic vs Resumable after frame vs Octane on interaction
           </span>
           <span className="rounded-md bg-fd-secondary px-2 py-0.5 text-[11px] text-fd-muted-foreground">
             Cold Hermes ({res.runs} runs)

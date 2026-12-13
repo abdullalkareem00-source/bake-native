@@ -1,30 +1,35 @@
 ---
 title: Resumability
-description: Load code only when the user touches it—shrinking boot app.hbc to a few kilobytes, queuing early taps, and resuming local .hbc chunks on demand.
+description: Show the baked first screen from a few-kilobyte app.hbc, start the app right after it or on the first tap, queue early taps, and load local .hbc chunks on demand.
 ---
 
 Painting `frame.baked` eliminates the white screen, but evaluating a monolithic `app.hbc` on a large app still leaves a **cold-start dead-zone** before the first tap responds.
-**BakeNative Resumability** shrinks startup `app.hbc` to 2.5–6.1 KiB (6.5 KiB with Octane idle) and loads local `.hbc` chunks on demand.
+**BakeNative Resumability** shrinks startup `app.hbc` to 2.5–6.1 KiB (Octane up to 6.5 KiB) and loads local `.hbc` chunks on demand.
 
 <ResumabilityTimelineDiagram />
 
 ## Choose when the app starts
 
-Baked native builds without hot reload use `resumable: true` by default for React and Octane.
-Set [`resumable: false`](/docs/reference/config#resumable) or pass `--no-resumable` to start the app immediately.
+Set [`resumable`](/docs/reference/config#resumable) in `bake.config.ts`. It is the only switch; `bake build` has no flag for it.
 
 ```ts title="bake.config.ts"
 import { defineConfig } from 'bake-native';
 
 export default defineConfig({
   targets: ['web', 'ios', 'android'],
-  resumable: true,
+  resumable: true, // the default
 });
 ```
 
-Set `resumable: { idleMs: 50 }` to start the full runtime after 50 ms unless it has already started.
-You can also pass `--resumable` or `--resumable-idle 50` to `bake build`.
-Web targets keep standard Vite code splitting.
+| Value | The app starts | Use it when |
+|---|---|---|
+| `true` (default) | Right after the baked first screen, or on an earlier tap | Effects, animations or data loading run on mount |
+| `'interaction'` | On the first tap | The screen waits for input and you want the smallest start |
+| `false` | At once, with no boot shell | The whole app must run before the first tap; `bake: false` sets it |
+
+With `true`, a screen that animates on mount shows its baked first pose. It starts moving as soon as the runtime is ready.
+
+Debug builds with hot reload and web targets do not use the boot shell. Web keeps standard Vite code splitting.
 
 ## Why Octane goes further than React
 
@@ -35,12 +40,14 @@ Octane's compiler breaks past that hydration ceiling, inspired by [Qwik's resuma
 It extracts pure state, patchers, and handlers into one `~1 KiB` QRL chunk per screen.
 The first tap runs with **0-hydration** (`7.1 KiB` total—**84× less bytecode than React**) while `vendor` and `app-main` stay unloaded.
 
-| Aspect | React (`resumable: { idleMs: 50 }`) | Octane (`resumable: true`, Per-Screen QRL) |
+| Aspect | React (`resumable: true`) | Octane (`resumable: 'interaction'`, Per-Screen QRL) |
 |---|---|---|
 | **Boot shell (`app.hbc`)** | 2.5–3.5 KiB | 3.8–6.1 KiB |
 | **Loaded by first tap (20 screens)** | **593.2 KiB (26.3%)** — hydrates React + active screen; skips 19 screens | **7.1 KiB (0.32%)** — 1 QRL chunk, 0-hydration (`vendor` & `app-main` unloaded) |
-| **Idle hydration cost** | **6.49 ms** pre-wake after `idleMs` (earlier tap cancels timer) | **0 ms** — stays 0-hydration until `@if`, `@for`, effects, or navigation |
+| **Wake before any tap** | **6.49 ms** to hydrate after the baked frame (an earlier tap wakes it at once) | **0 ms** — stays 0-hydration until `@if`, `@for`, effects, or navigation |
 | **Guarantee** | 100% standard React (`useEffect`, Context, `React.lazy`, `<Suspense>`) | Compiler-verified pure extraction; auto-escalates to `wake()` when needed |
+
+Octane keeps 0 hydration only with `'interaction'`. With the default `true`, the app starts right after the baked frame, so a later tap reaches the full runtime.
 
 <Callout type="info" title="Why Octane emits 1 QRL chunk per screen">
   Splitting every button into its own `.hbc` file multiplies `evalChunk` overhead. Octane consolidates a screen's eligible state, patchers, and handlers into one ~1 KiB `chunks/qrl-screen[-<slug>]-<hash8>.hbc` file.
@@ -49,7 +56,7 @@ The first tap runs with **0-hydration** (`7.1 KiB` total—**84× less bytecode 
 ## How early taps are queued
 
 Users can tap Frame 0 immediately while Hermes is still booting.
-On iOS and Android, `BakeNativeRootView` wakes Hermes at once (`startHermesIfNeeded()`).
+On iOS and Android, `BakeNativeRootView` starts Hermes as soon as a tap arrives (`startHermesIfNeeded()`).
 It queues up to 64 interactive events (`press`, `click`, `input`, `change`, `keydown`, `submit`, and 5 more).
 
 Once adoption finishes, queued events replay in FIFO order whenever each target's live node binding is still intact.
@@ -72,7 +79,7 @@ Once adoption finishes, queued events replay in FIFO order whenever each target'
 | **Serialized Frame 0** | HTML + `<script type="qwik/json">` | Build-time binary `frame.baked` laid out by Rust + Taffy before Hermes starts |
 | **Event bootstrap** | Global `qwikloader.js` on DOM | Native FIFO tap queue in `BakeNativeRootView` + tiny `app.hbc` boot shell |
 | **Lazy code unit** | Network-fetched JS modules | Local AOT Hermes bytecode (`chunks/*.hbc`) loaded synchronously via `__bn.evalChunk` |
-| **React support** | Qwik React islands | Native `resumable: { idleMs: 50 }` boot shell + lazy route chunks with full React 19 semantics |
+| **React support** | Qwik React islands | Native `resumable: true` boot shell + lazy route chunks with full React 19 semantics |
 
 ## Next steps
 

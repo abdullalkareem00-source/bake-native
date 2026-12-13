@@ -84,7 +84,7 @@ create-bake-app
 bin create-bake-app -> ./dist/bin.js
 
 bake add: --dry-run --json --overwrite --registry --root
-bake build: --hermesc --hermesc-flags --json --no-resumable --no-strict-aot --out --resumable --resumable-idle --root --strict-aot --style --target --viewport -t
+bake build: --hermesc --hermesc-flags --json --no-strict-aot --out --root --strict-aot --style --target --viewport -t
 bake check: --aot --json --no-strict-aot --root --strict-aot --style --target -t
 bake dev: --bundle-id --hermesc --hermesc-flags --host --ios-host --json --no-strict-aot --once --open --package --port --root --serial --strict-aot --style --target --udid -t
 bake devices: --json --target -t
@@ -157,7 +157,7 @@ bake view gen: --check --out --root
 bake view new: --root
 bake: --help --version -h
 usage bake add [--root PATH] [--registry URL] [--overwrite] [--dry-run] [--json] MODULE...
-usage bake build [-t/--target TARGETS] [--root PATH] [--out PATH] [--hermesc PATH] [--hermesc-flags FLAGS] [--json] [--style STYLESHEET...] [(--strict-aot | --no-strict-aot)] [--viewport WIDTHxHEIGHT] [--resumable] [--no-resumable] [--resumable-idle MS]
+usage bake build [-t/--target TARGETS] [--root PATH] [--out PATH] [--hermesc PATH] [--hermesc-flags FLAGS] [--json] [--style STYLESHEET...] [(--strict-aot | --no-strict-aot)] [--viewport WIDTHxHEIGHT]
 usage bake check [-t/--target TARGETS] [--root PATH] [--style STYLESHEET...] [--aot] [--json] [(--strict-aot | --no-strict-aot)]
 usage bake dev [-t/--target TARGETS] [--root PATH] [--port PORT] [--open] [--host PATH] [--udid UDID] [--bundle-id ID] [--ios-host PATH] [--serial SERIAL] [--package NAME] [--hermesc PATH] [--hermesc-flags FLAGS] [--style STYLESHEET...] [--json] [--once] [(--strict-aot | --no-strict-aot)]
 usage bake devices [-t/--target PLATFORM] [--json] [PLATFORM]

@@ -813,7 +813,7 @@ export async function bundleNative(
                               name: 'vendor',
                               test: /[\\/]node_modules[\\/](?:react|react-dom|react-reconciler|scheduler|octane)[\\/]|[\\/]packages[\\/](?:react|octane|core)[\\/]/,
                               // Always isolate the React framework runtime (~450 KiB) into an immutable
-                              // `chunks/vendor-<hash>.hbc` in --resumable builds for Delta OTA reuse, and
+                              // `chunks/vendor-<hash>.hbc` in resumable builds for Delta OTA reuse, and
                               // whenever 2+ chunks share the framework (multi-screen / dynamic import apps)
                               // while keeping single-chunk non-resumable apps as a single app.hbc.
                               minShareCount:

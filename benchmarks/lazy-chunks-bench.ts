@@ -385,10 +385,10 @@ function measureArm(
       writeFileSync(full, content);
     }
 
+    // resumable comes from bake.config.ts: 'resumable' waits for the first input, 'resumable-idle' wakes after the baked frame.
+    const resumable = mode === 'eager' || mode === 'lazy' ? false : mode === 'resumable' ? 'interaction' : true;
+    writeFileSync(join(root, 'bake.config.ts'), `export default { resumable: ${JSON.stringify(resumable)} };\n`);
     const cliArgs = [bakeCli, 'build', '--root', root, '--target', 'mac', '--json'];
-    if (mode === 'eager' || mode === 'lazy') cliArgs.push('--no-resumable');
-    if (mode === 'resumable') cliArgs.push('--resumable');
-    if (mode === 'resumable-idle') cliArgs.push('--resumable-idle', '50');
     const buildRes = spawnSync(process.execPath, cliArgs, { encoding: 'utf8', cwd: repo, maxBuffer: 32 * 1024 * 1024 });
     if (buildRes.status !== 0) {
       throw new Error(`Build failed for ${id}:\nSTDOUT: ${buildRes.stdout}\nSTDERR: ${buildRes.stderr}`);
@@ -665,10 +665,10 @@ function measureLargeMultiScreenArm(
       mkdirSync(dirname(full), { recursive: true });
       writeFileSync(full, content);
     }
+    // resumable comes from bake.config.ts: 'resumable-qrl' waits for the first input, 'resumable-idle' wakes after the baked frame.
+    const resumable = monolithic ? false : variant === 'resumable-qrl' ? 'interaction' : true;
+    writeFileSync(join(root, 'bake.config.ts'), `export default { resumable: ${JSON.stringify(resumable)} };\n`);
     const cliArgs = [bakeCli, 'build', '--root', root, '--target', 'mac', '--json'];
-    if (monolithic) cliArgs.push('--no-resumable');
-    if (variant === 'resumable-idle') cliArgs.push('--resumable-idle', '50');
-    else if (variant === 'resumable-qrl') cliArgs.push('--resumable');
     const buildRes = spawnSync(process.execPath, cliArgs, {
       encoding: 'utf8',
       cwd: repo,

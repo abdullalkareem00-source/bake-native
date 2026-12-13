@@ -1,6 +1,6 @@
 # Lazy chunk bundler: splitting, resumable shell, routes, Octane QRL
 
-> **TL;DR** `bake build` splits native bundles into `app.hbc` plus content-hashed `chunks/*.hbc`, and with `--resumable` moves the app into `chunks/app-main-<hash8>.hbc` behind a dormant shell. Octane screens the extractor can prove safe get one QRL chunk that answers taps without loading the app.
+> **TL;DR** `bake build` splits native bundles into `app.hbc` plus content-hashed `chunks/*.hbc`, and by default moves the app into `chunks/app-main-<hash8>.hbc` behind a small shell. Octane screens the extractor can prove safe get one QRL chunk that answers taps without loading the app.
 
 Status: Done · Owner: gronxb · Date: 2026-12-12 · Type: reference
 
@@ -10,20 +10,20 @@ One `app.hbc` makes Hermes evaluate every screen and every `import()` target bef
 
 ## Decision
 
-**Lazy chunks** (`packages/core/src/build-bundle.ts`, `native-chunks.ts` `splitNativeChunks`, `build.ts`):
+**Lazy chunks** (`packages/cli/src/build-bundle.ts`, `native-chunks.ts` `splitNativeChunks`, `build.ts`):
 
 | Case | Output |
 |---|---|
 | Non-HMR native build | Rolldown CommonJS splitting: `entryFileNames: 'app.js'`, `chunkFileNames: 'chunks/[name]-[hash].js'` |
-| One chunk, no `--resumable` | a single `app.hbc`, no `chunks/` directory (unchanged from before) |
+| One chunk, `resumable: false` | a single `app.hbc`, no `chunks/` directory (unchanged from before) |
 | Several chunks | `app.js` gets the 504 B `__bnChunk` sync loader and a logical-ID map; relative `require(...)` become logical IDs ([OTA](ota.md)); each chunk is compiled by `hermesc`; `manifest.json` lists SHA-256s in `files` and `.hbc` paths in `chunks`; `res.artifacts` gains `chunks` |
 
-**Phase 1 shell** (`--resumable`, React and Octane, needs `--bake`):
+**Phase 1 shell** (`resumable: true | 'interaction'`, React and Octane, needs a baked frame):
 
 - The entry moves to `chunks/app-main-<hash8>.hbc`; `app.hbc` is a 2.5–6.5 KiB stub.
 - If `__bn.hasBakedTree()` is true the stub stays dormant; otherwise, or while baking, it wakes at once.
 - The first event wakes `app-main` synchronously and forwards that event in the same turn. `resize`, `visualviewport` and visibility events do not wake it.
-- Idle pre-wake (`--resumable-idle <ms>` or `resumable: { idleMs }`): `setTimeout(wake, idleMs)` after boot, cleared by an earlier tap. Recommended for React: standard semantics, mount `useEffect`s run once idle, and `React.lazy` + `<Suspense>` still split.
+- Frame wake (`resumable: true`, the default): `setTimeout(wake, 1)` after boot, cleared by an earlier tap. Not 0 ms: hosts drain zero-delay timers with the boot script's own work before the first commit. Mount `useEffect`s and animations run without a tap, and `React.lazy` + `<Suspense>` still split. `'interaction'` sets no timer.
 
 **Route splitting** (`lazyRouteScreensPlugin`, native builds):
 
@@ -41,15 +41,15 @@ One `app.hbc` makes Hermes evaluate every screen and every `import()` target bef
 | Handler | extracted when it reads only its screen's state, setters and safe globals; `import()` inside it is kept, so a tap loads the QRL chunk plus the feature chunk, never `vendor`, `app-main` or a route chunk |
 | Patch | the tapped key maps through `__bn.bakedNodeIndex`; updaters write `__bn.bakedNode(idx)` and `__bn.commit()` |
 | Escalation | `@if`/`@switch`/`@for`, any other hook or statement, or an unextracted handler (e.g. `setScreenGroup`) → `wake()`; state carries over in `globalThis.__bnResumableState` |
-| Manifest | `resumable: true`, `resumableIdleMs` when set, `resumableQrl: <extracted handler count>` |
+| Manifest | `resumable: true` or `"interaction"`, `resumableQrl: <extracted handler count>` |
 
 ## Expected result
 
 | # | Check | How | Expect | Seen |
 |---|---|---|---|---|
-| E1 | A single-chunk app emits no map or chunk; a resumable split rewrites requires to logical IDs | `node --input-type=module -e "import{splitNativeChunks as s}from'./packages/core/src/native-chunks.ts';const e={isEntry:true,name:'app',fileName:'app.js',code:\"exports.go=()=>require('./chunks/f-x.js')\",moduleIds:[]},f=c=>({name:'feature',fileName:'chunks/f-x.js',code:c,moduleIds:[]}),a=s([e,f('1')],{resumable:true}),b=s([e,f('2')],{resumable:true});console.log(s([e]).chunkMap,a.chunkMap['app-main']===b.chunkMap['app-main'],a.chunkMap.feature===b.chunkMap.feature,a.js===b.js,a.extraChunks.some(c=>c.code.includes('require(\"feature\")')))"` | `undefined true false false true`; the first value (no map for one chunk) and the last (logical `require`) | ✅ 2026-12-12 |
-| E2 | The `vendor` group and its share rule | `packages/core/src/build-bundle.ts:742-753` | `name: 'vendor'`, `minShareCount` `1` for React resumable, else `2` | ✅ 2026-12-12 read |
-| E3 | Shells, idle wake, route split, QRL taps without `app-main`, `@if` escalation | `pnpm exec vitest run packages/core/lazy-chunks.test.ts` with hermesc and `BAKE_HEADLESS` | `9 passed` | ⏳ 2026-12-12 run stopped: `hermesc not found`, 9 failed at build |
+| E1 | A single-chunk app emits no map or chunk; a resumable split rewrites requires to logical IDs; the default shell wakes after 1 ms and `'interaction'` sets no timer | `node --input-type=module -e "import{splitNativeChunks as s}from'./packages/cli/src/native-chunks.ts';const e={isEntry:true,name:'app',fileName:'app.js',code:\"exports.go=()=>require('./chunks/f-x.js')\",moduleIds:[]},f=c=>({name:'feature',fileName:'chunks/f-x.js',code:c,moduleIds:[]}),a=s([e,f('1')],{resumable:true}),b=s([e,f('2')],{resumable:true}),i=s([e,f('1')],{resumable:true,wake:'interaction'});console.log(s([e]).chunkMap,a.chunkMap['app-main']===b.chunkMap['app-main'],a.chunkMap.feature===b.chunkMap.feature,a.js===b.js,a.extraChunks.some(c=>c.code.includes('require(\"feature\")')),a.js.includes('setTimeout(wake,1)'),i.js.includes('setTimeout'))"` | `undefined true false false true true false` | ✅ 2026-12-13 |
+| E2 | The `vendor` group and its share rule | `packages/cli/src/build-bundle.ts:813-822` | `name: 'vendor'`, `minShareCount` `1` for React resumable, else `2` | ✅ 2026-12-13 read |
+| E3 | Shells, frame wake, route split, QRL taps without `app-main`, `@if` escalation | `pnpm exec vitest run packages/cli/test/lazy-chunks.test.ts` with hermesc and `BAKE_HEADLESS` | `17 passed` | ✅ 2026-12-13 |
 
 ## Risks
 

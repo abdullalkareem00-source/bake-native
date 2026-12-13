@@ -124,23 +124,6 @@ const build = object({
   command: constant('build'),
   targets: targetOption('web,mac'),
   ...commonBundleOptions(),
-  resumable: withDefault(
-    flag('--resumable', {
-      description: message`Emit an ultra-lightweight resumable boot shell (app.hbc) that evaluates the runtime chunk on first interaction.`,
-    }),
-    false,
-  ),
-  noResumable: withDefault(
-    flag('--no-resumable', {
-      description: message`Evaluate the app immediately instead of deferring startup on baked native builds.`,
-    }),
-    false,
-  ),
-  resumableIdle: optional(
-    option('--resumable-idle', integer({ min: 1, metavar: 'MS' }), {
-      description: message`Implies --resumable and schedules an idle pre-wake timer after MS milliseconds (>= 1) so effects and subsequent taps run against a warm runtime.`,
-    }),
-  ),
 });
 
 const appRun = command(
@@ -366,14 +349,10 @@ async function resolveBuildOptions(input: BuildLikeInput) {
   }
 
   const configFields = configBuildFields(config);
-  const enable = input.command === 'build' && (input.resumable || input.resumableIdle !== undefined);
-  const disable = input.command === 'build' && input.noResumable;
-  if (enable && disable) throw new Error('--no-resumable conflicts with --resumable and --resumable-idle.');
-  const resumable = !disable && (enable || configFields.resumable);
-  const resumableIdleMs = (input.command === 'build' ? input.resumableIdle : undefined) ?? configFields.resumableIdleMs;
+  const { resumable, resumableWake } = configFields;
   if (resumable && configFields.unbaked && targets.some((t) => t !== 'web')) {
     throw new Error(
-      'Resumable boot (--resumable / resumable in bake.config.ts) requires a baked first screen and conflicts with bake: false.',
+      'resumable in bake.config.ts requires a baked first screen and conflicts with bake: false.',
     );
   }
 
@@ -428,7 +407,7 @@ async function resolveBuildOptions(input: BuildLikeInput) {
     // Native builds always bake frame 0 unless bake.config.ts sets bake: false.
     bake: true,
     resumable,
-    resumableIdleMs,
+    resumableWake,
     aotCheck: !input.noAotCheck,
     strictAot: input.strictAot,
     hermesc: input.hermesc ?? defaultHermesc(),

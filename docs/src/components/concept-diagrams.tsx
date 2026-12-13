@@ -433,7 +433,7 @@ export function ResumabilityTimelineDiagram() {
                 barClass: 'bg-rose-500',
               },
               {
-                label: 'React Resumable (idleMs: 50)',
+                label: 'React Resumable (resumable: true)',
                 value: reactLoadedKb,
                 valueLabel: `${reactLoadedKb.toFixed(1)} KiB (${reactPct}%)`,
                 barClass: 'bg-emerald-500',
@@ -467,7 +467,7 @@ export function ResumabilityTimelineDiagram() {
 
           <div className="space-y-2.5 rounded-lg border border-fd-border/70 bg-fd-background/40 p-3.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-fd-foreground">Boot dead-zone + idle hydration</span>
+              <span className="font-semibold text-fd-foreground">Boot dead-zone + hydration after the frame</span>
               <span className="text-[11px] text-sky-600 dark:text-sky-400">Lower ↓</span>
             </div>
 
@@ -483,9 +483,9 @@ export function ResumabilityTimelineDiagram() {
 
             <div className="space-y-1">
               <div className="flex items-baseline justify-between gap-2 text-[11px]">
-                <span className="text-fd-muted-foreground">React Resumable (idleMs: 50)</span>
+                <span className="text-fd-muted-foreground">React Resumable (resumable: true)</span>
                 <span className="font-mono tabular-nums text-fd-foreground">
-                  {reactMs.toFixed(2)} ms + {reactIdleMs.toFixed(2)} ms idle
+                  {reactMs.toFixed(2)} ms + {reactIdleMs.toFixed(2)} ms after the frame
                 </span>
               </div>
               <div className="flex h-2 w-full overflow-hidden rounded-full bg-fd-secondary">
@@ -498,7 +498,7 @@ export function ResumabilityTimelineDiagram() {
               <div className="flex items-baseline justify-between gap-2 text-[11px]">
                 <span className="font-semibold text-fd-foreground">Octane Per-Screen QRL</span>
                 <span className="font-mono font-semibold tabular-nums text-sky-600 dark:text-sky-400">
-                  {qrlMs.toFixed(2)} ms + 0 ms idle
+                  {qrlMs.toFixed(2)} ms + 0 ms after the frame
                 </span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-fd-secondary">
@@ -515,7 +515,7 @@ export function ResumabilityTimelineDiagram() {
               <Pill tone="amber">Hydration required</Pill>
             </div>
             <p className="text-xs text-fd-muted-foreground">
-              React hooks, Context, and useEffect cannot run without booting the React runtime (vendor) and hydrating the active screen ({reactLoadedKb.toFixed(1)} KiB). Idle pre-wake hides that {reactIdleMs.toFixed(2)} ms work after Frame 0 settles.
+              React hooks, Context, and useEffect cannot run without booting the React runtime (vendor) and hydrating the active screen ({reactLoadedKb.toFixed(1)} KiB). Waking right after the baked frame hides that {reactIdleMs.toFixed(2)} ms work after Frame 0 settles.
             </p>
           </div>
 

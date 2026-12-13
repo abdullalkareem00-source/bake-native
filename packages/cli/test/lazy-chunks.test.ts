@@ -24,10 +24,12 @@ const bakeCli = join(repo, 'packages/cli/dist/bake.js');
 const headlessBin = process.env.BAKE_HEADLESS ?? join(repo, 'native/rust/target/release/bake_headless');
 if (process.env.BAKE_HEADLESS) assert.ok(existsSync(headlessBin), `missing Hermes host: ${headlessBin}`);
 
-function buildProject(files: Record<string, string>, extraArgs: string[] = []) {
+function buildProject(files: Record<string, string>, resumable?: boolean | 'interaction') {
   const root = mkdtempSync(join(tmpdir(), 'bake-lazy-chunks-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'junction');
+  if (resumable !== undefined)
+    files = { 'bake.config.ts': `export default { targets: ['mac'], resumable: ${JSON.stringify(resumable)} };\n`, ...files };
   for (const [rel, content] of Object.entries(files)) {
     const full = join(root, rel);
     mkdirSync(dirname(full), { recursive: true });
@@ -35,7 +37,7 @@ function buildProject(files: Record<string, string>, extraArgs: string[] = []) {
   }
   const run = spawnSync(
     process.execPath,
-    [bakeCli, 'build', '--root', root, '--target', 'mac', '--json', ...extraArgs],
+    [bakeCli, 'build', '--root', root, '--target', 'mac', '--json'],
     { encoding: 'utf8', cwd: repo, maxBuffer: 32 * 1024 * 1024 },
   );
   if (run.status !== 0) {
@@ -171,7 +173,7 @@ export function App() @{
 `,
     'src/feature-a.js': `export function runA() { return 'Loaded Feature A'; }\n`,
     'src/feature-b.js': `export function runB() { return 'Loaded Feature B'; }\n`,
-  }, ['--no-resumable']);
+  }, false);
 
   const chunksDir = join(distDir, 'chunks');
   assert.equal(existsSync(chunksDir), true, 'chunks/ directory should be emitted');
@@ -198,7 +200,7 @@ export function App() @{
 });
 
 test(
-  'baked native builds default to a tiny Qwik-style boot shell (< 4 KiB app.hbc) for Octane and React and wakes on first tap',
+  "resumable: 'interaction' keeps a tiny Qwik-style boot shell (< 4 KiB app.hbc) for Octane and React and wakes on the first tap",
   { timeout: 60_000 },
   () => {
     for (const kind of ['octane', 'react'] as const) {
@@ -244,10 +246,10 @@ export function App() {
               'src/feature.js': `export function answer() { return 'Resumed ' + (20 + 22); }\n`,
             };
 
-      const { distDir, manifest } = buildProject(files);
+      const { distDir, manifest } = buildProject(files, 'interaction');
       const bootHbcBytes = statSync(join(distDir, 'app.hbc')).size;
       assert.ok(bootHbcBytes < 4096, `${kind} resumable app.hbc should be < 4 KiB, got ${bootHbcBytes}`);
-      assert.equal(manifest.resumable, true);
+      assert.equal(manifest.resumable, 'interaction');
       assert.ok(
         manifest.chunks.some((c: string) => /^chunks\/app-main-[0-9a-f]{8}\.hbc$/.test(c)),
         `expected content-hashed app-main chunk, got ${JSON.stringify(manifest.chunks)}`,
@@ -328,10 +330,10 @@ export function App() @{
 `,
         'src/feature.js': `export function greeting() { return 'Hello From Lazy Chunk'; }\n`,
       },
-      ['--resumable'],
+      'interaction',
     );
 
-    assert.equal(manifest.resumable, true);
+    assert.equal(manifest.resumable, 'interaction');
     assert.equal(manifest.resumableQrl, 2, 'both handlers should be extracted into the per-screen QRL chunk');
     const qrlChunks = manifest.chunks.filter((c: string) => /^chunks\/qrl-screen-[0-9a-f]{8}\.hbc$/.test(c));
     const appMain = manifest.chunks.find((c: string) => /^chunks\/app-main-[0-9a-f]{8}\.hbc$/.test(c));
@@ -376,7 +378,7 @@ export function App() @{
   },
 );
 
-test('Octane adopts the tapped state when idle hydration follows a QRL press', { timeout: 60_000 }, () => {
+test('Octane adopts the tapped state when the wake after the baked frame follows a QRL press', { timeout: 60_000 }, () => {
   const { distDir, manifest } = buildProject({
     'src/App.tsrx': `import { useState } from 'octane';
 const items = ['Tea', 'Coffee'];
@@ -390,7 +392,7 @@ export function App() @{
     <button onClick={() => { setCount(0); setStatus(JSON.stringify({ count })); }}>Reset</button>
   </div>
 }`,
-  }, ['--resumable-idle', '50']);
+  }, undefined);
   assert.equal(manifest.resumableQrl, 1);
   if (!existsSync(headlessBin)) return;
   const run = spawnSync(headlessBin, [
@@ -415,7 +417,7 @@ export function App() @{
     <button onClick={() => setCount(count + 1)}>Increment</button>
   </div>
 }`,
-  }, ['--resumable']);
+  }, 'interaction');
   assert.equal(manifest.resumableQrl, undefined);
   if (!existsSync(headlessBin)) return;
   const run = spawnSync(headlessBin, ['--bundle', join(distDir, 'app.hbc'), '--tap-text', 'Increment'], {
@@ -448,10 +450,10 @@ export function App() @{
 }
 `,
       },
-      ['--resumable'],
+      'interaction',
     );
 
-    assert.equal(manifest.resumable, true);
+    assert.equal(manifest.resumable, 'interaction');
     assert.equal(manifest.resumableQrl, undefined, 'structural @if should fall back to Phase 1 app-main wake');
 
     if (existsSync(headlessBin)) {
@@ -505,8 +507,8 @@ export function App() @{
 
     // 1. Cross-directory byte-for-byte determinism: building identical sources in two separate directories
     // produces 100% identical app.hbc, chunks/*.hbc, frame.baked, app.css, and manifest.json!
-    const buildA1 = buildProject(mkFiles('Release v1'), ['--resumable']);
-    const buildA2 = buildProject(mkFiles('Release v1'), ['--resumable']);
+    const buildA1 = buildProject(mkFiles('Release v1'), 'interaction');
+    const buildA2 = buildProject(mkFiles('Release v1'), 'interaction');
     assert.deepEqual(
       buildA1.manifest,
       buildA2.manifest,
@@ -535,7 +537,7 @@ export function App() @{
 
     // 2. Zero-cascade surgical diff: changing ONLY feature.js changes ONLY feature chunk + tiny boot shell app.hbc + frame.hbcFnv!
     // app-main, other, and ALL QRL handler chunks (even the handler calling import('./feature.js')) stay 100% unchanged!
-    const buildB = buildProject(mkFiles('Release v2'), ['--resumable']);
+    const buildB = buildProject(mkFiles('Release v2'), 'interaction');
     assert.notEqual(
       buildA1.manifest.frame.hbcFnv,
       buildB.manifest.frame.hbcFnv,
@@ -560,7 +562,7 @@ export function App() @{
     for (const q of qrlsA) assert.equal(buildA1.manifest.files[q], buildB.manifest.files[q]);
 
     // 3. Surgical screen diff: editing ONLY inc() changes ONLY the screen's QRL chunk + app-main, leaving feature/other chunks identical.
-    const buildC = buildProject(mkFiles('Release v1', 2), ['--resumable']);
+    const buildC = buildProject(mkFiles('Release v1', 2), 'interaction');
     const qrlsC = buildC.manifest.chunks.filter((c: string) => /^chunks\/qrl-/.test(c));
     assert.equal(qrlsA.length, 1, 'single-screen app emits exactly 1 consolidated qrl-screen chunk');
     assert.equal(qrlsC.length, 1);
@@ -618,7 +620,71 @@ export function App() @{
 );
 
 test(
-  'React resumable idle pre-wake (bake.config.ts + --resumable-idle): runs useEffect on idle, cancels timer on fast tap, and loads React.lazy chunks on demand',
+  'a default baked build wakes right after the baked frame, so a mount effect runs with no tap (Octane and React)',
+  { timeout: 60_000 },
+  () => {
+    const app = {
+      octane: {
+        'src/App.tsrx': `import { useEffect, useState } from 'octane';
+export function App() @{
+  const [label, setLabel] = useState('Baked Only');
+  useEffect(() => { setLabel('Effect Ran'); }, []);
+  <p>{label}</p>
+}
+`,
+        deps: { '@bake-native/octane': 'workspace:*', octane: '*' },
+      },
+      react: {
+        'src/App.tsx': `import { useEffect, useState } from 'react';
+export function App() {
+  const [label, setLabel] = useState('Baked Only');
+  useEffect(() => { setLabel('Effect Ran'); }, []);
+  return <p>{label}</p>;
+}
+`,
+        deps: { '@bake-native/react': 'workspace:*', react: '*' },
+      },
+    };
+    const files = (kind: 'octane' | 'react'): Record<string, string> => {
+      const { deps, ...src } = app[kind];
+      return {
+        'package.json': JSON.stringify({ name: `resumable-default-${kind}`, type: 'module', dependencies: deps }),
+        ...src,
+      };
+    };
+    // Without input, the screen a resumable:false build settles on (its effects have run).
+    const settled = (distDir: string) => {
+      const run = spawnSync(headlessBin, ['--bundle', join(distDir, 'app.hbc'), '--advance-ms', '16'], { encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      return JSON.parse(run.stdout.trim());
+    };
+    for (const kind of ['octane', 'react'] as const) {
+      const eager = existsSync(headlessBin) ? settled(buildProject(files(kind), false).distDir).postIdleTexts : null;
+      // No `resumable` in bake.config.ts and `resumable: true` are the same; 'interaction' is the calibration.
+      for (const resumable of [undefined, true, 'interaction'] as const) {
+        const { distDir, manifest } = buildProject(files(kind), resumable);
+        const what = `${kind} resumable: ${resumable ?? '(default)'}`;
+        assert.equal(manifest.resumable, resumable ?? true, what);
+        assert.ok(statSync(join(distDir, 'app.hbc')).size < 4096, `${what}: the boot shell stays small`);
+        if (!eager) continue;
+        const out = settled(distDir);
+        assert.equal(out.bakedLoaded, true, what);
+        assert.equal(out.chunksLoadedOnBoot, 0, `${what}: the baked frame is shown before the runtime is evaluated`);
+        assert.equal(out.viewsCreatedOnIdleAdopt, 0, `${what}: waking adopts the baked views`);
+        if (resumable === 'interaction') {
+          assert.equal(out.chunksLoadedAfterIdle, 0, `${what}: waits for the first input`);
+          assert.deepEqual(out.postIdleTexts, ['Baked Only'], what);
+        } else {
+          assert.ok(out.chunksLoadedAfterIdle >= 1, `${what}: wakes after the baked frame`);
+          assert.deepEqual(out.postIdleTexts, eager, `${what}: settles like resumable: false`);
+        }
+      }
+    }
+  },
+);
+
+test(
+  'React resumable wake after the baked frame: runs useEffect without input, cancels the wake on a faster tap, and loads React.lazy chunks on demand',
   { timeout: 60_000 },
   () => {
     const { distDir, manifest } = buildProject({
@@ -627,7 +693,6 @@ test(
         type: 'module',
         dependencies: { '@bake-native/react': 'workspace:*', react: '*' },
       }),
-      'bake.config.ts': `export default { targets: ['mac'], resumable: { idleMs: 50 } };\n`,
       'src/App.tsx': `import { Suspense, lazy, useEffect, useState } from 'react';
 const LazyPanel = lazy(() => import('./LazyPanel'));
 
@@ -660,7 +725,6 @@ export function App() {
     });
 
     assert.equal(manifest.resumable, true);
-    assert.equal(manifest.resumableIdleMs, 50);
     const appMain = manifest.chunks.find((c: string) => /^chunks\/app-main-[0-9a-f]{8}\.hbc$/.test(c));
     const lazyPanel = manifest.chunks.find((c: string) => /^chunks\/LazyPanel-[0-9a-f]{8}\.hbc$/.test(c));
     assert.ok(appMain, `expected app-main chunk in ${JSON.stringify(manifest.chunks)}`);
@@ -747,7 +811,6 @@ test(
         type: 'module',
         dependencies: { '@bake-native/react': 'workspace:*', react: '*', '@bake-native/react-router': '*', '@bake-native/screens': '*' },
       }),
-      'bake.config.ts': `export default { targets: ['mac'], resumable: { idleMs: 50 } };\n`,
       'src/App.tsx': `import { group, createRouter, route, RouterProvider } from '@bake-native/react-router';
 import HomeScreen from './screens/Home';
 import OrdersScreen from './screens/Orders';
@@ -923,10 +986,10 @@ export function OrdersScreen() @{
 }
 `,
       },
-      ['--resumable'],
+      'interaction',
     );
 
-    assert.equal(manifest.resumable, true);
+    assert.equal(manifest.resumable, 'interaction');
     assert.ok(manifest.resumableQrl >= 2, `expected per-screen QRL handlers, got ${manifest.resumableQrl}`);
     const findChunk = (re: RegExp) => manifest.chunks.find((c: string) => re.test(c));
     const vendor = findChunk(/^chunks\/vendor-[0-9a-f]{8}\.hbc$/);
@@ -1028,7 +1091,7 @@ ${component(
   'const router = useRouter(); const focused = useIsFocused(); const id = useRouterState(s => s.current.params.id);',
 )}
 `,
-    }, ['--no-resumable']);
+    }, false);
     const photo = manifest.chunks?.find((path: string) => path.startsWith('chunks/Photo-'));
     assert.ok(photo, 'Photo must be a separate native chunk');
     if (!existsSync(headlessBin)) return;
