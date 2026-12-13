@@ -263,6 +263,20 @@ impl Doc {
                 }
             };
 
+            // A text run (`data-bake-text` / `AnonymousText`) inside a clipping block element (such
+            // as `<div class="truncate">` or `<div class="line-clamp-2">`) must receive its block's
+            // non-inherited `text-overflow: ellipsis` and `-webkit-line-clamp` so every host paints
+            // the ellipsis against the block's clipped width.
+            if is_text_run(&*node) && !(*node).parent.is_null() {
+                let p = &*(*node).parent;
+                if p.computed.overflow_x != 0 && p.computed.text_overflow == 1 {
+                    new_computed.text_overflow = 1;
+                }
+                if p.computed.number_of_lines > 0 && new_computed.number_of_lines == 0 {
+                    new_computed.number_of_lines = p.computed.number_of_lines;
+                }
+            }
+
             // HTML/SVG presentational `width` / `height` attributes act as zero-specificity
             // fallback hints so CSS rules (e.g. `.size-4`, `[&_svg:not([class*='size-'])]:size-4`)
             // and inline styles always take precedence over `<svg width="24" height="24">`.
@@ -747,7 +761,9 @@ impl Doc {
             // first line is taller, or its text lower, when the strut reaches further above or
             // below the baseline than the inline boxes do (Chromium: a 12px span in a 16px block
             // sits 5px down a 24px line).
-            if crate::layout::inline_role(node) == crate::layout::InlineRole::Paragraph {
+            if (*node).computed.display != DISPLAY_INLINE
+                && crate::layout::inline_role(node) == crate::layout::InlineRole::Paragraph
+            {
                 if let Some((above, below)) = self.strut_room(node) {
                     let add = |d: Dim, e: f32| match d {
                         Dim::Point(v) => Dim::Point(v + e),

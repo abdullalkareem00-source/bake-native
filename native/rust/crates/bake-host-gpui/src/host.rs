@@ -103,9 +103,43 @@ pub fn wrap_text_lines_ex<F>(
 where
     F: Fn(&str) -> f32,
 {
+    wrap_text_lines_styled(text, max_w, max_lines, ellipsis, preserve_spaces, false, 0, measure)
+}
+
+/// Full text wrapper honoring `white-space: nowrap` character-level ellipsis truncation and CSS
+/// `word-break` (`0 = normal`, `1 = break-all`, `2 = keep-all`).
+pub fn wrap_text_lines_styled<F>(
+    text: &str,
+    max_w: f32,
+    max_lines: u8,
+    ellipsis: bool,
+    preserve_spaces: bool,
+    nowrap: bool,
+    word_break: u8,
+    measure: F,
+) -> Vec<(String, bool)>
+where
+    F: Fn(&str) -> f32,
+{
     if text.is_empty() {
         return Vec::new();
     }
+    // `white-space: nowrap; text-overflow: ellipsis;` truncates the single unwrapped line by
+    // glyph from the right without word-wrapping first (matching Blink's `LineTruncator`),
+    // keeping a trailing space before `…` when it fits inside `max_w - measure("…")`.
+    if nowrap && ellipsis && max_w.is_finite() && max_w > 0.0 {
+        let single = text.split('\n').next().unwrap_or("");
+        if measure(single) <= max_w {
+            return vec![(single.to_owned(), false)];
+        }
+        let ell_w = measure("…");
+        let mut kept = single.to_owned();
+        while !kept.is_empty() && measure(&kept) + ell_w > max_w {
+            kept.pop();
+        }
+        return vec![(kept, true)];
+    }
+
     let limit_w = if max_w.is_finite() && max_w > 0.0 && (ellipsis || max_lines != 1) {
         Some(max_w)
     } else {
@@ -120,7 +154,7 @@ where
         }
         match limit_w {
             Some(mw) if measure(para) > mw => {
-                wrap_paragraph(para, mw, preserve_spaces, &measure, &mut lines)
+                wrap_paragraph(para, mw, preserve_spaces, word_break, &measure, &mut lines)
             }
             _ => lines.push(para.to_owned()),
         }
@@ -260,8 +294,8 @@ where
         .collect()
 }
 
-/// The byte offsets in `para` where a line may start (CSS soft wrap opportunities, bake-text's rule).
-fn wrap_opportunities(para: &str) -> Vec<usize> {
+/// The byte offsets in `para` where a line may start (CSS soft wrap opportunities + `word-break`).
+fn wrap_opportunities(para: &str, word_break: u8) -> Vec<usize> {
     use bake_text::TextBackend;
     let utf16: Vec<u16> = para.encode_utf16().collect();
     let mut byte_at = Vec::with_capacity(utf16.len() + 1);
@@ -272,19 +306,59 @@ fn wrap_opportunities(para: &str) -> Vec<usize> {
     }
     byte_at.push(para.len());
     let uax14 = bake_text::FixedBackend.line_breaks(&utf16);
-    bake_text::soft_wrap_opportunities(&utf16, uax14).into_iter().map(|p| byte_at[p]).collect()
+    let mut ops: Vec<usize> = bake_text::soft_wrap_opportunities(&utf16, uax14)
+        .into_iter()
+        .map(|p| byte_at[p])
+        .collect();
+    let is_opening = |c: char| {
+        matches!(
+            c,
+            '(' | '[' | '{' | '«' | '‘' | '“' | '‹' | '〈' | '《' | '「' | '『' | '【' | '〔'
+                | '〖' | '〘' | '〚' | '（' | '［' | '｛'
+        )
+    };
+    match word_break {
+        // `word-break: break-all` (matches bake-text's Chromium rule): break before any letter/digit
+        // after a letter, digit, or non-opening punctuation, and before '-' after a letter.
+        1 => {
+            let mut prev: Option<char> = None;
+            for (b, c) in para.char_indices() {
+                if let Some(p) = prev {
+                    let allow = (c.is_alphanumeric() && !p.is_whitespace() && !is_opening(p))
+                        || (c == '-' && p.is_alphanumeric());
+                    if allow {
+                        ops.push(b);
+                    }
+                }
+                prev = Some(c);
+            }
+            ops.sort_unstable();
+            ops.dedup();
+        }
+        // `word-break: keep-all`: suppress breaks between two adjacent letters/digits.
+        2 => {
+            ops.retain(|&b| {
+                let before = para[..b].chars().next_back();
+                let after = para[b..].chars().next();
+                !matches!((before, after), (Some(p), Some(n)) if p.is_alphanumeric() && n.is_alphanumeric())
+            });
+        }
+        _ => {}
+    }
+    ops
 }
 
 fn wrap_paragraph<F>(
     para: &str,
     mw: f32,
     preserve_spaces: bool,
+    word_break: u8,
     measure: &F,
     lines: &mut Vec<String>,
 ) where
     F: Fn(&str) -> f32,
 {
-    let mut ops = wrap_opportunities(para);
+    let mut ops = wrap_opportunities(para, word_break);
     ops.push(para.len());
     let mut start = 0usize;
     while start < para.len() {
@@ -5107,5 +5181,28 @@ impl BakeDesktopHost {
 
     pub fn last_commit_stats(&self) -> CommitStats {
         self.state.last_commit
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::wrap_text_lines_styled;
+
+    #[test]
+    fn nowrap_ellipsis_truncates_by_glyph_preserving_space_before_ellipsis() {
+        let measure = |s: &str| (s.chars().count() as f32) * 10.0;
+        // "A far " (60) + "…" (10) = 70 <= 70; "A far t" (70) + "…" (10) = 80 > 70.
+        let out = wrap_text_lines_styled("A far too long title", 70.0, 1, true, false, true, 0, measure);
+        assert_eq!(out, vec![("A far ".to_owned(), true)]);
+    }
+
+    #[test]
+    fn word_break_break_all_packs_next_word_prefix_onto_current_line() {
+        let measure = |s: &str| (s.chars().count() as f32) * 10.0;
+        let out = wrap_text_lines_styled("abc defghijkl", 80.0, 0, false, false, false, 1, measure);
+        assert_eq!(
+            out,
+            vec![("abc defg".to_owned(), false), ("hijkl".to_owned(), false)]
+        );
     }
 }

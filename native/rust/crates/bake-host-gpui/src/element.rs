@@ -19,7 +19,7 @@ use gpui::{
 pub use crate::images::{DecodedMedia, SvgImageCache};
 
 use crate::header_icons::{lookup_header_icon_path, svg_xml_from_path};
-use crate::host::{BakeDesktopHost, wrap_text_lines_ex};
+use crate::host::{BakeDesktopHost, wrap_text_lines_styled};
 use crate::scene::{BgImagePaint, PaintContent, PaintRecord, SceneFrame};
 
 pub type ImeRegisterFn = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
@@ -967,6 +967,8 @@ fn paint_record(
                 max_lines,
                 ellipsis,
                 preserve_spaces,
+                nowrap,
+                word_break,
                 bg_argb,
                 text_decoration,
                 letter_spacing,
@@ -1238,12 +1240,14 @@ fn paint_record(
                             let text_sys = window.text_system().clone();
                             let f_for_measure = font.clone();
                             let fs_px = px(*font_size);
-                            let wrapped = wrap_text_lines_ex(
+                            let wrapped = wrap_text_lines_styled(
                                 text,
                                 content_w,
                                 *max_lines,
                                 *ellipsis,
                                 *preserve_spaces,
+                                *nowrap,
+                                *word_break,
                                 |s| {
                                     if s.is_empty() {
                                         return 0.0;

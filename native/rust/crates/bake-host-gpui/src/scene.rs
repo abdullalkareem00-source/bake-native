@@ -99,6 +99,10 @@ pub enum PaintContent {
         ellipsis: bool,
         /// True under `white-space: pre | pre-wrap`, preserving trailing spaces before an ellipsis.
         preserve_spaces: bool,
+        /// True under `white-space: nowrap` (single unwrapped line; ellipsis truncates by glyph).
+        nowrap: bool,
+        /// CSS `word-break` mode (0 = normal, 1 = break-all, 2 = keep-all).
+        word_break: u8,
         /// Effective composited ancestor background behind this text (ARGB), used to compensate
         /// GPUI's linear-sRGB monochrome glyph blend on light-on-dark text.
         bg_argb: u32,
@@ -1398,6 +1402,8 @@ unsafe fn visit_node(
                     |m| m.text_overflow == 1,
                 ),
                 preserve_spaces: matches!(n.computed.inherited.white_space, 2 | 3),
+                nowrap: n.computed.inherited.white_space == 1,
+                word_break: n.computed.inherited.word_break,
                 bg_argb: effective_bg_argb,
                 text_decoration: meta.map_or(n.computed.text_decoration, |m| m.text_decoration),
                 letter_spacing: meta.map_or(n.computed.inherited.letter_spacing, |m| m.letter_spacing)

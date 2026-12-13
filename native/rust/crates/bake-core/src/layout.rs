@@ -153,6 +153,36 @@ pub(crate) fn flex_text_offset(c: &StyleComputed, free_x: f32, free_y: f32) -> (
     }
 }
 
+/// An inline element (`display: inline`) whose in-flow children are all inline runs, atomic
+/// inlines, or nested inline containers (e.g. `<span>nested <span>smaller</span> back</span>`).
+unsafe fn is_inline_container(node: *const Node) -> bool {
+    let n = &*node;
+    if n.removed
+        || n.is_root
+        || n.computed.display != DISPLAY_INLINE
+        || n.children.is_empty()
+        || n.effective_view_kind() != crate::tags::VIEW_KIND_VIEW
+        || matches!(n.computed.position, POSITION_ABSOLUTE | POSITION_FIXED)
+    {
+        return false;
+    }
+    let mut in_flow = 0usize;
+    for &c in &n.children {
+        let cn = &*c;
+        if cn.removed
+            || cn.computed.display == DISPLAY_NONE
+            || matches!(cn.computed.position, POSITION_ABSOLUTE | POSITION_FIXED)
+        {
+            continue;
+        }
+        if !is_inline_text(c) && !atomic_inline_leaf(cn) && !is_inline_container(c) {
+            return false;
+        }
+        in_flow += 1;
+    }
+    in_flow > 0
+}
+
 /// The [`InlineRole`] of `node`, from its own display, its parent's and its children's.
 ///
 /// # Safety
@@ -168,6 +198,9 @@ pub unsafe fn inline_role(node: *const Node) -> InlineRole {
         } else {
             InlineRole::Text
         };
+    }
+    if is_inline_container(node) {
+        return InlineRole::Paragraph;
     }
     let block_container = match n.computed.display {
         DISPLAY_BLOCK | DISPLAY_INLINE_BLOCK => true,
@@ -186,7 +219,7 @@ pub unsafe fn inline_role(node: *const Node) -> InlineRole {
         {
             continue;
         }
-        if !is_inline_text(c) && !atomic_inline_leaf(cn) {
+        if !is_inline_text(c) && !atomic_inline_leaf(cn) && !is_inline_container(c) {
             return InlineRole::None;
         }
         in_flow += 1;
@@ -1145,6 +1178,11 @@ fn apply_inline_role(ts: &mut Style, s: &StyleComputed, inline: InlineRole) {
                     (2, false) | (0, true) => AlignSelf::END,
                     _ => AlignSelf::START,
                 });
+            }
+            if s.text_overflow == 1 && s.inherited.white_space == 1 {
+                ts.max_size.width = LengthPercentageAuto::percent(1.0);
+                ts.min_size.width = LengthPercentageAuto::length(0.0);
+                ts.flex_shrink = 1.0;
             }
         }
         InlineRole::LineBreak => {

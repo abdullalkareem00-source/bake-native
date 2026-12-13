@@ -27,7 +27,14 @@
 4. **7장(Verification Commands)**의 명령으로 빌드 + `parity5` + `a11y` + `pnpm check`를 검증한다.
 5. 완료된 항목을 `[x]`로 바꾸고, 1장 지표 테이블과 8장 Iteration Log에 결과를 기록한다.
 
-### 현재 핸드오프 (Iteration 36, 2026-12-13)
+### 현재 핸드오프 (Iteration 37, 2026-12-13)
+
+`68db58eb7` 기준 Android Galaxy A18 타겟 검증(`codex-relay-chat`/`pair` **4/4 PASS · 플리커 `0 px`**, `css-c1` **구조 차이 0건 · 29/29 노드**)을 완료하고, 이어서 세 가지 공통 엔진·데스크톱 수정을 반영·검증했다:
+1. **클리핑 블록의 `#text` 말줄임표·줄 제한 전파 (`bake-core` `doc/commit.rs`, `layout.rs`)**: `overflow-x != visible`인 블록(`<div>` 등)의 `text-overflow: ellipsis`와 `-webkit-line-clamp`를 자식 `#text` 런에 전파하고, `white-space: nowrap` 말줄임표 런의 최대 폭을 부모 폭(`100%`)으로 클램프해 전 플랫폼에서 `<div class="truncate">` / `.c1-title` 말줄임표가 동작하도록 수정했다.
+2. **GPUI `white-space: nowrap` 글자 단위 말줄임표 및 `word-break: break-all` / `keep-all` (`bake-host-gpui` `scene.rs`, `element.rs`, `host.rs`)**: macOS **`css-c1` 6/6 셀 전원 `✓ same`** 달성 (라이트·다크 × 폰·태블릿·데스크톱).
+3. **중첩 인라인 컨테이너(`is_inline_container` in `bake-core/src/layout.rs`)**: `<p>Outer <span class="outer">nested <span class="inner">...</span> back</span> end.</p>` 같은 중첩 `display: inline` 컨테이너를 `InlineRole::Paragraph`에 포함해 `app-inline` `p.ifc.nested` 높이(`77 → 53`, Chromium 일치)·`span.outer`/`span.pill` 배치 일치 및 전체 구조 차이 **`8 → 4`**, 픽셀 **`3.425% → 2.557%`** 감소 (`inline_text` 33/33, `wrap_tests` 2/2 통과).
+
+### 이전 핸드오프 (Iteration 36, 2026-12-13)
 
 `96eec8154` 위에서 두 가지 전 플랫폼 근본 원인을 해소했다:
 1. **`arrangement-view` `1.0.2` 프레임 0 `0×0` 플리커 해소**: `paneStyle()`이 최초 `onLayout` 전(0×0 스냅샷)과 컨테이너 전체를 채우는 단일·오버레이 패인에서 `width: "100%", height: "100%"`를 유지하도록 수정(`foldables.test.ts` 6/6, `check-module-copies.ts` 통과)해 `codex-relay-chat`·`codex-relay-pair` 12/12 셀의 플리커(`226,077 px` macOS / `970,069 px` Android → **`0 px`**)를 완전 제거했다.
@@ -387,6 +394,20 @@ pnpm --filter @bake-native/e2e-tests exec e2e run --config e2e.react-shadcn.conf
 > - **Findings / Blockers**: 새로 발견한 엔진·호스트 이슈
 > - **Next Recommended Task**: `<Task ID>` — 다음 세션이 바로 집을 작업
 > ```
+
+### Iteration 37 — 2026-12-13 — `css-c1` 6/6 `✓ same`, 중첩 인라인 스팬(`p.ifc.nested`) 정렬 및 Galaxy A18 `68db58eb7` 검증
+
+- **Android 실기기 Galaxy A18 (`68db58eb7`, 8/8 실행, 오류 0 · 주입 차이 2/2 검출)**:
+  - `codex-relay-chat`·`codex-relay-pair` 라이트·다크 **4/4 PASS** (플리커 **`970,069 px → 0 px`**, 픽셀 `0.000%`).
+  - `css-c1` 라이트·다크 **구조 차이 0건 (29/29 노드)**, `ul.c1-list` 높이 `40 → 46`·`::after` 보라색 바·`li::before`/`::after` 정상 렌더 확인, 다크 픽셀 `0.301%`.
+- **클리핑 블록 `#text` 말줄임표 전파 및 GPUI `nowrap` 말줄임표 / `word-break` (`bake-core`, `bake-host-gpui`)**:
+  - `doc/commit.rs`, `layout.rs`: `overflow-x != visible` 블록의 `text-overflow: ellipsis`와 `-webkit-line-clamp`를 `is_text_run` 자식에 전파하고, `nowrap` 말줄임표 런에 `max-width: 100%` / `flex-shrink: 1` 적용(`clipping_div_propagates_text_overflow_ellipsis_and_clamps_nowrap_text_run`).
+  - `bake-host-gpui/{scene,element,host}.rs`: `PaintContent::Text`에 `nowrap`·`word_break` 전달 및 `wrap_text_lines_styled` 추가(`wrap_tests` 2/2).
+  - macOS **`css-c1` 6/6 전원 `✓ same`** 달성 (`light/dark × phone/tablet/desktop`).
+- **중첩 인라인 스팬 레이아웃 (`bake-core/src/layout.rs`, `doc/commit.rs`)**:
+  - `is_inline_container`를 도입해 중첩 `display: inline` 컨테이너를 `InlineRole::Paragraph`에 포함하고 인라인 스팬 자체의 `strut_room` 패딩을 제외(`nested_inline_spans_share_a_line_and_baseline_in_an_inline_paragraph`, `inline_text` 33/33 통과).
+  - macOS `app-inline-light-phone`: `p.ifc.nested` 높이 `77 → 53`(Chromium 일치), `span.outer`(`[70, 566, 219, 29]`)·`span.pill`(`[182, 572, 34, 23]`) 및 `main.inline-demo` 전체 높이(`574 → 550`) 일치, 구조 차이 `8 → 4`, 픽셀 `3.425% → 2.557%`.
+- **다음 A1.6**: `app-rtl-root` RTL 좌측 오버플로우 기준점 정렬, `css-c1-paint` 필터/텍스트 셰이드 차이, 및 Android Galaxy A18에서 `css-c1`·`app-inline` 최신 코어 재검증.
 
 ### Iteration 36 — 2026-12-13 — 실패 셀 재검증(+93 macOS 통과), `arrangement-view` 플리커 제거 및 CSS `::before`/`::after` 구현
 

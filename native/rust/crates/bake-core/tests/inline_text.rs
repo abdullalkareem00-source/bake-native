@@ -1176,3 +1176,66 @@ fn inline_vertical_align_places_sub_super_top_bottom_and_text_top() {
         assert!((rbot[1] + rbot[3] - pr.h).abs() < 0.02, "bottom must align with line bottom: bot={rbot:?} p={pr:?}");
     }
 }
+
+#[test]
+fn clipping_div_propagates_text_overflow_ellipsis_and_clamps_nowrap_text_run() {
+    unsafe {
+        let mut doc = doc_with_metrics(
+            "body { margin: 0 }
+             .title { width: 100px; font-size: 15px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }",
+        );
+        let root = doc.root;
+        let div = el(&mut doc, root, Tag::Div, "title");
+        let run = text(&mut doc, div, Tag::Text, "", "A product name that is far too long for its card");
+        doc.set_attr(run, "data-bake-text", Some("1"));
+
+        doc.commit(390.0, 844.0);
+        assert_eq!((*run).computed.text_overflow, 1, "text run must receive parent text-overflow: ellipsis");
+        let r = (*run).applied.frame.expect("run frame");
+        assert!(
+            (r.w - 100.0).abs() <= 0.5,
+            "nowrap ellipsis text run must be clamped to clipping parent width (100px), got {:?}",
+            r
+        );
+    }
+}
+
+#[test]
+fn nested_inline_spans_share_a_line_and_baseline_in_an_inline_paragraph() {
+    unsafe {
+        let mut doc = doc_with_metrics(
+            "body { margin: 0 }
+             .p { width: 360px; font-size: 16px; line-height: normal }
+             .outer { font-size: 20px }
+             .inner { font-size: 12px }
+             .pill { display: inline-block; padding: 2px 6px; border: 1px solid #8a8a8e; font-size: 12px }",
+        );
+        let root = doc.root;
+        let p = el(&mut doc, root, Tag::P, "p");
+        let t0 = text(&mut doc, p, Tag::Text, "", "Outer ");
+        doc.set_attr(t0, "data-bake-text", Some("1"));
+        let outer = el(&mut doc, p, Tag::Span, "outer");
+        let t1 = text(&mut doc, outer, Tag::Text, "", "nested ");
+        doc.set_attr(t1, "data-bake-text", Some("1"));
+        let inner = el(&mut doc, outer, Tag::Span, "inner");
+        let t2 = text(&mut doc, inner, Tag::Text, "", "smaller ");
+        doc.set_attr(t2, "data-bake-text", Some("1"));
+        let pill = text(&mut doc, inner, Tag::Span, "pill", "box");
+        let t3 = text(&mut doc, inner, Tag::Text, "", " text");
+        doc.set_attr(t3, "data-bake-text", Some("1"));
+        let t4 = text(&mut doc, outer, Tag::Text, "", " back");
+        doc.set_attr(t4, "data-bake-text", Some("1"));
+        let t5 = text(&mut doc, p, Tag::Text, "", " end.");
+        doc.set_attr(t5, "data-bake-text", Some("1"));
+
+        doc.commit(390.0, 844.0);
+        let r0 = rect_in(t0, p);
+        let router = rect_in(outer, p);
+        let rpill = rect_in(pill, p);
+        // `span.outer` sits inline right after "Outer " (same line, not stacked at y=r0[3]).
+        assert!(router[0] >= r0[2] - 0.5, "outer must sit inline after 'Outer ': r0={r0:?} outer={router:?}");
+        assert!(router[1] < r0[3] * 0.5, "outer must share the first line: r0={r0:?} outer={router:?}");
+        assert!(router[2] < 290.0, "outer must shrink to its inline content width: outer={router:?}");
+        assert!(rpill[0] > router[0], "nested pill must sit inside outer on line 1: pill={rpill:?}");
+    }
+}
