@@ -1,7 +1,7 @@
 <h1 align="center">BakeNative</h1>
 
 <p align="center">
-  Build for iOS, Android, macOS, Windows and the web with the same React or Octane components and CSS.
+  Cross-platform native UI framework that renders the first frame before JS boots — React or Octane + CSS for iOS, Android, macOS, Windows, and Web.
 </p>
 
 <p align="center">
