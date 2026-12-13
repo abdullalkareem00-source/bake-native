@@ -42,6 +42,35 @@ class BakeScreenStackTest {
     private val manager = activity.supportFragmentManager
     private val main = shadowOf(Looper.getMainLooper())
 
+    @Test
+    fun tabSelectionRetainsBothStacksAndRoutesBackToTheSelectedFragment() {
+        fun select(id: String) {
+            stack.call("stack", listOf(id, "activate"))
+        }
+        for (id in listOf("home", "inbox")) {
+            val slot = BakeView(activity).also { container.addView(it) }
+            views["bn-tab-" + id] = slot
+            views["bn-root-" + id] = View(activity).also { slot.addView(it) }
+            select(id)
+            slot.applyFrame(0, 0, 360, 640)
+            assertEquals(360, manager.primaryNavigationFragment!!.requireView().width)
+            assertEquals(640, manager.primaryNavigationFragment!!.requireView().height)
+            views[id] = BakeView(activity).also { slot.addView(it); it.applyFrame(0, 0, 360, 640) }
+            assertEquals(true, stack.call("stack", listOf(id, "push", mapOf("key" to id, "template" to "default"))))
+            main.idleFor(500, TimeUnit.MILLISECONDS)
+        }
+        select("home")
+        assertEquals(views["home"], headerPage)
+        activity.onBackPressedDispatcher.onBackPressed()
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+        assertEquals(listOf("home"), popped)
+        select("inbox")
+        assertEquals(views["inbox"], headerPage)
+        assertEquals(1, manager.primaryNavigationFragment!!.childFragmentManager.backStackEntryCount)
+        stack.reset()
+        assertTrue(manager.fragments.none { it is BakeTabFragment })
+    }
+
     private fun push(held: Boolean = true) {
         val args = listOf("detail", "default", mapOf("context" to mapOf("postpone" to held)))
         assertEquals(true, stack.call("push", args))
@@ -152,6 +181,23 @@ class BakeScreenStackTest {
         assertSame(first, manager.findFragmentByTag("bn-screen-0")?.view)
         assertSame(first, headerPage)
         assertEquals(listOf("editor", "detail"), popped)
+    }
+
+    @Test
+    fun onlyRestoredTabHostsAreRemovedWhenAnotherRuntimeStarts() {
+        views["bn-tab-home"] = FrameLayout(activity).also { container.addView(it) }
+        stack.call("stack", listOf("home", "activate"))
+        BakeScreenStack(activity, container, views::get, popped::add)
+        assertTrue(manager.primaryNavigationFragment is BakeTabFragment)
+        val saved = Bundle()
+        controller.pause().saveInstanceState(saved).stop().destroy()
+        val restored = Robolectric.buildActivity(FragmentActivity::class.java).create(saved)
+        val host = restored.get()
+        val newRoot = FrameLayout(host).also { host.setContentView(it) }
+        BakeScreenStack(host, newRoot, { null }, popped::add)
+        restored.start().resume().visible()
+        main.idle()
+        assertTrue(host.supportFragmentManager.fragments.none { it is BakeTabFragment })
     }
 
     @Test

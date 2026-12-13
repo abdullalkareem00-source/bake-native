@@ -1,0 +1,119 @@
+package com.bakenative
+
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentActivity
+
+// A child FragmentManager keeps each tab's back stack separate. AndroidX sends
+// system back only to the primary navigation fragment's child manager.
+internal class BakeTabFragment : Fragment() {
+    // Deliberately not saved. Restored fragments no longer have a JS owner.
+    var attachedToRuntime = false
+    val rootKey get() = "bn-root-" + requireArguments().getString("tab")
+    private var parentView: ViewGroup? = null
+    private val resize = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
+
+    private fun fit() {
+        val parent = parentView ?: return
+        (view as? BakeView)?.applyFrame(0, 0, parent.width, parent.height)
+    }
+
+    override fun onViewCreated(view: View, state: Bundle?) {
+        parentView = view.parent as? ViewGroup
+        parentView?.addOnLayoutChangeListener(resize)
+        fit()
+    }
+
+    override fun onDestroyView() {
+        parentView?.removeOnLayoutChangeListener(resize)
+        parentView = null
+        super.onDestroyView()
+    }
+
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?) =
+        BakeView(requireContext()).apply { id = View.generateViewId() }
+}
+
+internal class BakeTabStacks(
+    private val activity: FragmentActivity,
+    private val root: View,
+    private val find: (String) -> View?,
+    private val popped: (String) -> Unit,
+    private val entered: (String) -> Unit,
+    private val templates: Map<String, (Map<*, *>) -> BakeScreenTransition>,
+    private val show: (View?) -> Unit,
+) {
+    private val manager = activity.supportFragmentManager
+    private class Tab(val host: BakeTabFragment) {
+        lateinit var stack: BakeScreenStack
+        var page: View? = null
+    }
+    private val tabs = mutableMapOf<String, Tab>()
+    private var active: String? = null
+    private var previous: Fragment? = null
+
+    init {
+        if (!manager.isStateSaved && !manager.isDestroyed) {
+            manager.fragments.filterIsInstance<BakeTabFragment>().filterNot { it.attachedToRuntime }.forEach {
+                manager.beginTransaction().remove(it).commitNow()
+            }
+        }
+    }
+
+    private fun mount(id: String): Tab? {
+        val container = find("bn-tab-" + id) as? ViewGroup ?: return null
+        if (container.id == View.NO_ID) container.id = View.generateViewId()
+        val host = BakeTabFragment().apply {
+            attachedToRuntime = true
+            arguments = Bundle().apply { putString("tab", id) }
+        }
+        if (tabs.isEmpty()) previous = manager.primaryNavigationFragment
+        manager.beginTransaction().add(container.id, host, "bn-tab-" + id).commitNow()
+        val tab = Tab(host)
+        tab.stack = BakeScreenStack(activity, root, find, popped, entered, templates, { page ->
+            tab.page = page
+            if (active == id) show(page ?: find(host.rootKey))
+        }, host.childFragmentManager, host)
+        tabs[id] = tab
+        return tab
+    }
+
+    fun call(args: List<Any?>): Any {
+        val id = args[0] as String
+        val action = args[1] as String
+        if (manager.isDestroyed) return false
+        if (action == "reset") {
+            val tab = tabs.remove(id) ?: return Unit
+            if (active == id) {
+                active = null
+                show(null)
+            }
+            tab.stack.dispose()
+            val tx = manager.beginTransaction().remove(tab.host)
+            if (manager.primaryNavigationFragment === tab.host) tx.setPrimaryNavigationFragment(previous?.takeIf { it.isAdded })
+            tx.commitNowAllowingStateLoss()
+            return Unit
+        }
+        if (action == "deactivate") {
+            if (active == id) active = null
+            return Unit
+        }
+        if (manager.isStateSaved) return false
+        val tab = tabs[id] ?: if (action == "activate") mount(id) ?: return false else return false
+        if (action == "activate") {
+            active = id
+            manager.beginTransaction().setPrimaryNavigationFragment(tab.host).commitNow()
+            show(tab.page ?: find(tab.host.rootKey))
+            return Unit
+        }
+        val payload = args.getOrNull(2) as? Map<*, *> ?: emptyMap<String, Any>()
+        return tab.stack.call(action, listOf(payload["key"], payload["template"], payload))
+    }
+
+    fun reset() {
+        tabs.keys.toList().forEach { call(listOf(it, "reset")) }
+    }
+}

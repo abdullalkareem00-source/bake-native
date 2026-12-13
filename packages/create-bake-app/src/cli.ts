@@ -61,7 +61,7 @@ const parser = object({
     ),
   ),
   template: optional(
-    option('--template', choice(TEMPLATES), {
+    option('--template', choice([...TEMPLATES, 'tabs'] as const), {
       description: message`App template: ${TEMPLATES.join(', ')} (default: blank).`,
     }),
   ),

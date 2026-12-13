@@ -1,3 +1,4 @@
+import { scopedDriver } from './tab-driver.js';
 import { host, NativeModuleRegistry } from '@bake-native/core';
 
 // Native view IDs are opaque. Never reuse an ID for a later visit to the same history entry.
@@ -8,20 +9,44 @@ export function transitionId() {
 
 // The caller owns the desired screens. Native views can lag behind by one transition.
 // Keep an outgoing view mounted until the host confirms removal, including interactive back.
-export function createScreenHost(initial) {
-  const base = (screen) => ({ id: 'bn-screen-0', screen });
+export function createScreenHost(initial, stackId) {
+  const containerId = stackId && 'bn-tab-' + stackId;
+  const base = (screen) => ({ id: stackId ? 'bn-root-' + stackId : 'bn-screen-0', screen });
   let pages = [base(initial[0])];
   let desired = [];
   let driver, publish, dismiss, dismissedKey;
   let pending = null;
+  let ready = !stackId;
+  let retry;
+  function activate(selected) {
+    if (!driver || !stackId) return;
+    if (retry !== undefined) cancelAnimationFrame(retry);
+    retry = undefined;
+    const accepted = driver.activate(selected);
+    ready = selected && accepted !== false;
+    if (selected && !ready) {
+      retry = requestAnimationFrame(() => activate(true));
+    } else if (ready && desired.length) sync();
+  }
   const top = () => pages[pages.length - 1];
 
+  function retryTransition() {
+    if (!stackId || retry !== undefined) return;
+    retry = requestAnimationFrame(() => {
+      retry = undefined;
+      sync();
+    });
+  }
+
   function sync() {
-    if (pending) return;
+    if (pending || !ready) return;
     const mismatch = pages.findIndex((page, i) => page.screen?.key !== desired[i]?.key);
     if (mismatch !== -1 && pages.length > 1) {
       pending = 'pop';
-      driver.pop();
+      if (driver.pop() === false && stackId) {
+        pending = null;
+        retryTransition();
+      }
       return;
     }
     if (mismatch === 0) {
@@ -31,19 +56,22 @@ export function createScreenHost(initial) {
     const screen = desired[pages.length];
     if (!screen || screen.key === dismissedKey) return;
     const id = 'bn-screen-' + ++sequence;
-    if (driver.push(id, screen.template ?? 'default', { context: screen.context ?? {}, params: {} }) === false) return;
+    if (driver.push(id, screen.template ?? 'default', { context: screen.context ?? {}, params: {} }) === false)
+      return retryTransition();
     pending = 'push';
     pages = [...pages, { id, screen }];
     publish(pages);
   }
 
   return {
+    containerId,
     initial: pages,
+    activate,
     connect(setPages) {
       publish = setPages;
       const screenDriver = NativeModuleRegistry.get('BakeNativeScreen');
       if (!screenDriver) return;
-      driver = screenDriver;
+      driver = stackId ? scopedDriver(screenDriver, stackId) : screenDriver;
       const entered = host.on('BakeNativeScreen.entered', (id) => {
         if (pending !== 'push' || id !== top()?.id) return;
         pending = null;
@@ -65,6 +93,7 @@ export function createScreenHost(initial) {
       return () => {
         entered();
         popped();
+        if (retry !== undefined) cancelAnimationFrame(retry);
         driver.reset();
       };
     },
@@ -72,7 +101,7 @@ export function createScreenHost(initial) {
       dismiss = onDismiss;
       if (!driver) {
         if (pages.length !== screens.length || pages.some((p, i) => p.screen?.key !== screens[i].key)) {
-          pages = screens.map((screen, i) => i === 0 ? base(screen) : { id: 'bn-screen-web-' + screen.key, screen });
+          pages = screens.map((screen, i) => (i === 0 ? base(screen) : { id: 'bn-screen-web-' + screen.key, screen }));
           publish(pages);
         }
         return;
