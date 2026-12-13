@@ -18,7 +18,8 @@
     "darwin-arm64": {
       "package": "@bake-native/toolchain-darwin-arm64",
       "tools": [
-        "hermesc"
+        "hermesc",
+        "bake-css-lint"
       ],
       "apps": [
         "bakenative-app"
@@ -31,19 +32,22 @@
     "darwin-x64": {
       "package": "@bake-native/toolchain-darwin-x64",
       "tools": [
-        "hermesc"
+        "hermesc",
+        "bake-css-lint"
       ]
     },
     "linux-x64": {
       "package": "@bake-native/toolchain-linux-x64",
       "tools": [
-        "hermesc"
+        "hermesc",
+        "bake-css-lint"
       ]
     },
     "win32-x64": {
       "package": "@bake-native/toolchain-win32-x64",
       "tools": [
-        "hermesc"
+        "hermesc",
+        "bake-css-lint"
       ],
       "apps": [
         "bakenative-app"

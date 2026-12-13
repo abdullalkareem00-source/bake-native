@@ -2,7 +2,7 @@
   "name": "@bake-native/toolchain-darwin-arm64",
   "version": "0.1.0",
   "type": "module",
-  "description": "The prebuilt native tools BakeNative runs on macOS on Apple silicon (hermesc) and the prebuilt Apple runtime iOS and macOS apps link (BakeNative.xcframework). Installed by BakeNative as an optional dependency.",
+  "description": "The prebuilt native tools BakeNative runs on macOS on Apple silicon (hermesc, bake-css-lint, bakenative-app) and the prebuilt Apple runtime iOS and macOS apps link (BakeNative.xcframework). Installed by BakeNative as an optional dependency.",
   "os": [
     "darwin"
   ],
@@ -17,6 +17,7 @@
   "publishConfig": {
     "executableFiles": [
       "./bin/hermesc",
+      "./bin/bake-css-lint",
       "./bin/bakenative-app"
     ],
     "access": "public"

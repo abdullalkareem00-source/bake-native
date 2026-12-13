@@ -22,10 +22,11 @@ const tool = {
   batchDigest: COMPAT.batchDigest,
 };
 
-test('every host toolchain package has hermesc', () => {
+test('every host toolchain package has hermesc and bake-css-lint', () => {
   for (const [key, entry] of Object.entries(COMPAT.toolchain)) {
     assert.equal(entry.package, `@bake-native/toolchain-${key}`);
     assert.ok(entry.tools.includes('hermesc'), key);
+    assert.ok(entry.tools.includes('bake-css-lint'), key);
   }
 });
 
