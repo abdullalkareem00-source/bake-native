@@ -80,7 +80,7 @@ export function AppPrompt() {
       </span>
       <button
         type="submit"
-        className="lp-btn lp-btn-primary"
+        className="lp-btn lp-btn-secondary"
         aria-live="polite"
         aria-describedby={idea.trim() ? undefined : 'lp-idea-hint'}
       >

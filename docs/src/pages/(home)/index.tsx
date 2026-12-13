@@ -260,7 +260,7 @@ export default async function HomePage() {
           <p className="lp-lead">
             Build for iOS, Android, macOS, Windows and the web with React or Octane.
           </p>
-          <HeroInstallDock />
+          <HeroInstallDock githubUrl={githubUrl} />
         </div>
 
         {/* REAL HARDWARE PROOF */}

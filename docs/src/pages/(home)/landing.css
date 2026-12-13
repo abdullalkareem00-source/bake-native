@@ -17,8 +17,8 @@
 
   --lp-accent: #ef4c16;
   --lp-accent-text: var(--ss-primary);
-  --lp-prompt-bg: color-mix(in srgb, var(--ss-primary) 75%, var(--lp-accent));
-  --lp-prompt-hover: var(--ss-primary-700);
+  --lp-hero-primary: color-mix(in srgb, var(--ss-primary) 75%, var(--lp-accent));
+  --lp-hero-primary-hover: var(--ss-primary-700);
   --lp-accent-2: #ff7b47;
   --lp-accent-contrast: #ffffff;
   --lp-accent-hover: #d63e0c;
@@ -90,8 +90,8 @@
 
   --lp-accent: #ff6a33;
   --lp-accent-text: var(--lp-accent-2);
-  --lp-prompt-bg: var(--lp-accent);
-  --lp-prompt-hover: var(--lp-accent-2);
+  --lp-hero-primary: var(--lp-accent);
+  --lp-hero-primary-hover: var(--lp-accent-2);
   --lp-accent-2: #ff9a6c;
   --lp-accent-contrast: #0f0f0f;
   --lp-accent-hover: #ff8252;
@@ -422,21 +422,52 @@
 }
 
 .lp-hero-actions .lp-btn {
-  flex: 0 1 156px;
+  flex: 1;
   box-shadow: var(--lp-shadow);
 }
 
-.lp-hero-actions .lp-btn:hover {
+.dark .lp-hero-actions .lp-btn {
+  box-shadow: none;
+}
+
+.lp-hero-actions .lp-btn-primary {
+  background: var(--lp-hero-primary);
+  color: var(--lp-accent-contrast);
+}
+
+.lp-hero-actions .lp-btn-primary:hover {
+  background: var(--lp-hero-primary-hover);
+  box-shadow: none;
+}
+
+.lp-hero-actions .lp-btn-inspect {
+  background: var(--lp-accent-soft);
   border-color: var(--lp-accent-line);
   color: var(--lp-accent-text);
 }
 
-@media (max-width: 420px) {
+.lp-hero-actions .lp-btn-inspect:hover {
+  border-color: var(--lp-accent-text);
+}
+
+.lp-hero-cta .lp-btn-secondary:hover {
+  border-color: var(--lp-accent-line);
+  color: var(--lp-accent-text);
+}
+
+@media (width < 460px) {
+  .lp-hero-actions {
+    gap: var(--lp-s1);
+  }
+
   .lp-hero-actions .lp-btn {
-    flex: 1;
     gap: 6px;
     padding-inline: 6px;
     font-size: var(--lp-small);
+  }
+
+  .lp-hero-actions .lp-btn-github {
+    flex: 0 0 44px;
   }
 }
 
@@ -1273,13 +1304,11 @@
 }
 
 .lp-prompt .lp-btn {
-  background: var(--lp-prompt-bg);
-  color: var(--lp-accent-contrast);
+  background: var(--lp-surface-2);
 }
 
-.lp-prompt .lp-btn:hover {
-  background: var(--lp-prompt-hover);
-  box-shadow: none;
+.lp-prompt .lp-btn svg {
+  color: var(--lp-accent-text);
 }
 
 .lp-prompt-line {
