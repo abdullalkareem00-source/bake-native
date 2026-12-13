@@ -198,7 +198,7 @@ pub struct PaintRecord {
     pub(crate) css_background: bake_css::Rare<bake_css::BackgroundStyle>,
     pub radius: [f32; 4], // tl, tr, br, bl
     pub border_widths: [f32; 4], // t, r, b, l
-    pub border_color_argb: u32,
+    pub border_colors: [u32; 4], // t, r, b, l (ARGB)
     pub border_style: u8,
     /// True when the border was extracted from a spread-only `box-shadow` (Tailwind `ring-*`),
     /// which paints outside `bounds` with spread corner radius instead of inside the border box.
@@ -219,6 +219,30 @@ pub struct PaintRecord {
 }
 
 impl PaintRecord {
+    /// True when the border is not `none` and at least one side has positive width and non-zero alpha.
+    pub fn has_visible_border(&self) -> bool {
+        self.border_style != 3
+            && (0..4).any(|i| self.border_widths[i] > 0.0 && ((self.border_colors[i] >> 24) & 0xFF) > 0)
+    }
+
+    /// Returns `Some(color)` when every border side with positive width shares the same ARGB
+    /// color (including `0` when no side has a border), or `None` when sides have mixed colors
+    /// (for example `border-top: 1px solid #ccc; border-left: 3px solid transparent;`).
+    pub fn uniform_border_color(&self) -> Option<u32> {
+        let mut found: Option<u32> = None;
+        for i in 0..4 {
+            if self.border_widths[i] > 0.0 {
+                let c = self.border_colors[i];
+                match found {
+                    None => found = Some(c),
+                    Some(prev) if prev != c => return None,
+                    _ => {}
+                }
+            }
+        }
+        Some(found.unwrap_or(0))
+    }
+
     /// With `background-clip: padding-box` and a border: the background's insets from the border
     /// box (top, right, bottom, left: the border widths) and its corner radii (tl, tr, br, bl, each
     /// [horizontal, vertical]): the outer radius, clamped to the box, less the left / right border
@@ -715,7 +739,7 @@ fn make_backdrop_record(vp: Frame, bg_argb: u32) -> PaintRecord {
         css_background: bake_css::Rare::new(),
         radius: [0.0; 4],
         border_widths: [0.0; 4],
-        border_color_argb: 0,
+        border_colors: [0; 4],
         border_style: 0,
         border_is_ring: false,
         ring_width: 0.0,
@@ -1180,7 +1204,7 @@ unsafe fn visit_node(
                 css_background: bake_css::Rare::new(),
                 radius: [0.0; 4],
                 border_widths: [0.0; 4],
-                border_color_argb: 0,
+                border_colors: [0; 4],
                 border_style: 0,
                 border_is_ring: false,
                 ring_width: 0.0,
@@ -1226,7 +1250,7 @@ unsafe fn visit_node(
                 css_background: bake_css::Rare::new(),
                 radius: [0.0; 4],
                 border_widths: [0.0; 4],
-                border_color_argb: 0,
+                border_colors: [0; 4],
                 border_style: 0,
                 border_is_ring: false,
                 ring_width: 0.0,
@@ -1561,7 +1585,12 @@ unsafe fn visit_node(
             n.computed.border_width_bottom * scale_y,
             n.computed.border_width_left * scale_x,
         ],
-        border_color_argb: n.computed.active_border_color(),
+        border_colors: [
+            n.computed.border_color_top,
+            n.computed.border_color_right,
+            n.computed.border_color_bottom,
+            n.computed.border_color_left,
+        ],
         border_style: n.computed.border_style,
         border_is_ring: n.computed.border_is_ring,
         ring_width: n.computed.ring_width * font_scale,
@@ -1746,5 +1775,69 @@ unsafe fn visit_node(
                 chrome_out,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_record() -> PaintRecord {
+        PaintRecord {
+            node_ptr: 0,
+            tag: Tag::Div,
+            bounds: Frame::default(),
+            transform: Transform2D::IDENTITY,
+            clip_rect: None,
+            content_clip: None,
+            bg_argb: 0,
+            bg_image: None,
+            gradient: GradientSpec::default(),
+            css_background: Default::default(),
+            radius: [0.0; 4],
+            border_widths: [0.0; 4],
+            border_colors: [0; 4],
+            border_style: 0,
+            border_is_ring: false,
+            ring_width: 0.0,
+            ring_color_argb: 0,
+            background_clip: 0,
+            opacity: 1.0,
+            opacity_group: None,
+            opacity_group_has_ancestor_bg: false,
+            shadow: ShadowSpec::default(),
+            handlers: 0,
+            focus_visible: false,
+            content: PaintContent::Box,
+        }
+    }
+
+    #[test]
+    fn uniform_border_color_distinguishes_mixed_and_transparent_sides() {
+        let mut r = empty_record();
+        assert!(!r.has_visible_border());
+        assert_eq!(r.uniform_border_color(), Some(0));
+
+        // Uniform 1px top + bottom border
+        r.border_widths = [1.0, 0.0, 1.0, 0.0];
+        r.border_colors = [0xFFE5_E5E5, 0, 0xFFE5_E5E5, 0];
+        assert!(r.has_visible_border());
+        assert_eq!(r.uniform_border_color(), Some(0xFFE5_E5E5));
+
+        // Mixed: `border-top: 1px solid #e5e5e5; border-left: 3px solid transparent;`
+        r.border_widths = [1.0, 0.0, 0.0, 3.0];
+        r.border_colors = [0xFFE5_E5E5, 0, 0, 0x0000_0000];
+        assert!(r.has_visible_border());
+        assert_eq!(r.uniform_border_color(), None);
+
+        // Mixed: `border-top: 1px solid #e5e5e5; border-left: 3px solid #2563eb;`
+        r.border_colors = [0xFFE5_E5E5, 0, 0, 0xFF25_63EB];
+        assert!(r.has_visible_border());
+        assert_eq!(r.uniform_border_color(), None);
+
+        // All transparent borders: invisible
+        r.border_colors = [0; 4];
+        assert!(!r.has_visible_border());
+        assert_eq!(r.uniform_border_color(), Some(0));
     }
 }

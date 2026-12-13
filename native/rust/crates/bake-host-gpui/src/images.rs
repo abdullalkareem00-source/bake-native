@@ -667,6 +667,51 @@ impl SvgImageCache {
         Some(render_img)
     }
 
+    /// Crop and resample a straight BGRA8 raster image (`object-fit: cover` / positioned box) into
+    /// `(out_w, out_h)` and mask it with Chromium-matching rounded-rect antialiasing (`radii_px` in
+    /// device pixels). Used when GPUI's `paint_image` cannot round corners of a cropped image.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_or_crop_rounded_raster(
+        &mut self,
+        cache_key: &str,
+        bgra_src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        out_w: u32,
+        out_h: u32,
+        cw: f32,
+        ch: f32,
+        dx: f32,
+        dy: f32,
+        dw: f32,
+        dh: f32,
+        radii_px: [f32; 4],
+    ) -> Option<Arc<RenderImage>> {
+        if src_w == 0 || src_h == 0 || out_w == 0 || out_h == 0 || cw <= 0.0 || ch <= 0.0 || dw <= 0.0 || dh <= 0.0 {
+            return None;
+        }
+        let ow = out_w.min(2048);
+        let oh = out_h.min(2048);
+        let mut h: u64 = 0x9e37_79b9_7f4a_7c15;
+        for v in [cw, ch, dx, dy, dw, dh, radii_px[0], radii_px[1], radii_px[2], radii_px[3]] {
+            let bits = ((v * 100.0).round() as i64) as u64;
+            h ^= bits;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        let key = (cache_key.to_owned(), ow, oh, h);
+        if let Some(img) = self.transformed_raster.get(&key) {
+            return Some(img.clone());
+        }
+        let dst = crop_rounded_bgra(bgra_src, src_w, src_h, ow, oh, cw, ch, dx, dy, dw, dh, radii_px)?;
+        let img_buf = image::RgbaImage::from_raw(ow, oh, dst)?;
+        let render_img = Arc::new(RenderImage::new(smallvec![image::Frame::new(img_buf)]));
+        if self.transformed_raster.len() > 128 {
+            self.transformed_raster.clear();
+        }
+        self.transformed_raster.insert(key, render_img.clone());
+        Some(render_img)
+    }
+
     pub fn get_or_rasterize(&mut self, xml: &str, width: u32, height: u32) -> Option<Arc<RenderImage>> {
         self.get_or_rasterize_scaled(xml, width as f32, height as f32, width, height)
     }
@@ -831,4 +876,93 @@ mod tests {
         assert!(paint(local).is_none());
         assert_eq!(redraws, 1);
     }
+
+    #[test]
+    fn crop_rounded_bgra_clips_corners_and_preserves_center() {
+        let src = vec![255, 0, 0, 255].repeat(4 * 2);
+        let out = crop_rounded_bgra(&src, 4, 2, 16, 16, 16.0, 16.0, -8.0, 0.0, 32.0, 16.0, [6.0; 4]).unwrap();
+        let px = |x: usize, y: usize| &out[(y * 16 + x) * 4..(y * 16 + x) * 4 + 4];
+        assert_eq!(px(0, 0)[3], 0);
+        assert_eq!(px(15, 0)[3], 0);
+        assert_eq!(px(0, 15)[3], 0);
+        assert_eq!(px(15, 15)[3], 0);
+        assert_eq!(px(8, 8), &[255, 0, 0, 255]);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn crop_rounded_bgra(
+    bgra_src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+    cw: f32,
+    ch: f32,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+    radii_px: [f32; 4],
+) -> Option<Vec<u8>> {
+    if bgra_src.len() < (src_w as usize) * (src_h as usize) * 4 || out_w == 0 || out_h == 0 {
+        return None;
+    }
+    let mut canvas = bake_svg::BoxCanvas::new(out_w, out_h, bake_svg::Transform::IDENTITY, (0, 0))?;
+    bake_svg::paint_plain_box(&mut canvas, out_w as f32, out_h as f32, radii_px, [0.0; 4], 0, 0xFFFF_FFFF);
+    let mask = canvas.finish().data;
+    let mut dst = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+    let sw = src_w as i32;
+    let sh = src_h as i32;
+    let sample = |px: i32, py: i32| -> [f32; 4] {
+        let cx = px.clamp(0, sw - 1) as usize;
+        let cy = py.clamp(0, sh - 1) as usize;
+        let off = (cy * (src_w as usize) + cx) * 4;
+        [
+            bgra_src[off] as f32,
+            bgra_src[off + 1] as f32,
+            bgra_src[off + 2] as f32,
+            bgra_src[off + 3] as f32,
+        ]
+    };
+    for y in 0..out_h {
+        let cy_css = (y as f32 + 0.5) * ch / (out_h as f32);
+        let v = (cy_css - dy) / dh;
+        if !(0.0..=1.0).contains(&v) {
+            continue;
+        }
+        let sy = v * (src_h as f32) - 0.5;
+        let y0 = sy.floor() as i32;
+        let fy = sy - y0 as f32;
+        for x in 0..out_w {
+            let off = ((y as usize) * (out_w as usize) + (x as usize)) * 4;
+            let ma = mask[off + 3];
+            if ma == 0 {
+                continue;
+            }
+            let cx_css = (x as f32 + 0.5) * cw / (out_w as f32);
+            let u = (cx_css - dx) / dw;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let sx = u * (src_w as f32) - 0.5;
+            let x0 = sx.floor() as i32;
+            let fx = sx - x0 as f32;
+            let p00 = sample(x0, y0);
+            let p10 = sample(x0 + 1, y0);
+            let p01 = sample(x0, y0 + 1);
+            let p11 = sample(x0 + 1, y0 + 1);
+            let w00 = (1.0 - fx) * (1.0 - fy);
+            let w10 = fx * (1.0 - fy);
+            let w01 = (1.0 - fx) * fy;
+            let w11 = fx * fy;
+            for c in 0..3 {
+                let val = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
+                dst[off + c] = val.round().clamp(0.0, 255.0) as u8;
+            }
+            let a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11).round().clamp(0.0, 255.0) as u32;
+            dst[off + 3] = ((a * (ma as u32) + 127) / 255) as u8;
+        }
+    }
+    Some(dst)
 }

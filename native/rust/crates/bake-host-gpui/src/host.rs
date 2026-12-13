@@ -2219,7 +2219,7 @@ impl BakeDesktopHost {
         if target.is_null() {
             return None;
         }
-        let old_y = unsafe { (*target).scroll_y };
+        let (old_x, old_y) = unsafe { ((*target).scroll_x, (*target).scroll_y) };
         unsafe {
             if (*target).is_root {
                 self.doc.set_scroll_offset(target, x, y);
@@ -2229,8 +2229,19 @@ impl BakeDesktopHost {
         }
         self.commit_current();
         let offset = unsafe { ((*target).scroll_x, (*target).scroll_y) };
-        if target == self.doc.root && offset.1 != old_y {
-            self.notify_page_scroll(offset.1);
+        if target == self.doc.root {
+            if offset.1 != old_y {
+                self.notify_page_scroll(offset.1);
+            }
+        } else if offset.0 != old_x || offset.1 != old_y {
+            if let Some(rt) = &self.runtime {
+                let payload = JsiValue::Object(vec![
+                    ("x".to_owned(), JsiValue::Number(offset.0 as f64)),
+                    ("y".to_owned(), JsiValue::Number(offset.1 as f64)),
+                ]);
+                rt.dispatch_event(target, "scroll", offset.1 as f64, Some(&payload));
+            }
+            self.commit_current();
         }
         Some(offset)
     }

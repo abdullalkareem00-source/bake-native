@@ -652,6 +652,103 @@ fn svg_bitmap(bounds: Bounds<Pixels>, scale: f32) -> (Bounds<Pixels>, u32, u32, 
     (bitmap, w, h, Transform2D { a: scale, d: scale, tx, ty, ..Transform2D::IDENTITY })
 }
 
+/// Paint CSS per-side borders when the four sides do not share one uniform color
+/// (e.g. `border-top: 1px solid #ccc; border-left: 3px solid transparent;` or an accent left bar).
+/// Each visible side is drawn as its exact CSS mitered trapezoid (or a fast quad when its adjacent
+/// border widths are zero).
+fn paint_per_side_borders(
+    bounds: Bounds<Pixels>,
+    widths: [f32; 4],
+    colors: [u32; 4],
+    bstyle: BorderStyle,
+    box_color: &impl Fn(u32) -> Hsla,
+    window: &mut Window,
+) {
+    let x: f32 = bounds.origin.x.into();
+    let y: f32 = bounds.origin.y.into();
+    let w: f32 = bounds.size.width.into();
+    let h: f32 = bounds.size.height.into();
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let [t, r, b, l] = widths.map(|v| v.max(0.0));
+    let paint_trap = |window: &mut Window, pts: [(f32, f32); 4], color: Hsla| {
+        let mut pb = PathBuilder::fill();
+        pb.move_to(point(px(pts[0].0), px(pts[0].1)));
+        pb.line_to(point(px(pts[1].0), px(pts[1].1)));
+        pb.line_to(point(px(pts[2].0), px(pts[2].1)));
+        pb.line_to(point(px(pts[3].0), px(pts[3].1)));
+        pb.close();
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    };
+    // Top
+    if t > 0.0 && ((colors[0] >> 24) & 0xFF) > 0 {
+        let c = box_color(colors[0]);
+        if l == 0.0 && r == 0.0 {
+            window.paint_quad(quad(
+                Bounds::new(point(px(x), px(y)), size(px(w), px(t))),
+                Corners::all(px(0.0)),
+                c,
+                Edges::all(px(0.0)),
+                gpui::transparent_black(),
+                bstyle,
+            ));
+        } else {
+            paint_trap(window, [(x, y), (x + w, y), (x + w - r, y + t), (x + l, y + t)], c);
+        }
+    }
+    // Right
+    if r > 0.0 && ((colors[1] >> 24) & 0xFF) > 0 {
+        let c = box_color(colors[1]);
+        if t == 0.0 && b == 0.0 {
+            window.paint_quad(quad(
+                Bounds::new(point(px(x + w - r), px(y)), size(px(r), px(h))),
+                Corners::all(px(0.0)),
+                c,
+                Edges::all(px(0.0)),
+                gpui::transparent_black(),
+                bstyle,
+            ));
+        } else {
+            paint_trap(window, [(x + w, y), (x + w, y + h), (x + w - r, y + h - b), (x + w - r, y + t)], c);
+        }
+    }
+    // Bottom
+    if b > 0.0 && ((colors[2] >> 24) & 0xFF) > 0 {
+        let c = box_color(colors[2]);
+        if l == 0.0 && r == 0.0 {
+            window.paint_quad(quad(
+                Bounds::new(point(px(x), px(y + h - b)), size(px(w), px(b))),
+                Corners::all(px(0.0)),
+                c,
+                Edges::all(px(0.0)),
+                gpui::transparent_black(),
+                bstyle,
+            ));
+        } else {
+            paint_trap(window, [(x + w, y + h), (x, y + h), (x + l, y + h - b), (x + w - r, y + h - b)], c);
+        }
+    }
+    // Left
+    if l > 0.0 && ((colors[3] >> 24) & 0xFF) > 0 {
+        let c = box_color(colors[3]);
+        if t == 0.0 && b == 0.0 {
+            window.paint_quad(quad(
+                Bounds::new(point(px(x), px(y)), size(px(l), px(h))),
+                Corners::all(px(0.0)),
+                c,
+                Edges::all(px(0.0)),
+                gpui::transparent_black(),
+                bstyle,
+            ));
+        } else {
+            paint_trap(window, [(x, y + h), (x, y), (x + l, y + t), (x + l, y + h - b)], c);
+        }
+    }
+}
+
 fn paint_record(
     rec: &PaintRecord,
     view: Option<&mut gpui::AnyElement>,
@@ -722,9 +819,8 @@ fn paint_record(
         let has_grad = !gradient_image && rec.gradient.is_active();
         let has_bg = has_grad || ((rec.bg_argb >> 24) & 0xFF) > 0;
         let padding_box = rec.padding_box(clamped_r);
-        let has_border = rec.border_style != 3
-            && rec.border_widths.iter().any(|&w| w > 0.0)
-            && ((rec.border_color_argb >> 24) & 0xFF) > 0;
+        let has_border = rec.has_visible_border();
+        let uniform_border = rec.uniform_border_color();
         let has_media_layer = gradient_image
             || rec.bg_image.is_some()
             || matches!(rec.content, PaintContent::Image { .. });
@@ -749,35 +845,58 @@ fn paint_record(
             }
             argb_to_hsla(argb, rec.opacity)
         };
-        let bc = if has_border {
-            box_color(rec.border_color_argb)
+        let uniform_border_argb = uniform_border.unwrap_or(0);
+        let bc = if has_border && uniform_border.is_some() {
+            box_color(uniform_border_argb)
         } else {
             gpui::transparent_black()
         };
 
-        // GPUI's distance field differs most along rings and fully rounded ends.
-        // Ordinary fills (including grids of animated tiles) stay on the GPU.
-        let diameter = rec.bounds.w.min(rec.bounds.h);
-        let capsule = has_bg && rec.radius.iter().all(|&r| 2.0 * r >= diameter);
-        let painted_box = (has_border || capsule)
+        // GPUI's distance field differs from Chromium/Skia along rounded corners and rings.
+        // Rasterize opaque rounded boxes (including `background-clip: padding-box` with a
+        // transparent border) through `DecorationCache` so corners match Chromium pixel-for-pixel.
+        let painted_box = (has_border || has_bg)
+            && uniform_border.is_some()
             && rec.border_style == 0
             && !general_xform
             && !has_media_layer
             && !has_grad
             && !rec.border_is_ring
-            && padding_box.is_none()
             && !rec.opacity_group_has_ancestor_bg
             && rec.opacity == 1.0
-            && clamped_r.iter().any(|&r| r > 0.0)
-            && svg_cache.borrow_mut().decorations.get(
-                crate::decorations::Decoration::Rounded {
-                    radii: clamped_r,
-                    widths: rec.border_widths,
-                    border: rec.border_color_argb,
-                    background: rec.bg_argb,
-                },
-                bounds.size.width.into(), bounds.size.height.into(), window.scale_factor(),
-            ).is_some_and(|image| window.paint_image(bounds, Corners::all(px(0.0)), image, 0, false).is_ok());
+            && match padding_box {
+                None => clamped_r.iter().any(|&r| r > 0.0)
+                    && svg_cache.borrow_mut().decorations.get(
+                        crate::decorations::Decoration::Rounded {
+                            radii: clamped_r,
+                            widths: if has_border { rec.border_widths } else { [0.0; 4] },
+                            border: if has_border { uniform_border_argb } else { 0 },
+                            background: rec.bg_argb,
+                        },
+                        bounds.size.width.into(), bounds.size.height.into(), window.scale_factor(),
+                    ).is_some_and(|image| window.paint_image(bounds, Corners::all(px(0.0)), image, 0, false).is_ok()),
+                Some(([t, r, b, l], inner)) if has_bg && !has_border
+                    && inner.iter().all(|[rx, ry]| (rx - ry).abs() < 1e-3)
+                    && inner.iter().any(|[rx, _]| *rx > 0.0) =>
+                {
+                    let iw = (f32::from(bounds.size.width) - l - r).max(0.0);
+                    let ih = (f32::from(bounds.size.height) - t - b).max(0.0);
+                    let inner_bounds = Bounds {
+                        origin: point(bounds.origin.x + px(l), bounds.origin.y + px(t)),
+                        size: size(px(iw), px(ih)),
+                    };
+                    iw > 0.0 && ih > 0.0 && svg_cache.borrow_mut().decorations.get(
+                        crate::decorations::Decoration::Rounded {
+                            radii: inner.map(|[rx, _]| rx),
+                            widths: [0.0; 4],
+                            border: 0,
+                            background: rec.bg_argb,
+                        },
+                        iw, ih, window.scale_factor(),
+                    ).is_some_and(|image| window.paint_image(inner_bounds, Corners::all(px(0.0)), image, 0, false).is_ok())
+                }
+                _ => false,
+            };
 
         if general_xform {
             if has_bg {
@@ -905,22 +1024,40 @@ fn paint_record(
                             window.paint_path(fill, bg);
                         }
                         if has_border && !has_media_layer {
-                            window.paint_quad(quad(bounds, corners, border_only_quad_bg(bc), borders, bc, bstyle));
+                            if uniform_border.is_some() {
+                                window.paint_quad(quad(bounds, corners, border_only_quad_bg(bc), borders, bc, bstyle));
+                            } else {
+                                paint_per_side_borders(bounds, rec.border_widths, rec.border_colors, bstyle, &box_color, window);
+                            }
                         }
                     }
                     _ => {
-                        // Matching opaque fill and border form a single silhouette. With group
-                        // opacity, painting both at the edge would composite it twice.
-                        let fill_only = has_media_layer || (!has_grad && rec.bg_argb == rec.border_color_argb
-                            && rec.bg_argb >> 24 == 255);
-                        window.paint_quad(quad(
-                            bounds,
-                            corners,
-                            bg,
-                            if fill_only { Edges::all(px(0.0)) } else { borders },
-                            if fill_only { gpui::transparent_black() } else { bc },
-                            bstyle,
-                        ));
+                        if has_border && !has_media_layer && uniform_border.is_none() {
+                            if has_bg {
+                                window.paint_quad(quad(
+                                    bounds,
+                                    corners,
+                                    bg,
+                                    Edges::all(px(0.0)),
+                                    gpui::transparent_black(),
+                                    bstyle,
+                                ));
+                            }
+                            paint_per_side_borders(bounds, rec.border_widths, rec.border_colors, bstyle, &box_color, window);
+                        } else {
+                            // Matching opaque fill and border form a single silhouette. With group
+                            // opacity, painting both at the edge would composite it twice.
+                            let fill_only = has_media_layer || !has_border || (!has_grad && rec.bg_argb == uniform_border_argb
+                                && rec.bg_argb >> 24 == 255);
+                            window.paint_quad(quad(
+                                bounds,
+                                corners,
+                                bg,
+                                if fill_only { Edges::all(px(0.0)) } else { borders },
+                                if fill_only { gpui::transparent_black() } else { bc },
+                                bstyle,
+                            ));
+                        }
                     }
                 }
             }
@@ -2003,25 +2140,63 @@ fn paint_record(
                                 size: size(px(dw), px(dh)),
                             };
                             let scale = window.scale_factor();
-                            let img_opt = match media {
-                                DecodedMedia::Raster { image, .. } => Some(image),
-                                DecodedMedia::Svg { xml, .. } => {
-                                    let pw = (dw * scale).round().max(1.0) as u32;
-                                    let ph = (dh * scale).round().max(1.0) as u32;
-                                    svg_cache
-                                        .borrow_mut()
-                                        .get_or_rasterize_scaled(&xml, dw, dh, pw, ph)
+                            let inner_r = inset_corners(corners, *insets);
+                            let exact_box = dx.abs() < 0.5 && dy.abs() < 0.5 && (dw - cw).abs() < 0.5 && (dh - ch).abs() < 0.5;
+                            let inner_r_px = [
+                                f32::from(inner_r.top_left) * scale,
+                                f32::from(inner_r.top_right) * scale,
+                                f32::from(inner_r.bottom_right) * scale,
+                                f32::from(inner_r.bottom_left) * scale,
+                            ];
+                            let has_rounded_crop = !exact_box && inner_r_px.iter().any(|&r| r > 0.0);
+                            let cropped = if has_rounded_crop {
+                                if let DecodedMedia::Raster { bgra_pixels, width, height, .. } = &media {
+                                    let pw = (cw * scale).round().max(1.0) as u32;
+                                    let ph = (ch * scale).round().max(1.0) as u32;
+                                    svg_cache.borrow_mut().get_or_crop_rounded_raster(
+                                        src,
+                                        bgra_pixels,
+                                        *width,
+                                        *height,
+                                        pw,
+                                        ph,
+                                        cw,
+                                        ch,
+                                        dx,
+                                        dy,
+                                        dw,
+                                        dh,
+                                        inner_r_px,
+                                    )
+                                } else {
+                                    None
                                 }
+                            } else {
+                                None
                             };
-                            if let Some(img) = img_opt {
-                                let inner_r = inset_corners(corners, *insets);
-                                let exact_box = dx.abs() < 0.5 && dy.abs() < 0.5 && (dw - cw).abs() < 0.5 && (dh - ch).abs() < 0.5;
-                                let img_corners = if exact_box { inner_r } else { Corners::all(px(0.0)) };
-                                window.with_content_mask(Some(ContentMask { bounds: content_bounds }), |window| {
-                                    paint_with_opacity(rec.opacity, draw_bounds, window, cx, |window, _cx| {
-                                        let _ = window.paint_image(draw_bounds, img_corners, img, 0, false);
-                                    });
+                            if let Some(cropped_img) = cropped {
+                                paint_with_opacity(rec.opacity, content_bounds, window, cx, |window, _cx| {
+                                    let _ = window.paint_image(content_bounds, Corners::all(px(0.0)), cropped_img, 0, false);
                                 });
+                            } else {
+                                let img_opt = match media {
+                                    DecodedMedia::Raster { image, .. } => Some(image),
+                                    DecodedMedia::Svg { xml, .. } => {
+                                        let pw = (dw * scale).round().max(1.0) as u32;
+                                        let ph = (dh * scale).round().max(1.0) as u32;
+                                        svg_cache
+                                            .borrow_mut()
+                                            .get_or_rasterize_scaled(&xml, dw, dh, pw, ph)
+                                    }
+                                };
+                                if let Some(img) = img_opt {
+                                    let img_corners = if exact_box { inner_r } else { Corners::all(px(0.0)) };
+                                    window.with_content_mask(Some(ContentMask { bounds: content_bounds }), |window| {
+                                        paint_with_opacity(rec.opacity, draw_bounds, window, cx, |window, _cx| {
+                                            let _ = window.paint_image(draw_bounds, img_corners, img, 0, false);
+                                        });
+                                    });
+                                }
                             }
                         }
                     }
@@ -2246,19 +2421,23 @@ fn paint_record(
 
         // Re-stroke borders on top of media layers (<img> / CSS background-image) so rounded borders never get covered
         if has_border && has_media_layer {
-            let (b_bounds, b_corners) = if rec.border_is_ring {
-                ring_quad_bounds_and_corners(bounds, clamped_r, rec.border_widths)
+            if uniform_border.is_some() {
+                let (b_bounds, b_corners) = if rec.border_is_ring {
+                    ring_quad_bounds_and_corners(bounds, clamped_r, rec.border_widths)
+                } else {
+                    (bounds, corners)
+                };
+                window.paint_quad(quad(
+                    b_bounds,
+                    b_corners,
+                    border_only_quad_bg(bc),
+                    borders,
+                    bc,
+                    bstyle,
+                ));
             } else {
-                (bounds, corners)
-            };
-            window.paint_quad(quad(
-                b_bounds,
-                b_corners,
-                border_only_quad_bg(bc),
-                borders,
-                bc,
-                bstyle,
-            ));
+                paint_per_side_borders(bounds, rec.border_widths, rec.border_colors, bstyle, &box_color, window);
+            }
         }
 
         // Outer spread-only CSS ring (`focus-visible:ring-3`, etc.) alongside an explicit border

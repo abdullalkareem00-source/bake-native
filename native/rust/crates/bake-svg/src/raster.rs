@@ -843,7 +843,7 @@ impl SvgCanvas for RasterCanvas<'_> {
         };
         // A plain stroke goes to the Skia port without the tiny-skia path the others use, when
         // that path would be there (it decides below whether to draw at all).
-        if style.dash_array.is_empty() && style.width as f32 * res_scale >= 1.0 && tiny_skia_takes(path) {
+        if style.dash_array.is_empty() && style.width as f32 * res_scale > 1.0 && tiny_skia_takes(path) {
             self.stroke_outline(&src, paint, style, res_scale);
             return;
         }
@@ -876,8 +876,9 @@ impl SvgCanvas for RasterCanvas<'_> {
             },
             dash: None,
         };
-        if style.width as f32 * res_scale < 1.0 {
-            // Thinner than a device pixel: Skia's modulated hairline (tiny-skia ports it).
+        if style.width as f32 * res_scale <= 1.0 {
+            // Up to one device pixel wide: Skia's modulated hairline (`SkTreatAsHairline`,
+            // `len0 <= 1.0 && len1 <= 1.0`, ported in tiny-skia).
             let Some(shader) = shader(paint) else { return };
             let paint = tiny_skia::Paint {
                 shader,
@@ -1009,5 +1010,30 @@ mod tests {
         let px = |d: &[u8], x: usize, y: usize| d[(y * 40 + x) * 4 + 3];
         assert_eq!((px(&clipped, 10, 20), px(&clipped, 30, 20)), (255, 0));
         assert_eq!(px(&free, 30, 20), 255);
+    }
+
+    /// A stroke of exactly 1.0 device pixel (e.g. a 24x24 Lucide icon with `stroke-width="2"`
+    /// scaled to 12x12 at 1x) takes Skia's antialiased hairline path (`SkTreatAsHairline`,
+    /// `<= 1.0`), matching Chromium on 45-degree diagonals instead of widening to sqrt(2) px.
+    #[test]
+    fn unit_device_stroke_uses_hairline_path() {
+        let mut canvas = RasterCanvas::new(12, 12, Transform::new(0.5, 0.0, 0.0, 0.5, 0.0, 0.0)).unwrap();
+        let style = StrokeStyle {
+            width: 2.0,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            miter_limit: 4.0,
+            dash_array: Vec::new(),
+            dash_phase: 0.0,
+        };
+        let path = crate::parse_path("M2 2 L22 22").unwrap();
+        canvas.stroke(&path, &Paint::Color(SvgRgba::new(0.0, 0.0, 0.0, 1.0)), &style);
+        let data = pixels(canvas);
+        let alpha = |x: usize, y: usize| data[(y * 12 + x) * 4 + 3];
+        // Center pixel on the 45-degree diagonal is fully covered; adjacent off-diagonal
+        // pixels stay completely clear under hairline AA (whereas a 1px outline bleeds ~30+).
+        assert!(alpha(6, 6) >= 240, "center alpha was {}", alpha(6, 6));
+        assert_eq!(alpha(5, 6), 0, "off-diagonal pixel should stay clear under hairline AA");
+        assert_eq!(alpha(6, 5), 0, "off-diagonal pixel should stay clear under hairline AA");
     }
 }

@@ -27,7 +27,16 @@
 4. **7장(Verification Commands)**의 명령으로 빌드 + `parity5` + `a11y` + `pnpm check`를 검증한다.
 5. 완료된 항목을 `[x]`로 바꾸고, 1장 지표 테이블과 8장 Iteration Log에 결과를 기록한다.
 
-### 현재 핸드오프 (Iteration 37, 2026-12-13)
+### 현재 핸드오프 (Iteration 38, 2026-12-13)
+
+`52969fced` 기준 Android 실기기 타겟 검증(`div.c1-title` 말줄임표 `0 px diff`, `p.ifc.nested` 높이 `77 → 52.5 px` Chromium 일치)을 완료하고, 이어서 5건의 전 플랫폼·GPUI 렌더링/스크롤 수정을 반영해 macOS에서 **기존 실패 셀 +17건이 신규 `✓ same`**으로 전환됐다(누적 **300 / 385 = 77.9%**):
+1. **`bake-svg` 1.0 디바이스 픽셀 스트로크 hairline 임계값 (`native/rust/crates/bake-svg/src/raster.rs`)**: `style.width * res_scale <= 1.0`(Skia `SkTreatAsHairline` `len0 <= 1.0 && len1 <= 1.0` 및 `boxes.rs`와 동일)을 hairline 경로로 전환해 `12×12` Lucide 아이콘(`BadgeCheckIcon` 등 `stroke-width="2"` in `viewBox="0 0 24 24"`)의 45° 대각선 픽셀 오차를 제거했다(`unit_device_stroke_uses_hairline_path` 단위 테스트 추가).
+2. **GPUI 방향별 테두리 색상 (`border_colors: [u32; 4]`, `bake-host-gpui` `scene.rs`, `element.rs`)**: 단일 `active_border_color()` 대신 4면 색상을 보존하고, 혼합 색상(`border-top: 1px solid var(--border); border-left: 3px solid transparent;` 등)을 CSS 마이터 사다리꼴로 렌더링해 **`app-transit` 6/6 전원 `✓ same`** 달성(`uniform_border_color_distinguishes_mixed_and_transparent_sides` 단위 테스트 추가).
+3. **GPUI `Decoration::Rounded` 확장 (`bake-host-gpui/src/element.rs`)**: `background-clip: padding-box` + 투명 테두리(Tailwind `button` `rounded-lg border border-transparent bg-clip-padding`) 및 단색 둥근 박스(`.banner` 등)를 `Decoration::Rounded`로 래스터화해 **`react-shadcn-data` 6/6 전원 `✓ same`** 달성.
+4. **GPUI `object-fit: cover` 크롭 이미지 둥근 모서리 클리핑 (`bake-host-gpui` `images.rs`, `element.rs`)**: `crop_rounded_bgra` + `get_or_crop_rounded_raster`로 크롭 이미지의 `border-radius`/상위 `overflow: hidden` 모서리를 Skia 안티앨리어싱으로 클립해 **`norrow-shop` 6/6 + `norrow-shop-scrolled-light-phone` + `norrow-browse-scrolled-light-phone` `✓ same`** 달성(`crop_rounded_bgra_clips_corners_and_preserves_center` 단위 테스트 추가).
+5. **GPUI `scroll_container_for_test` 컨테이너 `scroll` 이벤트 디스패치 (`bake-host-gpui/src/host.rs`)**: 비-루트 스크롤 컨테이너 오프셋 변경 시 `scroll` JS 이벤트를 발송해 **`scroll-scrolled` 3/3 전원 `✓ same`** 달성.
+
+### 이전 핸드오프 (Iteration 37, 2026-12-13)
 
 `68db58eb7` 기준 Android Galaxy A18 타겟 검증(`codex-relay-chat`/`pair` **4/4 PASS · 플리커 `0 px`**, `css-c1` **구조 차이 0건 · 29/29 노드**)을 완료하고, 이어서 세 가지 공통 엔진·데스크톱 수정을 반영·검증했다:
 1. **클리핑 블록의 `#text` 말줄임표·줄 제한 전파 (`bake-core` `doc/commit.rs`, `layout.rs`)**: `overflow-x != visible`인 블록(`<div>` 등)의 `text-overflow: ellipsis`와 `-webkit-line-clamp`를 자식 `#text` 런에 전파하고, `white-space: nowrap` 말줄임표 런의 최대 폭을 부모 폭(`100%`)으로 클램프해 전 플랫폼에서 `<div class="truncate">` / `.c1-title` 말줄임표가 동작하도록 수정했다.
@@ -394,6 +403,23 @@ pnpm --filter @bake-native/e2e-tests exec e2e run --config e2e.react-shadcn.conf
 > - **Findings / Blockers**: 새로 발견한 엔진·호스트 이슈
 > - **Next Recommended Task**: `<Task ID>` — 다음 세션이 바로 집을 작업
 > ```
+
+### Iteration 38 — 2026-12-13 — `app-transit`/`react-shadcn-data`/`norrow-shop`/`scroll-scrolled` +17 macOS `✓ same` (누적 300/385 = 77.9%) 및 Galaxy A18 `52969fced` 검증
+
+- **Galaxy A18 `52969fced` 타겟 검증 (6/6 오류 0, 플리커 0 px)**:
+  - `app-starter+mutated` 2/2 PASS(주입 차이 전부 검출).
+  - `css-c1-light-phone`·`css-c1-dark-phone`: 구조 차이 `0 / 0`, `div.c1-title` 말줄임표 `"A product name that is far …"` 정상 렌더링(`0 px diff`, `inkRatio 1.017`, `ok: true`). 라이트 잔여 핵심은 Android `p.c1-all` `word-break: break-all` (`5,238 px`).
+  - `app-inline-light-phone`·`app-inline-dark-phone`: `p.ifc.nested` 높이 `77 → 52.5 px`로 Chromium(`52.5 px`)과 정확 일치(구조 차이 `8 → 7` root).
+- **전 플랫폼·GPUI 5건 수정**:
+  - `native/rust/crates/bake-svg/src/raster.rs`: 1.0 디바이스 픽셀 스트로크를 Skia `SkTreatAsHairline` (`<= 1.0`) 경로로 정렬 + `unit_device_stroke_uses_hairline_path` 단위 테스트 추가 (`bake-svg` 전체 통과).
+  - `native/rust/crates/bake-host-gpui/src/host.rs`: `scroll_container_for_test`에서 비-루트 스크롤러 변경 시 `scroll` JS 이벤트 디스패치.
+  - `native/rust/crates/bake-host-gpui/src/scene.rs` · `element.rs`: 4면 테두리 색상 `border_colors: [u32; 4]` 및 CSS 마이터 사다리꼴 렌더링 + `Decoration::Rounded`의 `padding-box`/단색 둥근 박스 지원 + `uniform_border_color_distinguishes_mixed_and_transparent_sides` 단위 테스트.
+  - `native/rust/crates/bake-host-gpui/src/images.rs` · `element.rs`: `crop_rounded_bgra` / `get_or_crop_rounded_raster`로 `object-fit: cover` 등 크롭 이미지의 둥근 모서리 클리핑 구현 + 단위 테스트.
+- **macOS `parity5` 타겟 검증 (29셀)**:
+  - **25 / 29 `✓ same`** (`app-transit` **6/6**, `norrow-shop` **6/6**, `react-shadcn-data` **6/6**, `scroll-scrolled` **3/3**, `norrow-shop-scrolled-light-phone`, `norrow-browse-scrolled-light-phone`, `app-starter+mutated` **2/2 `✓ caught`**) → 기존 실패 셀 **+17건** 통과 전환(누적 **300 / 385 = 77.9%**).
+  - 잔여 4셀(`norrow-shop-scrolled` tablet/desktop, `norrow-browse-scrolled` tablet/desktop)은 스크롤 시 상단 네이티브 헤더 액션 아이콘(`@1248,0`/`@768,0`) 노출 및 태블릿 `max_y` 오프셋 차이(별도 후속 과제).
+- **다음 단계 (Wave 39)**:
+  - `css-c1-paint` 6셀(GPUI `outline`, `inset` `box-shadow`, `text-shadow`, CSS `filter`) + `app-rtl-root` 6셀 + Android `word-break: break-all` (`css-c1` Android 완전 해소).
 
 ### Iteration 37 — 2026-12-13 — `css-c1` 6/6 `✓ same`, 중첩 인라인 스팬(`p.ifc.nested`) 정렬 및 Galaxy A18 `68db58eb7` 검증
 
