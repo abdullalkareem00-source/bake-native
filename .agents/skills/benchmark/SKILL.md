@@ -110,7 +110,7 @@ are derived from those canonical traces (`benchmarks/trace.ts`).
 - Set `BENCH_ANDROID_WORKSPACE` (e.g. a dedicated local Android benchmark workspace) and
   ensure reference APKs exist under `apk-cache/` (`nitro-balls`, `nitro-norrow`,
   `nitro-large20`, `rn-ab`, `rn-norrow`, `rn-large20`).
-- On Windows PowerShell 5.1, quote comma-separated CLI flags (e.g., `--only 'a,b,c'`)
+- On Windows PowerShell 5.1, quote comma-separated CLI flags (e.g., `--only 'a,b,c,e'`)
   and use `;` instead of `&&`.
 
 ---
@@ -156,19 +156,33 @@ pass and write canonical `.trace.json` files into `benchmarks/results/traces/`.
 Only after Step 2 measurements are locked in:
 - **iOS (wired USB required)**:
   ```bash
-  pnpm bench:video --target ios --only a,b,c
+  pnpm bench:video --target ios --only a,b,c,e
   ```
 - **Android**:
   ```powershell
-  pnpm bench:video --target android --only 'a,b,c'
+  pnpm bench:video --target android --only 'a,b,c,e'
   ```
 `benchmarks/video/capture.ts` returns the device to the Home Screen before every
 arm, records raw clips, composes ranked `#1 -> #4` 1920×1080 MP4 + JPG posters
 into `docs/public/videos/bench/`, and updates video metadata in `latest.json`.
 
+Generate the published videos, posters, chart data and comparison page only
+through the benchmark commands. Never hand-edit clips, offsets, captions,
+measured values or generated files. The compositor aligns each launch from
+the recording, blurs the Home Screen lead-in, then adds timing labels from
+the measured rows. If QA fails, fix the input or pipeline and regenerate.
+
+For Large20 alone use `pnpm bench:video --target ios --only e` or
+`pnpm bench:video --target android --only e`. Section E records E1 only.
+Use a clean Home Screen without personal widgets, badges or notifications.
+Use the same four Large20 builds as the timed runs. Each native probe taps
+Increment at first content (+0 ms) and performs its warm second tap. Do not
+add manual taps. Check `devices[deviceKey].E.video` and the comparison page
+after rendering. Measuring E1 again clears the previous recording reference.
+
 ### Step 4 — Mandatory Visual QA of Every Video
 Do **not** rely on posters alone. For every recorded MP4 (`a-coinlist-*`,
-`b-balls-*`, `c-coldstart-*`), extract a 4×2 contact sheet and inspect both the
+`b-balls-*`, `c-coldstart-*`, `e-large20-*`), extract a 4×2 contact sheet and inspect both the
 poster and contact sheet directly:
 ```bash
 ffmpeg -y -v error -i docs/public/videos/bench/<slug>.mp4 \
@@ -182,6 +196,14 @@ Verify every single frame:
 - **Section C**: All 4 arms start on the **identical** Home Screen (zero
   `< PreviousApp` breadcrumbs), launch in frame-locked unison, crisp `"Norrow"`
   header + icons + unclipped `"Warm layers, made to last."` + photos.
+- **Section E1**: Start all four takes on the same Home Screen, align at
+  launch and play at 0.5×. Check the catalog (six samples, visible rows
+  vary with spacing), Increment button
+  and counter advancing to 1 and then 2. Inspect the transition frame by
+  frame because a contact sheet can miss the first increment. Verify order
+  against `rankFirstInteraction` and both timing labels against the separate
+  E1 measurements. Never use recorded frames as timing samples.
+  Check the opening frames for private content before sharing.
 If any clip has a visual defect, fix the root cause and re-record that section.
 
 ### Step 5 — Merge Results & Render All Docs + Traces
@@ -205,19 +227,29 @@ This updates:
 
 Keep the comparison page focused on three questions after every refresh.
 
-1. **First frame** uses E1 `firstContentMs` from cold launch to visible content.
-2. **First response** uses E1 `firstSuccessfulInteractionMs` from the same launch
-   with a tap at first content (+0 ms). Show `firstTapLatencyMs` separately.
+1. **First Frame** uses E1 `firstContentMs` from cold launch to visible content.
+2. **Time to First Interaction** uses E1 `firstSuccessfulInteractionMs` from the same launch
+   until the counter visibly changes after a tap at first content (+0 ms). Show `firstTapLatencyMs` separately.
    Use the measured median for each field. Never subtract medians or substitute JS readiness.
-3. **Frame drops** use A `drops25` and, where measured, `drops16` during the
+3. **Frame Drops** use A `drops25` and, where measured, `drops16` during the
    eight-second scroll. Label timer or callback gaps and keep them separate
    from E1. These probes cannot count missed display frames directly.
 
-Disclose the synthetic workload above the results. Verify the shared seed,
-index size, visible sample, Increment action and build-specific loading strategies
-against the generator before publishing. Check the tables against all four arms on each device. Keep D's
-eager storefront and E2's headless timings in the additional tests. Label
-E2 bytecode sizes near the phone tables as headless file sizes. The cumulative
+Show Galaxy A18 first wherever available. Keep device tabs independent so switching a phone leaves earlier sections in place.
+Group equal median gap counts into one row per threshold with a shared rank.
+Keep every available recording inline directly
+under its metric and scenario. Never put demos or results in disclosure panels.
+Pair E1 with its two-milestone replay, A with shared-scale gap bars, B with
+sustained ball counts and C with a first-frame replay. Show each chart above
+its video. Never invent stall timestamps or tap times for C. Verify each device's video source and poster. Keep missing
+recordings explicit and never substitute another phone's footage.
+
+Scrub to both labeled milestones and check all four counters share one clock.
+Show scroll gaps as counts because the traces lack individual stall timestamps.
+Disclose the synthetic workload and loading strategies. Check the seed, index
+size, visible sample and Increment action against the generator. Keep tap latency
+in the full results. Link to the separate headless bytecode chart and raw data.
+E2 file sizes cannot establish disk reads or speedups. The cumulative
 `loadedChunksBytes` already includes `bootHbcBytes`.
 
 The docs landing page (`docs/src/pages/(home)/index.tsx`, `launch-replay.tsx`,
@@ -239,7 +271,7 @@ Use `pnpm bench:trace-diff <before.trace.json> <after.trace.json>` to compare
 phase-by-phase regressions or speedups across commits.
 
 ### Step 6 — Verify, Commit, Push & Deploy
-1. Run `pnpm check` (plus `vitest run benchmarks/trace.test.ts benchmarks/android-arms.test.ts`)
+1. Run `pnpm check` (plus `vitest run benchmarks/trace.test.ts benchmarks/android-arms.test.ts benchmarks/video/capture.test.ts`)
    and fix everything reported.
 2. Restore transient studio sample artifacts regenerated by `docs:build` before
    committing:

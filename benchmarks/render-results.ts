@@ -151,63 +151,12 @@ function renderSummaryTable(data) {
   ].join('\n');
 }
 
-function renderLaunchTable(device) {
-  const rows = rankFirstInteraction(device.E.large20);
-  const fastest = Math.min(...rows.map((r) => r.firstSuccessfulInteractionMs));
-  const names = {
-    'bakenative-octane': 'Octane + QRL',
-    'bakenative-react': 'React resumable',
-    'nitro-ui': 'Nitro UI',
-    'react-native': 'React Native',
-  };
-  const lines = rows.map((r) => {
-    const result = `${fmt(r.firstSuccessfulInteractionMs)} ms`;
-    const highlight = r.firstSuccessfulInteractionMs === fastest ? `**${result}**` : result;
-    return `| ${names[r.id] ?? r.shortName} | ${fmt(r.firstContentMs)} ms | ${highlight} | ${fmt(r.firstTapLatencyMs)} ms |`;
-  });
-  return `### ${shortDeviceLabel(device)}
-
-| Build | First frame | First response | Tap latency |
-| --- | ---: | ---: | ---: |
-${lines.join('\n')}`;
-}
-
-function renderScrollTable(device) {
-  const rows = device.A.coinlist20hz;
-  const hasShortGaps = rows.some((r) => r.drops16 != null);
-  const lines = rows.map((r) => {
-    const gaps = hasShortGaps ? ` ${r.drops16 ?? '—'} |` : '';
-    return `| ${r.shortName} | ${fmt(r.fps)} |${gaps} ${r.drops25 ?? '—'} |`;
-  });
-  return `**${shortDeviceLabel(device)} · ${device.refreshHz} Hz**
-
-| Stack | Scroll FPS |${hasShortGaps ? ' >16.7 ms |' : ''} >25 ms |
-| --- | ---: |${hasShortGaps ? ' ---: |' : ''} ---: |
-${lines.join('\n')}`;
-}
-
-function renderStartupTable(cases) {
-  const startup = cases
-    .filter(({ section }) => section === 'C')
-    .flatMap(({ device, ranked }) =>
-      ranked.map(
-        (row) =>
-          `| ${shortDeviceLabel(device)} | ${row.shortName} | ${fmt(row.firstContentMs)} ms | ${row.interactiveMs == null ? 'Not measured' : `${fmt(row.interactiveMs)} ms`} |`,
-      ),
-    )
-    .join('\n');
-
-  return `| Device | Configuration | First visible content | JS ready signal |
-| --- | --- | ---: | ---: |
-${startup}`;
-}
-
 function renderMethodologySection() {
   return [
     '## How to read the results',
     '',
     '- **CoinList.** All four arms render the same 5,000 coins with a 48-point polyline sparkline (`96 × 32`) and 20 Hz live updates. Bake Native uses `BakeRecyclerList` + `bake-chart`, Nitro UI uses its built-in `List` + `BenchChart` on Static Hermes, and React Native uses Fabric + `@legendapp/list` (`LegendList` with `recycleItems`) + `react-native-svg` (`Svg` + `Polyline`). Arms reaching at least `refreshHz - 1` FPS (59 FPS on 60 Hz, 89 FPS on 90 Hz) share the equal-FPS smooth tier and are ranked by lower App CPU, then lower memory, then fewer >25 ms drops.',
-    '- **Bouncing Balls.** Bake Native uses `ViewRef.setTransform`, Nitro UI uses `ViewRef.setTranslation` on Static Hermes, and React Native uses Fabric + `react-native-reanimated` (`useFrameCallback` + `useAnimatedStyle` on the UI thread). Capacity is the highest tested ball count where every ball is rendered, moves smoothly within 3.5 FPS of the display refresh rate, and keeps >25 ms drops within 1%. Display FPS can stay high even when motion stalls, so animation callbacks per second (rAF/s) and native rendered/moved ball counts decide validity.',
+    '- **Bouncing Balls.** Bake Native uses `ViewRef.setTransform`, Nitro UI uses `ViewRef.setTranslation` on Static Hermes, and React Native uses Fabric + `react-native-reanimated` (`useFrameCallback` + `useAnimatedStyle` on the UI thread). Capacity is the highest tested ball count where display FPS and animation callbacks per second reach refresh minus 3.5, with at most five gaps over 25 ms at 60 Hz or eight at 90 Hz. When reported, rendered and moving counts must reach 98% and 95% of the target respectively, rounded down. Display FPS can stay high even when motion stalls, so animation callbacks per second (rAF/s) and native rendered/moved ball counts decide validity.',
     '- **Norrow.** Bake Native boots from a pre-baked snapshot before hydrating JS, Nitro UI runs on Static Hermes, and React Native runs on Fabric. First content ends when the populated storefront is visible. The JS ready signal comes from app telemetry, not a test of when a tap works. If an app did not emit that signal, the result is Not measured. The storefronts differ in layout and image count. On both devices, Bake Native shows tabs above the catalog and category icons. Nitro UI and React Native show bottom tabs and category photos.',
     '- **Test conditions.** Mobile results come from release builds on physical devices. The videos are recorded in separate runs. The ball sweep rotates the order of active apps, interleaves their trials and extends cooldowns based on device temperature or `ProcessInfo.thermalState`. A capacity result requires two passing trials out of up to three. The ranking preserves failed majority votes even when the individual metric medians pass.',
     '- **Trace-based measurement.** Every benchmark run produces a canonical Perfetto / Chrome Trace Event JSON file (`process_start` → `native_init` → `snapshot_decode_commit` → `first_content` → `hermes_init` → `boot_eval` → `js_ready` → `first_user_input` → `qrl_chunk_load` → `handler_exec` → `first_interaction_presented`). Summary metrics are derived directly from each trial trace. Each trace explicitly tags its provenance (`native`, `headless`, `telemetry`, or `reconstructed`).',
@@ -570,7 +519,7 @@ function renderFirstInteractionDeviceSection(dev, includeTraceLinks = true) {
     '',
     "First-tap responsiveness across early tap offsets (`0 / 16 / 50 / 100 / 200 ms` after first visible content) plus warm second-tap latency. Bake Native runs an eager Norrow build with Pre-Hermes event queueing (capturing Frame-0 taps before Hermes starts); Nitro UI runs Static Hermes AOT and React Native runs Fabric. Note: Bake Native's `Orders` tab renders the full courier SVG map + delivery tracker + past orders, while Nitro UI and React Native render the past-orders list.",
     '',
-    '| Rank | Configuration | First Content | JS Ready | First Successful Interaction (0 ms tap) | First Tap Latency | Early Tap Capture | Warm Second Tap | Trace |',
+    '| Rank | Configuration | First Content | JS Ready | Time to First Interaction (0 ms tap) | First Tap Latency | Early Tap Capture | Warm Second Tap | Trace |',
     '| :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
   ];
   rows.forEach((r, idx) => {
@@ -584,7 +533,7 @@ function renderFirstInteractionDeviceSection(dev, includeTraceLinks = true) {
     if (!Array.isArray(r.byDelay) || !r.byDelay.length) continue;
     lines.push('', `**Early-tap sweep — ${r.shortName}:**`, '');
     lines.push(
-      '| Tap Offset (+ms after first content) | Early Tap Capture | Pre-Hermes Queued | First Successful Interaction | First Tap Latency | Warm Second Tap | Trace |',
+      '| Tap Offset (+ms after first content) | Early Tap Capture | Pre-Hermes Queued | Time to First Interaction | First Tap Latency | Warm Second Tap | Trace |',
     );
     lines.push('| ---: | ---: | ---: | ---: | ---: | ---: | :---: |');
     for (const b of r.byDelay) {
@@ -609,10 +558,10 @@ function renderLarge20DeviceSection(dev, includeTraceLinks = true) {
   const lines = [
     `#### ${dev.name} (\`${dev.model}\`, ${dev.refreshHz} Hz, ${dev.os}) — 20-Screen Heavy Catalog App (4-Way)`,
     '',
-    'Identical 20-screen app (~2 MiB JS, 1,200 indexed catalog items per screen, 5 interleaved cold launches after 1 priming launch). Bake Native uses pre-baked Frame 0 + Resumable QRL (Octane) / Resumable after frame (React); Nitro UI runs Static Hermes AOT; React Native runs Fabric + Hermes. Every metric is derived directly from a native Perfetto trace.',
+    `Shared 20-screen workload (~2 MiB JS, 1,200 indexed catalog items per screen, ${rows[0].interactionRuns.length} interleaved cold launches per build after one priming launch). Bake Native uses pre-baked Frame 0 with resumable QRL (Octane) or resumes after the frame (React). Nitro UI runs Static Hermes AOT and React Native runs Fabric with Hermes. Metrics come from native Perfetto traces.`,
     '',
-    `| Rank | Configuration | First Content | First Successful Interaction (0 ms tap) | Pre-Hermes Queued | Warm 2nd Tap | Memory @ First | Memory After Tap | Trace |`,
-    '| :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
+    `| Rank | Configuration | First Frame | Time to First Interaction (0 ms tap) | Tap latency | Pre-Hermes Queued | Warm 2nd Tap | Memory @ First | Memory After Tap | Trace |`,
+    '| :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
   ];
   const minFc = Math.min(...rows.map((r) => r.firstContentMs));
   const minInter = Math.min(...rows.map((r) => r.firstSuccessfulInteractionMs ?? 99999));
@@ -626,7 +575,7 @@ function renderLarge20DeviceSection(dev, includeTraceLinks = true) {
     const mem1 = r.memAtFirstMb === minMem ? `**${fmt(r.memAtFirstMb)} ${unit}**` : `${fmt(r.memAtFirstMb)} ${unit}`;
     const link = includeTraceLinks && r.traceSummary?.traceFile ? `[Trace](${r.traceSummary.traceFile})` : '—';
     lines.push(
-      `| **#${idx + 1}** | **${r.shortName}** | ${fc} | ${inter} | ${fmt(r.preHermesQueuedRate ?? 0, 0)}% | ${r.secondTapLatencyMs != null ? `${fmt(r.secondTapLatencyMs)} ms` : '—'} | ${mem1} | ${fmt(r.memEndMb)} ${unit} | ${link} |`,
+      `| **#${idx + 1}** | **${r.shortName}** | ${fc} | ${inter} | ${fmt(r.firstTapLatencyMs)} ms | ${fmt(r.preHermesQueuedRate ?? 0, 0)}% | ${r.secondTapLatencyMs != null ? `${fmt(r.secondTapLatencyMs)} ms` : '—'} | ${mem1} | ${fmt(r.memEndMb)} ${unit} | ${link} |`,
     );
   });
   return lines.join('\n');
@@ -755,6 +704,24 @@ ${renderMethodologySection()}
 
 ---
 
+## How to reproduce the rankings
+
+- **CoinList** groups builds within 1 FPS of refresh, then compares CPU, memory and gaps over 25 ms.
+- **Animation** ranks sustained ball counts. Ties compare rates at the same next failed count when they differ by over one callback per second, then drops and CPU.
+- **Cold start** ranks first content, then memory at that point.
+- **First interaction** ranks tap capture, then Time to First Interaction, first tap latency and warm second tap latency.
+
+From the repository root, run this command to list the winners.
+
+\`\`\`sh
+node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { benchmarkCases } from "./benchmarks/ranking.ts";
+  const data = JSON.parse(readFileSync("benchmarks/results/latest.json"));
+  for (const test of benchmarkCases(data))
+    console.log(test.section, test.device.name, test.ranked[0].shortName)'
+\`\`\`
+
 ## Re-running the Benchmarks
 
 On the benchmark machine, connect and unlock the phone and run:
@@ -765,7 +732,7 @@ pnpm bench:run --target android
 pnpm bench:resumability
 \`\`\`
 
-The command measures A/B/C/D on physical hardware (deriving all metrics from Perfetto-compatible traces), records separate four-way takes for A/B/C, then updates the MP4s, posters, traces, rankings and docs together. Add \`--deploy\` to publish to bake-native.com or \`--grep C1\` / \`--grep D1\` to run a single section. For a measurement-only run, use \`--skip-video\`. Compare any two traces phase-by-phase with \`pnpm bench:trace-diff <before.trace.json> <after.trace.json>\`.
+The command measures A/B/C/D/E1 on physical hardware (deriving all metrics from Perfetto-compatible traces), records separate four-way takes for A/B/C/E1, then updates the MP4s, posters, traces, rankings and docs together. Add \`--deploy\` to publish to bake-native.com or \`--grep C1\` / \`--grep D1\` to run a single section. For a measurement-only run, use \`--skip-video\`. Compare any two traces phase-by-phase with \`pnpm bench:trace-diff <before.trace.json> <after.trace.json>\`.
 
 - **CoinList:** Install Python 3 for the first source build. The runner generates 5,000 coins with 48-point histories and verifies the source fixture by SHA-256. Build the Android reference APKs with that same \`benchmarks/.cache/coins.json\` file. The runner cannot check the data inside prebuilt APKs. Each app updates four subscribed rows every 50 ms with the same seeded price feed. The rows can differ because each list manages its own recycling pool.
 - **Nitro UI:** Prepare the external workspaces and reference APKs with \`nitro-ui-renderer@${NITRO_VERSION}\`. Rebuild the reference APKs whenever the SDK or benchmark source changes.
@@ -778,207 +745,86 @@ Use \`pnpm bench:render\` to regenerate the docs from \`latest.json\` alone.
 }
 
 export function renderComparisonMdx(data) {
-  const cases = benchmarkCases(data);
-  const devices = orderedDevices(data);
+  const devices = orderedDevices(data).sort((a, b) => Number(b.key === 'galaxyA18') - Number(a.key === 'galaxyA18'));
   const catalog = devices.filter((d) => d.E?.large20?.length);
   const scroll = devices.filter((d) => d.A?.coinlist20hz?.length);
-  const charts = (name, targets) => targets.map((d) => `<${name} device="${d.key}" />`).join('\n\n');
-  const qrl = data.resumability?.arms?.find((r) => r.id === 'octane-20screen-resumable-qrl');
-  const comparisons = catalog.flatMap((d) => {
-    const octane = d.E.large20.find((r) => r.id === 'bakenative-octane');
-    const rn = d.E.large20.find((r) => r.id === 'react-native');
-    if (!octane || !rn) return [];
-    const delta = rn.firstSuccessfulInteractionMs - octane.firstSuccessfulInteractionMs;
-    return [
-      `On ${shortDeviceLabel(d)}, Octane + QRL showed the first tap result **${fmt(Math.abs(delta))} ms ${delta >= 0 ? 'earlier' : 'later'}** than React Native.`,
-    ];
-  });
+  const balls = devices.filter((d) => d.B?.video?.src && d.B.ballsRef);
+  const storefront = devices.filter((d) => d.C?.video?.src && d.C.norrow?.length);
+  const charts = (name, targets) => {
+    const panels = targets.map((d) => `<${name} device="${d.key}" />`);
+    if (targets.length < 2) return panels.join('');
+    const labels = targets.map(shortDeviceLabel);
+    const tabs = panels.map((panel, i) => `<Tab value="${labels[i]}">\n${panel}\n</Tab>`);
+    return `<Tabs items={${JSON.stringify(labels)}}>\n${tabs.join('\n')}\n</Tabs>`;
+  };
 
   return `---
 title: Performance comparison
-description: Compare the first visible frame, the first tap response and scroll smoothness on physical phones.
+description: Compare First Frame, Time to First Interaction and Frame Drops on physical phones.
 ---
 
 {/* GENERATED BY benchmarks/render-results.ts FROM benchmarks/results/latest.json — DO NOT EDIT BY HAND */}
 
 <BenchmarkUpdatedBanner compact />
 
-## What we measure
-
-1. **First frame** — How long from cold launch until the first screen shows content?
-2. **First response** — If you tap immediately, how long from launch until you see the result?
-3. **Frame drops** — How often does scrolling stall while live data changes?
-
-Lower is better for all three. [Jump to scrolling](#frame-drops-while-scrolling).
+Choose a phone in each section to compare four builds. The charts show medians. Videos show separate runs on the same devices.
 
 ${
   catalog.length
     ? `## From launch to the first tap
 
-[Large20](/benchmarks/large20.ts) deliberately stresses startup.
-One generator gives all four builds the same 20 screens of seeded catalog data and indexing code for 1,200 items each.
+- **First Frame** — When does the first screen show content?
+- **Time to First Interaction** — How long from cold launch until the first tap changes the counter?
 
-The probe taps **Increment** when six products appear and waits for the counter to change.
+[Large20](/benchmarks/large20.ts) gives every build the same synthetic catalog of 20 screens with 1,200 products each.
+The probe taps **Increment** as soon as content appears.
 
-<Callout title="Synthetic catalog · 24,000 items">
+Bake Native shows a prebuilt frame. Octane + QRL loads the handler on demand and React resumes after the frame.
+Nitro UI and React Native import all screens upfront.
 
-${comparisons.join('\n\n')}
-
-</Callout>
-
-**Tap latency** starts at the tap. A build can respond sooner from launch even if the tap itself takes longer.
-Each column reports a median over five interleaved cold launches per build after one warmup.
-
-${catalog.map(renderLaunchTable).join('\n\n')}
-
-${
-  qrl
-    ? `The separate headless 20-screen test measures Hermes bytecode file sizes.
-**Octane + QRL loaded ${fmtKiB(qrl.bootHbcBytes)} at boot and ${fmtKiB(qrl.loadedChunksBytes)} total by the first tap** from a ${fmtKiB(qrl.bootHbcBytes + qrl.lazyChunksBytes)} bundle.
-Phone traces omit byte counts.`
-    : ''
-}
-
-Bake Native’s Octane and React builds show a prebuilt frame and can queue taps before Hermes starts.
-[Octane + QRL](/docs/concepts/resumability) loads the handler on demand. React resumes after the frame.
-
-Nitro UI uses Static Hermes and React Native uses Fabric. Both reference apps import all screens and select the first directly.
-Bake Native uses routers.
-
-This workload rewards deferring unused screens and does not measure navigating to them.
-
-<details>
-<summary>Compare memory, launch timelines and individual traces</summary>
-
-${charts('Large20Chart', catalog)}
-
-</details>`
+${charts('Large20Chart', catalog)}`
     : ''
 }
 
 ${
   scroll.length
-    ? `## Frame drops while scrolling
+    ? `## Frame Drops while scrolling
 
-This separate test scrolls 5,000 coins for eight seconds while prices update 20 times per second.
-The last columns count intervals longer than each threshold. On Android, a gap over 25 ms counts in both columns.
+**How often does scrolling stall?** Prices update 20 times per second as the list scrolls through 5,000 coins for eight seconds.
 
-iOS measures scroll timer ticks and Android measures Choreographer callbacks.
-Gaps indicate stalls without counting missed display frames directly.
-Counts are medians across three runs.
+We count gaps between iOS timer ticks or Android frame callbacks. Each gap can span several frames.
 
-${scroll.map(renderScrollTable).join('\n\n')}
+Shorter bars mean fewer stalls. On Android, gaps over 25 ms count toward both thresholds.
 
-<details>
-<summary>Compare scroll videos, CPU and memory</summary>
-
-${charts('CoinListChart', scroll)}
-
-</details>`
+${charts('CoinListChart compact', scroll)}`
     : ''
 }
-
-## Additional tests
-
-<details>
-<summary>Animation capacity</summary>
-
-Each ball must render and move. Both display FPS and animation callbacks must stay within 3.5 of the refresh rate.
-
-At most 1% of intervals can exceed 25 ms. Two of up to three trials must pass.
-
-${charts(
-  'BallsScalingChart',
-  devices.filter((d) => d.B?.ballsRef),
-)}
-
-</details>
-
-<details>
-<summary>Norrow storefront and first tap</summary>
-
-Norrow uses eager Bake Native builds. The storefronts differ in layout and image count.
-
-Bake Native’s Orders tab includes a courier map and delivery tracker alongside past orders.
-Nitro UI and React Native show past orders only.
-
-${charts(
-  'FirstInteractionChart',
-  devices.filter((d) => d.D?.firstInteraction?.length),
-)}
-
-</details>
-
-<details>
-<summary>Norrow cold launch videos and JavaScript readiness</summary>
-
-This separate cold start test ranks first visible content. The JS ready signal comes from the app.
-It does not measure tap response.
-
-${renderStartupTable(cases)}
-
-${charts(
-  'ColdStartChart',
-  devices.filter((d) => d.C?.norrow?.length),
-)}
-
-</details>
 
 ${
-  data.resumability?.arms?.length
-    ? `<details>
-<summary>How much code loads before the first tap?</summary>
+  balls.length
+    ? `## Animation under load
 
-These measurements use fresh headless Hermes processes. Compare build modes here and use the phone results above for visible response times.
+**How many balls keep moving smoothly?** Watch the four builds animate the same number of balls.
+The capacity test checks both display FPS and animation updates.
 
-<ResumabilityChart />
-
-</details>`
+${charts('BenchmarkDemo section="B"', balls)}`
     : ''
 }
 
-<details>
-<summary>Desktop verification</summary>
+${
+  storefront.length
+    ? `## First Frame in a storefront
 
-These checks confirm that Norrow runs on desktop. They do not rank desktop performance.
+**When does the storefront first show content?** This cold launch uses the Norrow storefront with eager loading.
+Layouts and image counts differ across builds.
 
-<DesktopVerificationCard summaryOnly />
+${charts('BenchmarkDemo section="C"', storefront)}`
+    : ''
+}
 
-</details>
+## Data and methodology
 
-## Verify these results
-
-The phone tests use release builds. Videos come from separate runs.
-See the [full tables and ranking rules](https://github.com/gronxb/bake-native/blob/main/benchmarks/results/README.md) or the [glossary](/docs/reference/glossary).
-
-Download the [measurement data](/benchmarks/measurements.json), [ranking code](/benchmarks/ranking.ts) and [trace index](/benchmarks/traces/index.json).
-Open individual traces in [Perfetto](https://ui.perfetto.dev) or Chrome DevTools.
-
-<details>
-<summary>How to reproduce the rankings</summary>
-
-Bake Native won ${cases.filter(({ ranked }) => isBakeNativeRow(ranked[0])).length} of ${cases.length} device tests across CoinList, animation capacity and Norrow cold start.
-Octane and React count toward one product. Nitro UI and React Native each enter one build.
-
-The total excludes first interaction and the 20-screen app.
-
-- **CoinList** groups builds within 1 FPS of refresh, then compares CPU, memory and gaps over 25 ms.
-- **Animation** ranks sustained ball counts. Ties compare rates at the same next failed count when they differ by over one callback per second, then drops and CPU.
-- **Cold start** ranks first content, then memory at that point.
-- **First interaction** ranks tap capture, then first response, first tap latency and warm second tap latency.
-
-Save both downloads together and run this command to list the winners.
-
-\`\`\`sh
-node --input-type=module -e '
-  import { readFileSync } from "node:fs";
-  import { benchmarkCases } from "./ranking.ts";
-  const data = JSON.parse(readFileSync("measurements.json"));
-  for (const test of benchmarkCases(data))
-    console.log(test.section, test.device.name, test.ranked[0].shortName)'
-\`\`\`
-
-</details>
+[Full results and test setup](https://github.com/gronxb/bake-native/blob/main/benchmarks/results/README.md) · [Hermes bytecode chart](/docs/concepts/resumability#measured-20-screen-benchmark) · [measurement data](/benchmarks/measurements.json) · [ranking code](/benchmarks/ranking.ts) · [trace index](/benchmarks/traces/index.json)
 `;
 }
 
@@ -1126,6 +972,20 @@ export function renderAll({ check = false, jsonPath = LATEST_JSON } = {}) {
   ];
 
   if (check) {
+    for (const device of orderedDevices(data)) {
+      const video = device.E?.video;
+      if (!video) continue;
+      for (const asset of [video.src, video.poster]) {
+        if (!asset || !existsSync(resolve(REPO, 'docs/public', '.' + asset))) {
+          throw new Error(`Missing Large20 recording asset for ${device.key}: ${asset}`);
+        }
+      }
+      assert.deepEqual(
+        video.order,
+        rankFirstInteraction(device.E.large20).map((r) => r.id),
+        `Stale Large20 video ranking for ${device.key}. Re-record with pnpm bench:video --target ${device.platform} --only e`,
+      );
+    }
     const stale = outputs.filter(([path, expected]) => !existsSync(path) || readFileSync(path, 'utf8') !== expected);
     if (stale.length) {
       throw new Error(
@@ -1303,25 +1163,22 @@ function runSelftest() {
   const example = structuredClone(data.devices.iphone12);
   const qrl = example.E.large20.find((r) => r.id === 'bakenative-octane');
   Object.assign(qrl, { firstContentMs: 10, firstSuccessfulInteractionMs: 20, firstTapLatencyMs: 7 });
-  assert.match(renderLaunchTable(example), /Octane \+ QRL \| 10.00 ms \| \*\*20.00 ms\*\* \| 7.00 ms/);
-  example.A.coinlist20hz = [{ shortName: 'Example', fps: 89.9, drops16: 6, drops25: 0 }];
-  assert.match(renderScrollTable(example), /Example \| 89.90 \| 6 \| 0 \|/);
-  assert.match(comparison, /<CoinListChart/);
-  assert.match(comparison, /<BallsScalingChart/);
-  assert.match(comparison, /<ColdStartChart/);
-  assert.match(comparison, /<FirstInteractionChart/);
+  assert.match(renderLarge20DeviceSection(example), /10.00 ms.*20.00 ms.*7.00 ms/);
+  for (const [, items] of comparison.matchAll(/<Tabs items=\{(.*?)\}>/g)) {
+    const labels = JSON.parse(items);
+    if (labels.includes('Galaxy A18')) assert.equal(labels[0], 'Galaxy A18');
+  }
+  assert.match(comparison, /<CoinListChart compact/);
   assert.match(comparison, /<Large20Chart/);
-  assert.match(comparison, /<ResumabilityChart/);
   assert.match(comparison, /\/benchmarks\/traces\/index\.json/);
-  assert.doesNotMatch(comparison, /frame\.baked|viewsCreatedOnAdopt|\bOTA\b|## Approach/);
+  assert.doesNotMatch(comparison, /<details|<summary|frame\.baked|viewsCreatedOnAdopt|\bOTA\b|## Approach/);
 
-  const bytecode = structuredClone(data);
-  const arm = bytecode.resumability.arms.find((r) => r.id === 'octane-20screen-resumable-qrl');
-  Object.assign(arm, { bootHbcBytes: 2048, loadedChunksBytes: 3072, lazyChunksBytes: 8192 });
-  assert.match(
-    renderComparisonMdx(bytecode),
-    /2\.0 KiB at boot and 3\.0 KiB total by the first tap\*\* from a 10\.0 KiB/,
-  );
+  const partial = structuredClone(data);
+  delete partial.devices.galaxyA18.B.video;
+  const demos = renderComparisonMdx(partial);
+  assert.match(demos, /<BenchmarkDemo section="B" device="iphone12"/);
+  assert.doesNotMatch(demos, /<BenchmarkDemo section="B" device="galaxyA18"/);
+  assert.match(demos, /<BenchmarkDemo section="C" device="galaxyA18"/);
 
   const rankedInter = rankFirstInteraction([
     { shortName: 'Dropped', earlyTapSuccessRate: 60, firstSuccessfulInteractionMs: 100 },
@@ -1360,7 +1217,7 @@ function runSelftest() {
   for (const dev of Object.values<any>(missingReadiness.devices)) {
     for (const row of dev.C?.norrow ?? []) delete row.interactiveMs;
   }
-  assert.match(renderComparisonMdx(missingReadiness), /\| \d+\.\d+ ms \| Not measured \|/);
+  assert.match(renderColdStartDeviceSection(missingReadiness.devices.iphone12, 'MiB', false), /\| Not measured \|/);
   assert.match(comparison, /\[measurement data\]\(\/benchmarks\/measurements\.json\)/);
   const fast = { rafPerSec: 63 };
   const slow = { rafPerSec: 61 };
