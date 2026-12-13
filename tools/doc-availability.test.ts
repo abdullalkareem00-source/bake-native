@@ -38,8 +38,17 @@ test('support declarations are attached to the correct type and cannot be overri
 
 test('Universal UI lists every component and public prop checked by the compiler', () => {
   const doc = readFileSync(new URL('../docs/content/docs/reference/universal-ui.mdx', import.meta.url), 'utf8');
+  const topics = Array.from(doc.matchAll(/\]\(\/docs\/reference\/(ui-[a-z-]+)\)/g), ([, slug]) =>
+    readFileSync(new URL(`../docs/content/docs/reference/${slug}.mdx`, import.meta.url), 'utf8'),
+  );
   for (const [name, { props }] of Object.entries(UI_COMPONENTS)) {
     assert.ok(doc.includes('`' + name + '`'), name);
-    for (const prop of props) assert.ok(new RegExp('\\b' + prop + '\\b').test(doc), name + '.' + prop);
+    assert.ok(
+      topics.some(
+        (topic) =>
+          topic.includes('`' + name + '`') && props.every((prop) => new RegExp('\\b' + prop + '\\b').test(topic)),
+      ),
+      `Missing a linked reference covering all props for ${name}`,
+    );
   }
 });

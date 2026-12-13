@@ -26,8 +26,10 @@ export function remarkAvailability() {
         type: 'paragraph',
         data: { hProperties: { className: ['docs-availability'] } },
         children: [
-          { type: 'strong', children: [{ type: 'text', value: label }] },
-          { type: 'text', value: ' ' },
+          ...info.platforms.map((platform) => ({
+            type: 'strong' as const,
+            children: [{ type: 'text' as const, value: platform }],
+          })),
           { type: 'emphasis', children: [{ type: 'text', value: info.version }] },
         ],
       };

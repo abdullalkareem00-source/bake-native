@@ -1,0 +1,135 @@
+---
+title: Keyboard and focus
+description: Move between form fields, observe the on-screen keyboard and keep the active input visible.
+---
+
+<Availability scope="core" />
+
+## Move to the next field [#keyboard]
+
+Replace the root component in a [starter app](/docs/quick-start). The same button advances through the form and dismisses the keyboard at the last field.
+
+<FrameworkTabs label="Two-field form">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+import { Keyboard, KeyboardController } from '@bake-native/core';
+import { useFocusedInput } from '@bake-native/react';
+
+export default function App() {
+  const { target } = useFocusedInput(); // [!code ++]
+  function nextOrDone() {
+    if (!KeyboardController.setFocusTo('next')) Keyboard.dismiss(); // [!code ++]
+  }
+
+  return (
+    <div>
+      <p>{target ? 'Editing' : 'Idle'}</p>
+      <input aria-label="Name" placeholder="Name" />
+      <input aria-label="City" placeholder="City" />
+      <button onPointerDown={e => e.preventDefault()} onClick={nextOrDone}>
+        Next or done
+      </button>
+    </div>
+  );
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+import { Keyboard, KeyboardController } from '@bake-native/core';
+import { useFocusedInput } from '@bake-native/octane';
+
+export function App() @{
+  const { target } = useFocusedInput(); // [!code ++]
+  const nextOrDone = () => {
+    if (!KeyboardController.setFocusTo('next')) Keyboard.dismiss(); // [!code ++]
+  };
+
+  <div>
+    <p>{target ? 'Editing' : 'Idle'}</p>
+    <input aria-label="Name" placeholder="Name" />
+    <input aria-label="City" placeholder="City" />
+    <button onPointerDown={e => e.preventDefault()} onClick={nextOrDone}>
+      {'Next or done'}
+    </button>
+  </div>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+[Run the app](/docs/quick-start#run-the-counter). Tap **Name** to see **Editing**. Press **Next or done** and type into **City**.
+
+Press again to dismiss the keyboard. Preventing the default pointer action keeps the button from taking focus before the click handler runs.
+
+| Core API | Behavior |
+| --- | --- |
+| `KeyboardController.canFocus(direction)` | Check for a destination before enabling a navigation button. |
+| `KeyboardController.setFocusTo(direction)` | Use `'next'` or `'prev'` in document order, or `'current'` to return to the last field. Returns `false` without a destination. |
+| `FocusedInput.current()` | Read the focused text field or `null`. The field exposes `focus()`, `blur()` and `getBoundingClientRect()`. |
+| `Keyboard.dismiss()` | Request dismissal. `KeyboardController.dismiss()` calls the same method. |
+
+Focus navigation skips disabled and read-only fields. Use ordinary text inputs and textareas. It skips SwiftUI fields inside a Universal UI `Host` on iOS and macOS.
+
+## Watch focus and keyboard changes [#events]
+
+```ts title="src/watchKeyboard.ts"
+import { FocusedInput, Keyboard } from '@bake-native/core';
+
+export function watchKeyboard() {
+  const focus = FocusedInput.addListener(field => console.log(field ? 'Editing' : 'Idle'));
+  const keys = Keyboard.addListener('change', event => console.log(event.endCoordinates));
+  return () => {
+    focus.remove(); // [!code ++]
+    keys.remove(); // [!code ++]
+  };
+}
+```
+
+Import `watchKeyboard` from `./watchKeyboard` and call `useEffect(watchKeyboard, [])` inside `App`. Import `useEffect` from `react` or `octane`.
+
+Check the console as focus changes. The effect removes both subscriptions on unmount.
+
+`Keyboard.getState()` returns `visible`, `height`, `targetHeight`, `bottomInset`, `progress`, `duration` and `state`.
+`KeyboardController.state()` returns the same snapshot.
+
+The `change` event adds `endCoordinates` with `screenX`, `screenY`, `width` and `height`.
+
+For specific phases, subscribe to `keyboardWillShow`, `keyboardDidShow`, `keyboardWillHide`, `keyboardDidHide` or `keyboardMove` when the host emits them.
+
+<Callout title="Focus and keyboard visibility can differ">
+  `Keyboard.isVisible()` and `Keyboard.getHeight()` read the host’s visibility and overlap. A hardware keyboard can leave the height at zero.
+  On Android, a resized window can report zero overlap even while the keyboard is visible.
+</Callout>
+
+iOS and Android report keyboard changes. Browsers estimate overlap from `visualViewport` when available.
+macOS and Windows keep visibility at `false` and height at `0`.
+
+## Choose a hook or layout helper [#helpers]
+
+<Availability scope="renderer" />
+
+Import these helpers from the same renderer package as `useFocusedInput` in the form above.
+
+| Hook | What it provides |
+| --- | --- |
+| `useFocusedInput()` | `target` and its viewport `layout` with `x`, `y`, `width` and `height`. Both are `null` without focus. |
+| `useFocusedInputHandler({ onChangeText })` | Receive `{ text, target }` on each edit of the focused field. |
+| `useKeyboardState()` | Subscribe to the fields from `Keyboard.getState()`. |
+| `useKeyboardAnimation()` | Read the keyboard height in pixels and `progress` from 0 (hidden) to 1 (shown). |
+| `useKeyboardHandler(handlers)` | Supply `onStart`, `onMove` and `onEnd`. Intermediate frames depend on the host. |
+
+On iOS and Android, `Keyboard.setAvoidanceMode('auto')` lets the host adjust the layout. Use `'manual'` when your app handles the inset.
+
+The layout helpers below request manual avoidance while enabled. Leave the mode unset to let them switch back automatically.
+
+| Component | When to use it |
+| --- | --- |
+| `KeyboardAvoidingView` | Wrap a short form. Choose `behavior` of `'padding'` (default), `'position'` or `'height'`. |
+| `KeyboardAwareScrollView` | Wrap a long form. Use `bottomOffset` for a gap above the keyboard and `disableScrollOnKeyboardHide` to keep the scroll position. |
+| `KeyboardStickyView` | Move a footer with the keyboard. Adjust `offset.opened` and `offset.closed` in pixels. |
+| `KeyboardToolbar` | Add previous, next and Done buttons while the keyboard is visible. Set `showArrows={false}` to hide the arrows. |

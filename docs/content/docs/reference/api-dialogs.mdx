@@ -1,0 +1,96 @@
+---
+title: Dialogs and web APIs
+description: Ask for text, confirm a choice and show a message with the same handler on native platforms and the web.
+---
+
+<Availability scope="core" />
+
+## Ask for a display name [#dialogs]
+
+Add this file to a [starter app](/docs/quick-start). The three dialog functions are globals, so you can call them without imports.
+
+```ts title="src/dialogs.ts"
+export async function askForName() {
+  const name = await prompt('Display name', 'Ada'); // [!code ++]
+  if (name === null || name.trim() === '') return;
+  if (!(await confirm('Use ' + name + '?'))) return; // [!code ++]
+  await alert('Welcome, ' + name); // [!code ++]
+}
+```
+
+Open the first dialog from a button press. A build-time snapshot cannot wait for a user response.
+
+<FrameworkTabs label="Display name">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+import { askForName } from './dialogs'; // [!code ++]
+
+export default function App() {
+  return <button onClick={askForName}>Choose a name</button>;
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+import { askForName } from './dialogs'; // [!code ++]
+
+export function App() @{
+  <button onClick={askForName}>Choose a name</button>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+[Run the app](/docs/quick-start#run-the-counter) and press **Choose a name**. Accept **Ada**, then confirm **Use Ada?** to see **Welcome, Ada**.
+
+Try again and cancel either dialog. No welcome message appears. Submitting a blank name also stops this example.
+
+## Read the result
+
+| Call | Result after `await` |
+| --- | --- |
+| `prompt(message, defaultValue)` | The entered string, including `''` for an empty field, or `null` on cancellation. Omit the second argument to start empty. |
+| `confirm(message)` | `true` for acceptance or `false` for cancellation. |
+| `alert(message)` | `undefined`. Continue after the dialog closes. |
+
+Native calls return promises and queue one dialog at a time. If the host cannot show a dialog, the native call resolves as a cancellation.
+Browser dialogs block until dismissed and return their results directly.
+
+<Callout title="Use await across platforms">
+  A promise is truthy, so `if (confirm(message))` would accept every choice on native.
+  Use `if (await confirm(message))` in an async handler. Calling `.then()` directly fails in browsers.
+</Callout>
+
+## Show a title and message [#alert]
+
+```ts title="src/dialogs.ts"
+import { Alert } from '@bake-native/core'; // [!code ++]
+
+export function showReceipt() {
+  Alert.alert('Order received', 'Your receipt is ready.'); // [!code ++]
+}
+```
+
+Import `showReceipt` and use `onClick={showReceipt}` on the button above. Press it to see the title and message on separate lines.
+
+`Alert.alert(title, message, buttons)` returns `void`. To wait for dismissal on native, use the global `await alert(message)`.
+
+| Optional `buttons` array | Callback behavior |
+| --- | --- |
+| One entry | Its `onPress` runs immediately after requesting the alert, potentially before dismissal on native. |
+| Two or more entries | A confirmation uses the first entry with `style: 'cancel'` or the first entry as Cancel. The first other entry handles acceptance. |
+
+The system supplies the button labels. Passing `text` or `style: 'destructive'` does not customize their appearance.
+
+## Other built-in web APIs
+
+| Task | API |
+| --- | --- |
+| Send requests or receive messages | [fetch, AbortController and WebSocket](/docs/guides/web-apis#networking) |
+| Generate an ID or random bytes | [crypto.randomUUID and crypto.getRandomValues](/docs/guides/web-apis#generate-an-id-and-confirm-an-action) |
+| Pause work when hidden | [The visibilitychange event](/docs/guides/web-apis#app-in-the-background) |
+| Look up other globals | [JavaScript support by target](/docs/reference/support#javascript-globals) |

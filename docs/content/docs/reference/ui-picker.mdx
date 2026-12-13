@@ -1,0 +1,87 @@
+---
+title: Picker and Picker.Item
+description: Show a menu of labeled choices, keep the selected value in state and use a wheel on iOS.
+---
+
+<Availability scope="renderer" />
+
+## Choose a size [#picker]
+
+Replace your [starter app’s](/docs/quick-start) root component with this example. The `Picker` menu shows **Small** and **Large** while the app stores a numeric size.
+
+<FrameworkTabs label="Size picker">
+<FrameworkTab value="React">
+
+```tsx title="src/App.tsx"
+import { useState } from 'react';
+import { Column, Host, Picker, Text } from '@bake-native/react/ui'; // [!code ++]
+
+export default function App() {
+  const [size, setSize] = useState(1); // [!code ++]
+  return (
+    <Host matchContents>
+      <Column spacing={12}>
+        <Text>{'Size ' + size}</Text>
+        <Picker selectedValue={size} onValueChange={setSize} accessibilityLabel="Size">
+          <Picker.Item label="Small" value={1} />
+          <Picker.Item label="Large" value={2} />
+        </Picker>
+      </Column>
+    </Host>
+  );
+}
+```
+
+</FrameworkTab>
+<FrameworkTab value="Octane">
+
+```tsx title="src/App.tsrx"
+import { useState } from 'octane';
+import { Column, Host, Picker, Text } from '@bake-native/octane/ui'; // [!code ++]
+
+export function App() @{
+  const [size, setSize] = useState(1); // [!code ++]
+  <Host matchContents>
+    <Column spacing={12}>
+      <Text>{'Size ' + size}</Text>
+      <Picker selectedValue={size} onValueChange={setSize} accessibilityLabel="Size">
+        <Picker.Item label="Small" value={1} />
+        <Picker.Item label="Large" value={2} />
+      </Picker>
+    </Column>
+  </Host>
+}
+```
+
+</FrameworkTab>
+</FrameworkTabs>
+
+[Run the app](/docs/quick-start#run-the-counter). Choose **Large**. The picker calls `setSize(2)` and the text changes from **Size 1** to **Size 2**.
+
+## Picker props
+
+| Prop | How to use it |
+| --- | --- |
+| `children` | Add a `Picker.Item` for each choice. |
+| `selectedValue` | Pass the current string or number. Initialize it to an existing item’s value. |
+| `onValueChange` | Store the chosen item’s value and pass it back as `selectedValue` on the next render. |
+| `appearance` | Use `"menu"` (default) on all platforms. Try `"wheel"` inside an iOS `Host`. Other targets keep the menu. |
+| `enabled` | Set `enabled={false}` to prevent changes. The picker is enabled by default. |
+| `accessibilityLabel` | Name the field for assistive technology, such as `"Size"`. |
+| `testID` | Identify the picker in a UI test. |
+
+## Picker.Item props
+
+Set `label` to the visible string and `value` to the string or number your app stores.
+For string values, change the initial state to `useState('small')` and replace both items.
+
+```tsx
+<Picker.Item label="Small" value="small" />
+<Picker.Item label="Large" value="large" />
+```
+
+Choose **Large** again. The text now reads **Size large**.
+
+<Callout title="Keep values distinct">
+  The picker matches choices by their string representation. Avoid using both `value={2}` and `value="2"` in the same picker.
+</Callout>

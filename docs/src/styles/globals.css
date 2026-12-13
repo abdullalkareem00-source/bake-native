@@ -19,24 +19,47 @@ html > body[data-scroll-locked] {
 .docs-availability {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.25rem 0.625rem;
-  font-size: 0.8125rem;
-  line-height: 1.7;
-  color: var(--color-fd-muted-foreground);
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
-.docs-availability strong {
-  font-weight: 500;
+.docs-availability strong,
+.docs-availability em {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.1875rem 0.5625rem;
+  border: 1px solid var(--color-fd-border);
+  border-radius: 0.5rem;
+  font-weight: 550;
   color: var(--color-fd-foreground);
 }
 
+.docs-availability strong {
+  --support: var(--color-emerald-700);
+  background: color-mix(in srgb, var(--support) 7%, transparent);
+  border-color: color-mix(in srgb, var(--support) 24%, transparent);
+}
+
+.dark .docs-availability strong {
+  --support: var(--color-emerald-400);
+}
+
+.docs-availability strong::before {
+  content: '';
+  flex: none;
+  width: 0.625rem;
+  height: 0.375rem;
+  border: solid var(--support);
+  border-width: 0 0 2px 2px;
+  transform: translateY(-0.0625rem) rotate(-45deg);
+}
+
 .docs-availability em {
-  background-color: var(--color-fd-muted);
-  border-radius: 0.375rem;
-  padding-inline: 0.5rem;
-  font-size: 0.75rem;
+  background: var(--color-fd-muted);
   font-style: normal;
   font-variant-numeric: tabular-nums;
 }
