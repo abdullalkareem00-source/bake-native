@@ -32,6 +32,26 @@ test('folded, flat and overlapping layouts are distinct even when both panes are
   for (const hingeGap of [-1, NaN, Infinity]) expect(() => payload({ hingeGap })).toThrow(RangeError);
 });
 
+test('full-container and pre-layout panes use 100% sizing while split panes keep pixel frames', () => {
+  const initial = flatSystem();
+  const initialOverlay = flatGeometry(initial, { arrangement: 'overlay' });
+  expect(paneStyle(initialOverlay.primary, true, initial)).toMatchObject({
+    left: 0, top: 0, width: '100%', height: '100%', opacity: 1,
+  });
+  const measured = flatSystem(840, 500);
+  const measuredOverlay = flatGeometry(measured, { arrangement: 'overlay' });
+  expect(paneStyle(measuredOverlay.primary, true, measured)).toMatchObject({
+    left: 0, top: 0, width: '100%', height: '100%', opacity: 1,
+  });
+  const split = flatGeometry(measured, {});
+  expect(paneStyle(split.primary, true, measured)).toMatchObject({
+    left: 0, top: 0, width: 420, height: 500, opacity: 1,
+  });
+  expect(paneStyle(null, true, measured)).toMatchObject({
+    width: 0, height: 0, opacity: 0, pointerEvents: 'none',
+  });
+});
+
 function hingeSource() {
   let listener: ((state: HingeState | null) => void) | undefined;
   const stop = vi.fn(() => { listener = undefined; });

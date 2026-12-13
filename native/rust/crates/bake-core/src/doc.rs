@@ -16,6 +16,7 @@ mod paint;
 #[cfg(test)]
 mod perf;
 mod presentation;
+mod pseudo;
 mod properties;
 mod stylesheets;
 mod text;
@@ -598,7 +599,9 @@ pub(crate) fn json_escape(s: &str, out: &mut String) {
 
 /// A string child of an element (the signal driver's text run, `data-bake-text`), not a `<Text>`.
 pub(crate) fn is_text_run(node: &Node) -> bool {
-    node.kind == Tag::Text && node.get_attr("data-bake-text").is_some()
+    node.kind == Tag::Text
+        && (node.generated == Some(crate::node::GeneratedKind::AnonymousText)
+            || node.get_attr("data-bake-text").is_some())
 }
 
 /// A pointer as the layout dump writes it: the signed 64-bit integer with its bits, so a host reads

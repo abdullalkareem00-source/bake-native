@@ -49,12 +49,13 @@ fn layout_dump_tag_and_role(node: &Node) -> (&'static str, &'static str) {
         Tag::Portal => ("div", "box"),
         other => {
             let has_element_child = node.children.iter().any(|&c| {
-                !c.is_null() && unsafe { !(*c).removed && !is_text_run(&*c) }
+                !c.is_null() && unsafe { !(*c).removed && !(*c).is_generated() && !is_text_run(&*c) }
             });
             let has_text_run = node.children.iter().any(|&c| {
                 !c.is_null()
                     && unsafe {
                         !(*c).removed
+                            && !(*c).is_generated()
                             && is_text_run(&*c)
                             && (*c).text.as_deref().is_some_and(|s| !s.is_empty())
                     }
@@ -156,7 +157,7 @@ impl Doc {
                     continue;
                 }
                 let n = &*ptr;
-                if n.removed {
+                if n.removed || n.is_generated() {
                     continue;
                 }
                 let anon_text = is_text_run(n);
@@ -247,7 +248,7 @@ impl Doc {
                 );
                 // As the web dump: an element with element children has no text of its own; a
                 // `<Text>` (a span on the web) is an element, so it is never folded into its parent.
-                let has_elements = n.children.iter().any(|&c| !c.is_null() && !(*c).removed && !is_text_run(&*c));
+                let has_elements = n.children.iter().any(|&c| !c.is_null() && !(*c).removed && !(*c).is_generated() && !is_text_run(&*c));
                 let fold_children = is_leaf_role && role != "text";
                 let has_tf = (ancestor_transformed && !popover)
                     || n.direct_transform.is_some_and(|t| !t.is_identity())

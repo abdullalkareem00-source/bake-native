@@ -38,11 +38,30 @@ export function arrangementLayout({ primary: a, secondary: b, hingeSplit }: Geom
   return { axis, secondaryVisible: !!b, isOverlapping: !!b && !axis, hingeSplit: !!axis && hingeSplit };
 }
 
-export function paneStyle(rect: Rect | null, front: boolean) {
+export function paneStyle(
+  rect: Rect | null,
+  front: boolean,
+  container?: { width: number; height: number },
+) {
+  // Fill the container with 100% before the first onLayout (0x0 baked snapshot) and whenever a
+  // pane covers the full container (single-pane or flat overlay), avoiding a blank frame-0 flash.
+  const fillsContainer =
+    rect !== null &&
+    rect.x === 0 &&
+    rect.y === 0 &&
+    ((rect.width === 0 &&
+      rect.height === 0 &&
+      (!container || (container.width === 0 && container.height === 0))) ||
+      (container !== undefined &&
+        container.width > 0 &&
+        container.height > 0 &&
+        rect.width === container.width &&
+        rect.height === container.height));
   return {
     position: 'absolute' as const, overflow: 'hidden' as const,
     left: rect?.x ?? 0, top: rect?.y ?? 0,
-    width: rect?.width ?? 0, height: rect?.height ?? 0,
+    width: fillsContainer ? ('100%' as const) : (rect?.width ?? 0),
+    height: fillsContainer ? ('100%' as const) : (rect?.height ?? 0),
     // The host indexes mounted children. Removing the first would move the second into its slot.
     display: 'flex' as const,
     zIndex: front ? 1 : 0, opacity: rect ? 1 : 0,

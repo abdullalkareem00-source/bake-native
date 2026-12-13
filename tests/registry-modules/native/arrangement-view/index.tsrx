@@ -63,13 +63,13 @@ export function ArrangementView(props) @{
 }
 export function Primary(props) @{
   const geometry = useContext(Frames);
-  <View style={paneStyle(props.hidden ? null : geometry.primary, true)} aria-hidden={!!props.hidden}
+  <View style={paneStyle(props.hidden ? null : geometry.primary, true, geometry.system)} aria-hidden={!!props.hidden}
     accessibilityElementsHidden={!!props.hidden} importantForAccessibility={props.hidden ? 'no-hide-descendants' : 'auto'}>{props.children}</View>
 }
 export function Secondary(props) @{
   const geometry = useContext(Frames);
   const hidden = !!props.hidden || !geometry.secondary;
-  <View style={paneStyle(hidden ? null : geometry.secondary, false)} aria-hidden={hidden}
+  <View style={paneStyle(hidden ? null : geometry.secondary, false, geometry.system)} aria-hidden={hidden}
     accessibilityElementsHidden={hidden} importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}>{props.children}</View>
 }
 ArrangementView.Primary = Primary;

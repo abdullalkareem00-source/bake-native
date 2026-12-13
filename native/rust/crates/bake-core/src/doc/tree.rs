@@ -161,14 +161,27 @@ impl Doc {
         // moves into gives it the table's lines when it is applied).
         crate::table::forget_lines(child);
 
+        let append_pos = |parent: *mut Node| {
+            let kids = &(*parent).children;
+            if kids
+                .last()
+                .is_some_and(|&c| (*c).generated == Some(crate::node::GeneratedKind::After))
+            {
+                kids.len() - 1
+            } else {
+                kids.len()
+            }
+        };
         if !before.is_null() {
             if let Some(pos) = (*parent).children.iter().position(|&c| c == before) {
                 (*parent).children.insert(pos, child);
             } else {
-                (*parent).children.push(child);
+                let pos = append_pos(parent);
+                (*parent).children.insert(pos, child);
             }
         } else {
-            (*parent).children.push(child);
+            let pos = append_pos(parent);
+            (*parent).children.insert(pos, child);
         }
 
         self.layout_state.invalidate();
@@ -209,7 +222,7 @@ impl Doc {
         mark_dirty(parent, DIRTY_CHILDREN | DIRTY_LAYOUT);
     }
 
-    unsafe fn detach_subtree(&mut self, node: *mut Node) {
+    pub(super) unsafe fn detach_subtree(&mut self, node: *mut Node) {
         let children: Vec<*mut Node> = std::mem::take(&mut (*node).children);
         for c in children {
             self.detach_view(c);

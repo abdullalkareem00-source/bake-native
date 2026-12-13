@@ -419,9 +419,15 @@ unsafe fn collect_text_ex(node: *const Node, skip: *const Node, include_hidden: 
     if n.a11y.label.as_deref().is_some_and(&mut push) {
         return;
     }
-    if let Some(txt) = n.text.as_deref() {
-        let transformed = crate::doc::apply_text_transform(txt, n.computed.inherited.text_transform);
-        push(&transformed);
+    let has_anon_text = n
+        .children
+        .iter()
+        .any(|&c| (*c).generated == Some(crate::node::GeneratedKind::AnonymousText));
+    if !has_anon_text {
+        if let Some(txt) = n.text.as_deref() {
+            let transformed = crate::doc::apply_text_transform(txt, n.computed.inherited.text_transform);
+            push(&transformed);
+        }
     }
     for &c in &n.children {
         collect_text_ex(c, skip, include_hidden, out);
@@ -1083,6 +1089,9 @@ pub unsafe fn build_a11y_snapshot(
     };
     let mut children = Vec::new();
     for &c in &n.children {
+        if (*c).is_generated() {
+            continue;
+        }
         if let Some(snap) = build_a11y_snapshot(c, child_x, child_y, focused_node) {
             children.push(snap);
         }

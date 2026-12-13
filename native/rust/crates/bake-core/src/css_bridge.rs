@@ -88,7 +88,12 @@ impl CssElement for NodeCssHandle {
 
     fn first_child(&self) -> Option<Self> {
         unsafe {
-            (*self.0).children.first().map(|&c| NodeCssHandle(c))
+            (*self.0)
+                .children
+                .iter()
+                .copied()
+                .find(|&c| !(*c).is_generated())
+                .map(|c| NodeCssHandle(c))
         }
     }
 
@@ -100,11 +105,12 @@ impl CssElement for NodeCssHandle {
             }
             let kids = &(*p).children;
             let pos = kids.iter().position(|&c| c as *const Node == self.0)?;
-            if pos == 0 {
-                None
-            } else {
-                Some(NodeCssHandle(kids[pos - 1]))
-            }
+            kids[..pos]
+                .iter()
+                .rev()
+                .copied()
+                .find(|&c| !(*c).is_generated())
+                .map(|c| NodeCssHandle(c))
         }
     }
 
@@ -116,7 +122,11 @@ impl CssElement for NodeCssHandle {
             }
             let kids = &(*p).children;
             let pos = kids.iter().position(|&c| c as *const Node == self.0)?;
-            kids.get(pos + 1).map(|&c| NodeCssHandle(c))
+            kids[pos + 1..]
+                .iter()
+                .copied()
+                .find(|&c| !(*c).is_generated())
+                .map(|c| NodeCssHandle(c))
         }
     }
 
@@ -458,6 +468,40 @@ impl CssEngine {
         } else {
             None
         }
+    }
+
+    /// True when any active stylesheet defines a `::before` / `::after` / `::backdrop` rule.
+    pub fn has_pseudo_rules(&self, use_modal: bool) -> bool {
+        let resolver = if use_modal {
+            self.modal_resolver.as_ref().or(self.resolver.as_ref())
+        } else {
+            self.resolver.as_ref()
+        };
+        resolver.is_some_and(|r| r.has_pseudo_rules())
+    }
+
+    /// Resolve a pseudo-element's full `CssComputed` style (`::before`, `::after`) inheriting
+    /// from `base_style`. Returns `None` when no rule styles that pseudo-element.
+    pub fn resolve_pseudo_style(
+        &self,
+        node: *const Node,
+        pe: PseudoElement,
+        base_style: &CssComputed,
+        use_modal: bool,
+    ) -> Option<Arc<CssComputed>> {
+        if node.is_null() {
+            return None;
+        }
+        let resolver = if use_modal {
+            self.modal_resolver.as_ref().or(self.resolver.as_ref())
+        } else {
+            self.resolver.as_ref()
+        }?;
+        if !resolver.has_pseudo_rules() {
+            return None;
+        }
+        let handle = NodeCssHandle(node);
+        resolver.resolve_pseudo(&handle, pe, base_style).map(Arc::new)
     }
 
     /// Resolve a pseudo-element's (e.g. `::backdrop`) background color ARGB for `node`.

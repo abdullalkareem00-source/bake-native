@@ -53,8 +53,8 @@ function Container({ observeOnly = false, children, style, className, testID, na
     if (child.type === Secondary) { secondary = child; Object.assign(b, child.props); }
   });
   const slots = observeOnly ? children : <>
-    <Pane hidden={a.hidden} style={[paneStyle(a.hidden ? null : geometry.primary, true), isOverlapping && !a.hidden ? a.overlayStyle : null]}>{primary}</Pane>
-    <Pane style={[paneStyle(b.hidden ? null : geometry.secondary, false), isOverlapping && !b.hidden ? b.overlayStyle : null]} hidden={!secondaryVisible || b.hidden}>{secondary}</Pane>
+    <Pane hidden={a.hidden} style={[paneStyle(a.hidden ? null : geometry.primary, true, geometry.system), isOverlapping && !a.hidden ? a.overlayStyle : null]}>{primary}</Pane>
+    <Pane style={[paneStyle(b.hidden ? null : geometry.secondary, false, geometry.system), isOverlapping && !b.hidden ? b.overlayStyle : null]} hidden={!secondaryVisible || b.hidden}>{secondary}</Pane>
   </>;
   const content = mobile ?
     <Native style={fill} options={{ mounted, ...payload(options), observeOnly }}

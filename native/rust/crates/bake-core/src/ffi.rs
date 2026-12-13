@@ -810,7 +810,12 @@ pub unsafe extern "C" fn bake_node_first_child(node: *const Node) -> *mut Node {
     if node.is_null() {
         return std::ptr::null_mut();
     }
-    (*node).children.first().copied().unwrap_or(std::ptr::null_mut())
+    (*node)
+        .children
+        .iter()
+        .copied()
+        .find(|&c| !(*c).is_generated())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]
@@ -828,8 +833,16 @@ pub unsafe extern "C" fn bake_node_next_sibling(node: *const Node) -> *mut Node 
         };
         pos = found;
     }
-    parent.walk_index.set(pos + 1);
-    parent.children.get(pos + 1).copied().unwrap_or(std::ptr::null_mut())
+    let mut next_pos = pos + 1;
+    while let Some(&c) = parent.children.get(next_pos) {
+        if !(*c).is_generated() {
+            parent.walk_index.set(next_pos);
+            return c;
+        }
+        next_pos += 1;
+    }
+    parent.walk_index.set(next_pos);
+    std::ptr::null_mut()
 }
 
 #[unsafe(no_mangle)]

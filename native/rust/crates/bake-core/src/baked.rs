@@ -670,22 +670,26 @@ pub fn encode_baked_from_doc(
         }
 
         for &c in &(*node).children {
-            visit(c, my_row, rows, styles, floats, strings, attrs);
+            if !(*c).is_generated() {
+                visit(c, my_row, rows, styles, floats, strings, attrs);
+            }
         }
     }
 
     unsafe {
         if !doc.root.is_null() {
             for &c in &(*doc.root).children {
-                visit(
-                    c,
-                    NO_PARENT,
-                    &mut rows,
-                    &mut styles,
-                    &mut floats,
-                    &mut strings,
-                    &mut attrs,
-                );
+                if !(*c).is_generated() {
+                    visit(
+                        c,
+                        NO_PARENT,
+                        &mut rows,
+                        &mut styles,
+                        &mut floats,
+                        &mut strings,
+                        &mut attrs,
+                    );
+                }
             }
         }
     }

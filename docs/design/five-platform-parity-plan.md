@@ -27,7 +27,14 @@
 4. **7장(Verification Commands)**의 명령으로 빌드 + `parity5` + `a11y` + `pnpm check`를 검증한다.
 5. 완료된 항목을 `[x]`로 바꾸고, 1장 지표 테이블과 8장 Iteration Log에 결과를 기록한다.
 
-### 현재 핸드오프 (Iteration 35, 2026-12-13)
+### 현재 핸드오프 (Iteration 36, 2026-12-13)
+
+`96eec8154` 위에서 두 가지 전 플랫폼 근본 원인을 해소했다:
+1. **`arrangement-view` `1.0.2` 프레임 0 `0×0` 플리커 해소**: `paneStyle()`이 최초 `onLayout` 전(0×0 스냅샷)과 컨테이너 전체를 채우는 단일·오버레이 패인에서 `width: "100%", height: "100%"`를 유지하도록 수정(`foldables.test.ts` 6/6, `check-module-copies.ts` 통과)해 `codex-relay-chat`·`codex-relay-pair` 12/12 셀의 플리커(`226,077 px` macOS / `970,069 px` Android → **`0 px`**)를 완전 제거했다.
+2. **CSS `::before` / `::after` 의사 요소 구현 (`bake-core/src/doc/pseudo.rs`)**: `content: "..."` / `attr(...)` 및 빈 블록/인라인 박스(`GeneratedKind::{Before,After,AnonymousText}`)를 네이티브 5플랫폼 공통으로 생성하되 DOM 순회(`bake_node_first_child`/`next_sibling`), CSS 형제 셀렉터(`:first-child` 등), `.baked` 직렬화, `layout_dump_json`, a11y 트리에는 노출되지 않도록 격리했다(`pseudo_elements` 단위 테스트 통과). macOS `css-c1` 6/6 셀에서 구조 차이가 **0건**으로 해소되고 다크 모드 픽셀 차이가 **`0.004–0.013%`**까지 내려갔다.
+3. 아울러 기존 실패 셀 재검증 결과(macOS **201건 중 93건 신규 `✓ same`**, 누적 `277/385 = 71.9%`, 구조 실패 `140 → 65`; Android Galaxy A18 `40/40` 오류 0, `app-inline` 구조 차이 `15 → 8`, `inbox` `11 → 3`, `tabs`·`navigation`·`norrow-*` 플랫폼 UI 8/8 해소)를 기록했다.
+
+### 이전 핸드오프 (Iteration 35, 2026-12-13)
 
 `InlineRole::Paragraph` 내 인라인 자식(`sub`/`super`/`text-top`/`text-bottom`/`top`/`bottom`/`middle`/`<length>`)의 CSS `vertical-align` 및 빈 `inline-block` 리프(`atomic_inline_leaf`) 기준선 정렬을 구현했다. Blink `InlineBoxState::ComputeShift` 공식과 일치하는 회귀 테스트(`inline_vertical_align_places_sub_super_top_bottom_and_text_top`, `inline_text` 31/31) 및 `bake-core` 전체 단위 테스트를 통과했고, macOS `app-inline-light-phone` `p.ifc.metrics`에서 5종 수직 정렬(`sub`/`super`/`text-top`/`top`/`bottom`)의 Y 오프셋이 모두 Chromium과 sub-pixel 일치(0.00–0.48px)함을 확인했다. (아울러 `p.ifc.metrics`에서 Octane 정적 `#text`와 형제 `<span>` 자식 순서가 뒤섞이는 별도 원인도 포착해 후속 과제로 기록.)
 
@@ -380,6 +387,19 @@ pnpm --filter @bake-native/e2e-tests exec e2e run --config e2e.react-shadcn.conf
 > - **Findings / Blockers**: 새로 발견한 엔진·호스트 이슈
 > - **Next Recommended Task**: `<Task ID>` — 다음 세션이 바로 집을 작업
 > ```
+
+### Iteration 36 — 2026-12-13 — 실패 셀 재검증(+93 macOS 통과), `arrangement-view` 플리커 제거 및 CSS `::before`/`::after` 구현
+
+- **기존 실패 셀 재검증 (`96eec8154` 기준)**:
+  - **macOS `parity5`**: 기존 실패 일반 셀 201건 중 **93건이 `✓ same`으로 신규 통과**(오류 0, `app-starter+mutated` 주입 차이 2/2 검출). 구조/플랫폼 실패 `140 → 65`, 누적 일치율 `184/385 (47.8%) → 277/385 (71.9%)`. 6/6 전원 신규 통과: `app-controls`, `app-engine`, `app-todo`, `images`, `norrow-browse`, `norrow-orders`, `norrow-orders-lost`, `shadcn-dialog`, `showcase`, `showcase-losers`.
+  - **Android 실기기 Galaxy A18 (Android 17, 40/40 실행, 오류 0 · 폰트 폴백 0)**: `react-shadcn-slider` 2/2 신규 PASS(`0.011%`, 플리커 `812 → 0 px`), `codex-relay-editor` 2/2 구조 PASS, `app-inline` `p.ifc.metrics` `vertical-align` 5종 대형 오프셋 해소(구조 차이 `15 → 8`), `inbox` 구조 차이 `11 → 3`, `tabs` 2/2 기준선 PASS 및 `navigation`/`norrow-*` 6/6 헤더 정상 표시 확인.
+- **`arrangement-view` `1.0.2` 프레임 0 빈 스냅샷 플리커 해소**:
+  - `registry/modules/arrangement-view/{layout.portable.ts,index.tsx,index.tsrx,module.json}` 및 `registry/r/arrangement-view/1.0.2.json`, `examples/codex-relay`·`tests/registry-modules` 업그레이드: `paneStyle`이 최초 `onLayout` 전 0×0 및 전체 영역 오버레이 패인에 `100%×100%`를 사용하도록 수정 (`foldables.test.ts` 6/6, `check-module-copies.ts` 통과).
+  - macOS `codex-relay-chat`·`codex-relay-pair` 12/12 셀 플리커 **`226,077 px → 0 px`** 완전 제거 (`desktop` 구조 차이 0, 픽셀 `0.124–0.125%`).
+- **CSS `::before` / `::after` 의사 요소 구현 (`native/rust/crates/bake-core`)**:
+  - `doc/pseudo.rs` 신설 및 `node.rs`, `css_bridge.rs`, `doc.rs`, `doc/commit.rs`, `doc/tree.rs`, `ffi.rs`, `baked.rs`, `doc/layout_dump.rs`, `a11y.rs` 연동: `content: "..."`·`attr(...)` 평가, 빈 블록·인라인 박스 및 접힌 텍스트 리프의 `AnonymousText` 래핑 지원, DOM 순회·CSS 형제 셀렉터·`.baked` 직렬화·레이아웃 덤프·a11y 스냅샷에서 생성 노드 격리.
+  - `tests/pseudo_elements.rs` 추가 및 통과. macOS `css-c1` 6/6 셀에서 **구조 차이 0건** 달성 (`ul.c1-list::after`·`li::before`·`li::after` 픽셀 0 diff, 다크 모드 전체 픽셀 **`0.004–0.013%`**).
+- **다음 A1.6**: `css-c1` 잔여 `text-overflow: ellipsis` / `word-break: break-all` 마무리, `app-rtl-root` RTL 좌측 오버플로우 기준점 정렬, `app-inline` 정적 `#text`·형제 `<span>` 순서 및 Windows Galaxy A18에서 `arrangement-view 1.0.2` + `::before`/`::after` 재검증.
 
 ### Iteration 35 — 2026-12-13 — 인라인 문단 `vertical-align` 구현 및 검증
 

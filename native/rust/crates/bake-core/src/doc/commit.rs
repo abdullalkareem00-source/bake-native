@@ -230,8 +230,17 @@ impl Doc {
                 resolved
             } else {
                 // Full `bake-css` cascade (+ inline `style="..."` attr) + inline numeric override
-                let css_arc = self.css.resolve_node_ex(node, parent_css, use_modal_css);
-                (*node).css_computed = css_arc.clone();
+                let css_arc = match (*node).generated {
+                    Some(crate::node::GeneratedKind::Before | crate::node::GeneratedKind::After) => {
+                        (*node).css_computed.clone()
+                    }
+                    Some(crate::node::GeneratedKind::AnonymousText) => None,
+                    None => {
+                        let resolved = self.css.resolve_node_ex(node, parent_css, use_modal_css);
+                        (*node).css_computed = resolved.clone();
+                        resolved
+                    }
+                };
                 if let Some(css_ref) = css_arc.as_deref() {
                     merge_css_and_inline(
                         (*node).kind,
@@ -649,7 +658,7 @@ impl Doc {
             }
         }
 
-        let dirty_children = ((*node).dirty & DIRTY_CHILDREN) != 0;
+        let mut dirty_children = ((*node).dirty & DIRTY_CHILDREN) != 0;
 
         let my_inherited = (*node).computed.inherited;
         let my_css = match (*node).css_computed.as_deref() {
@@ -660,6 +669,11 @@ impl Doc {
             }
             _ => (*node).css_computed.clone(),
         };
+        if let Some(ref base_css) = my_css {
+            if self.sync_pseudos(node, base_css, use_modal_css) {
+                dirty_children = true;
+            }
+        }
         if (*node).kind == Tag::Svg && (force_inherit || dirty & (DIRTY_CUSTOM | DIRTY_STYLE | DIRTY_INHERIT) != 0) {
             if let Some(custom) = (*node).custom.as_mut() {
                 let styled = custom.payload.as_deref().zip(my_css.as_ref())
