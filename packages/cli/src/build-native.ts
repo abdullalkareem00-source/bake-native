@@ -47,8 +47,22 @@ function prepareBootShell(
 ) {
   let qrlChunkCount = 0;
   if (resumable && !react && split?.rewrittenEntryCode && split.chunkMap) {
+    const chunkByLogical = new Map(split.extraChunks.map((c) => [c.logicalId, c]));
+    const chunkMap = split.chunkMap;
+    const prepareScreen = (chunk: (typeof split.extraChunks)[number], root: any, chunkPrefix?: string) => {
+      const plan = extractOctaneResumablePlan(chunk.code, parseAst, root, { chunkPrefix });
+      if (!plan) return null;
+      const base = `chunks/${chunk.logicalId}-${sha256(plan.resumeCode).slice(0, 8)}`;
+      split.lazyChunkCode?.delete(chunk.hbcRel);
+      chunk.code = plan.resumeCode;
+      chunk.jsRel = base + '.js';
+      chunk.hbcRel = base + '.hbc';
+      chunkMap[chunk.logicalId] = chunk.hbcRel;
+      split.lazyChunkCode?.set(chunk.hbcRel, chunk.code);
+      return plan;
+    };
     if (!declaredScreens && preview?.mockBn?._root) {
-      const qrlPlan = extractOctaneResumablePlan(split.rewrittenEntryCode, parseAst, preview.mockBn._root);
+      const qrlPlan = prepareScreen(chunkByLogical.get('app-main')!, preview.mockBn._root);
       if (qrlPlan) {
         const qc = qrlPlan.chunk;
         split.chunkMap[qc.logicalId] = qc.hbcRel;
@@ -60,7 +74,6 @@ function prepareBootShell(
       }
     } else if (declaredScreens && screenPreviews.size > 0) {
       const routeChunkMap = extractRouteChunkMap(split.rewrittenEntryCode, parseAst);
-      const chunkByLogical = new Map(split.extraChunks.map((c) => [c.logicalId, c]));
       const screenPlans = new Map<string, ReturnType<typeof extractOctaneResumablePlan> & object>();
       for (const s of declaredScreens.entries) {
         if (s.bake === false) continue;
@@ -69,7 +82,7 @@ function prepareBootShell(
         const sp = screenPreviews.get(s.name);
         if (!screenChunk || !sp?.mockBn?._root) continue;
         const slug = s.name.replace(/^\/+|\/+$/g, '').replace(/[^a-zA-Z0-9_-]/g, '_') || 'index';
-        const plan = extractOctaneResumablePlan(screenChunk.code, parseAst, sp.mockBn._root, { chunkPrefix: slug });
+        const plan = prepareScreen(screenChunk, sp.mockBn._root, slug);
         if (plan) screenPlans.set(s.name, plan);
       }
       if (screenPlans.size > 0) {

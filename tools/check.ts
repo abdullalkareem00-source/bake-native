@@ -343,6 +343,8 @@ const STEPS = {
         'run',
         'packages/cli/test/first-screen-bake.test.ts',
         'packages/cli/test/lazy-chunks.test.ts',
+        'packages/cli/test/resumable.test.ts',
+        'packages/cli/test/formatjs-resumable.test.ts',
         'packages/cli/test/vite-config.test.ts',
         'packages/cli/test/native-dev.test.ts',
         '--maxWorkers=2',
@@ -371,11 +373,13 @@ const STEPS = {
     // shadcn components on Radix's native stand-ins (overlays, tabs, menus) driven on the host above.
     ...(process.platform === 'darwin' || process.platform === 'win32'
       ? [
-          step('shadcn controls and encrypted Codex Relay pairing on the headless desktop host', vitest, [
-            'run',
-            'tests/e2e/react-shadcn/gallery.headless.test.ts',
-            'tests/e2e/codex-relay/desktop.headless.test.ts',
-          ]),
+          step(
+            'shadcn controls and encrypted Codex Relay pairing on the headless desktop host',
+            vitest,
+            ['run', 'tests/e2e/react-shadcn/gallery.headless.test.ts', 'tests/e2e/codex-relay/desktop.headless.test.ts'],
+            // Reuse the checker built above. Building it again waits for the concurrent release tests.
+            { env: { BAKE_CSS_LINT: debugBinary('bake-css-lint') } },
+          ),
         ]
       : []),
     step('direct JS/React/Octane/RN & baked adoption tests', vitest, [

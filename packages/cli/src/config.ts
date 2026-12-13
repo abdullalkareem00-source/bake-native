@@ -219,7 +219,7 @@ export interface BakeConfig {
    */
   bake?: boolean;
   /**
-   * Resumable boot shell (`--resumable`): emits an ultra-lightweight `app.hbc` (~2–4 KiB) that
+   * Enabled by default for baked native builds. Set false for immediate startup. Emits a small `app.hbc` that
    * defers evaluating `chunks/app-main-<hash>.hbc` until first interaction (or after `idleMs` ms
    * when `{ idleMs }` is configured so React `useEffect` and warm first-tap latency run after
    * frame 0 settles without blocking boot).

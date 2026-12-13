@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import {
@@ -17,6 +18,9 @@ test.skipIf(!desktopTarget)(
   async () => {
     const bin = hostBinary();
     const dist = buildExample(join(repo, 'examples/codex-relay'), '1280x800');
+    const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'));
+    expect(manifest.resumable).toBe(true);
+    expect(manifest.resumableIdleMs).toBe(50);
     const relay = await startE2eeRelayServer();
     const reply = 'End-to-end encrypted relay session active across all screens.';
     try {
@@ -65,7 +69,8 @@ test.skipIf(!desktopTarget)(
       });
       const tree: Node = JSON.parse(output).a11y;
       expect(find(tree, (node) => node.testId === 'adaptive-panes')?.rect[0]).toBe(336);
-      const message = find(tree, (node) => node.name === reply);
+      // A paragraph exposes its content as the accessibility value.
+      const message = find(tree, (node) => node.role === 'paragraph' && node.value === reply);
       const composer = find(tree, (node) => node.testId === 'composer-input');
       expect(message).toBeDefined();
       expect(message!.rect[1]).toBeGreaterThan(0);

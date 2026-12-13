@@ -74,7 +74,7 @@ export function parseReads(text: unknown): any[] | null {
 /** Hermes / V8 stack lines: `at Name (app.js:12:34)` → { name, line, column }. */
 export function stackFrames(stack: unknown): StackFrame[] {
   const frames: StackFrame[] = [];
-  for (const m of String(stack).matchAll(/at (?:([\w$.<>]+) )?\(?(?:address at )?[^\s()]*?app\.js:(\d+):(\d+)\)?/g)) {
+  for (const m of String(stack).matchAll(/at (?:([\w$.<>-]+) )?\(?(?:address at )?[^\s()]*?(?:app|chunks\/app-main)\.js:(\d+):(\d+)\)?/g)) {
     frames.push({ name: m[1] ?? '', line: Number(m[2]), column: Number(m[3]) });
   }
   return frames;

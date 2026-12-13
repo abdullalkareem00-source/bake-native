@@ -17,6 +17,7 @@ export const desktopTarget = process.platform === 'win32' ? 'windows' : process.
 export interface Node {
   role: string;
   name?: string;
+  value?: string;
   rect: [number, number, number, number];
   focused?: boolean;
   modal?: boolean;

@@ -155,6 +155,8 @@ export function configBuildFields(config: LoadedConfig | null) {
     locales: config?.locales ?? [],
     screens: config?.screens,
     unbaked: config ? !config.bake : false,
+    resumable: config?.resumable.enabled ?? true,
+    resumableIdleMs: config?.resumable.idleMs ?? null,
   };
 }
 
@@ -298,7 +300,7 @@ export interface LoadedConfig {
   screens?: ResolvedScreens;
   /** `bake` (true when not set): whether `bake build --bake` bakes this app's first screen. */
   bake: boolean;
-  /** `resumable` ({ enabled: false, idleMs: null } when not set). */
+  /** `resumable` (enabled by default for baked native builds). */
   resumable: { enabled: boolean; idleMs: number | null };
   /** `registries` ({} when not set). */
   registries: Record<string, string | BakeRegistry>;
@@ -494,7 +496,7 @@ export function validateConfig(
   validateLocales(config.locales, declared, text, fail);
   const screens = validateScreens(config.screens, rootDir, text, fail);
   validateBake(config.bake, text, fail);
-  const resumable = validateResumable(config.resumable, text, fail);
+  const resumable = validateResumable(config.resumable === undefined ? config.bake !== false : config.resumable, text, fail);
   if (config.bake === false && resumable.enabled) {
     fail(
       locate(text, 'resumable') || locate(text, 'bake'),
@@ -1516,13 +1518,13 @@ function validateBake(bake: unknown, text: string, fail: (where: string, what: s
   );
 }
 
-/** `resumable`: boolean or `{ idleMs?: number }` (default disabled). */
+/** `resumable`: boolean or `{ idleMs?: number }`. */
 function validateResumable(
   resumable: unknown,
   text: string,
   fail: (where: string, what: string) => never,
 ): { enabled: boolean; idleMs: number | null } {
-  if (resumable === undefined || resumable === false) return { enabled: false, idleMs: null };
+  if (resumable === false) return { enabled: false, idleMs: null };
   if (resumable === true) return { enabled: true, idleMs: null };
   if (resumable === null || typeof resumable !== 'object' || Array.isArray(resumable)) {
     fail(

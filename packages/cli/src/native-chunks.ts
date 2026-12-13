@@ -9,18 +9,19 @@ export const DEV_FACTORY_HEAD = `(function (require, module, exports, ${DEV_HOT}
 export const DEV_FACTORY_TAIL = '\n})';
 
 export const LAZY_CHUNK_RUNTIME =
-  'globalThis.__bnChunk=(function(){var f={},c={},m={};function r(id){if(c[id])return c[id].exports;if(!f[id]){var p=m[id]||id;if(!globalThis.__bn||typeof globalThis.__bn.evalChunk!=="function")throw new Error("lazy chunk loader unavailable: "+p);globalThis.__bn.evalChunk(p);if(!f[id])throw new Error("chunk did not register: "+id);}var mod=c[id]={exports:{}};f[id](r,mod,mod.exports);return mod.exports;}return{d:function(id,fn){f[id]=fn;},m:function(map){for(var k in map)m[k]=map[k];},r:r,f:f,c:c};})();';
+  'globalThis.__bnChunk=(function(){var f={},c={};function r(id){if(c[id])return c[id].exports;if(!f[id]){var p="chunks/"+id+"-"+__bnChunk.m[id]+".hbc";if(!globalThis.__bn||typeof globalThis.__bn.evalChunk!=="function")throw new Error("lazy chunk loader unavailable: "+p);globalThis.__bn.evalChunk(p);if(!f[id])throw new Error("chunk did not register: "+id);}var mod=c[id]={exports:{}};f[id](r,mod,mod.exports);return mod.exports;}return{d:function(id,fn){f[id]=fn;},r:r,f:f,c:c};})();';
 
 function resumableBootShell(mainLogicalId: string, idleMs: number | null = null): string {
+  // The runtime chains the previous host listener. Restore it before loading the runtime to avoid recursion.
   const hasIdle = typeof idleMs === 'number' && idleMs > 0;
   const idleDecl = hasIdle ? ',it=0' : '';
   const idleClear = hasIdle ? 'if(it){if(typeof clearTimeout==="function")clearTimeout(it);it=0;}' : '';
   const idleSchedule = hasIdle ? `it=typeof setTimeout==="function"?setTimeout(wake,${idleMs}):0;` : '';
   return (
-    `(function(){var w=false${idleDecl};function wake(){if(w)return;w=true;${idleClear}__bnChunk.r(${JSON.stringify(mainLogicalId)});}globalThis.__bnWake=wake;` +
+    `(function(){var ph=globalThis.__bnHostEvent,w=false${idleDecl};function wake(){if(w)return;w=true;${idleClear}globalThis.__bnHostEvent=ph;__bnChunk.r(${JSON.stringify(mainLogicalId)});}globalThis.__bnWake=wake;` +
     `if(globalThis.__bakeBaking||!globalThis.__bn||typeof globalThis.__bn.hasBakedTree!=="function"||!globalThis.__bn.hasBakedTree()){wake();return;}` +
     `var sd=function(k,t,p,e){if(t==="resize"||t==="visualviewport")return 0;wake();return typeof globalThis.__bnDispatch==="function"&&globalThis.__bnDispatch!==sd?globalThis.__bnDispatch(k,t,p,e):0;};` +
-    `var ph=globalThis.__bnHostEvent;var sh=function(n,p){if(n==="__bakeVisibility"||n==="__bakeVisualViewport")return;wake();if(typeof globalThis.__bnHostEvent==="function"&&globalThis.__bnHostEvent!==sh)return globalThis.__bnHostEvent(n,p);if(typeof ph==="function")return ph(n,p);};` +
+    `var sh=function(n,p){if(n==="__bakeVisibility"||n==="__bakeVisualViewport")return;wake();if(typeof globalThis.__bnHostEvent==="function")return globalThis.__bnHostEvent(n,p);};` +
     `globalThis.__bnDispatch=sd;globalThis.__bnHostEvent=sh;${idleSchedule}})();\n//# sourceURL=app.js\n`
   );
 }
@@ -38,8 +39,11 @@ function stableLogicalChunkId(chunk: any, root: string, nameCounts: Map<string, 
   return `${base}-${suffix}`;
 }
 
-function sortedJsonObject(obj: Record<string, string>): string {
-  return JSON.stringify(Object.fromEntries(Object.entries(obj).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
+// Every emitted chunk is chunks/<logicalId>-<hash8>.hbc. Keep only the hashes
+// in the shell and construct a path when that module is actually requested.
+export function chunkManifest(chunkMap: Record<string, string>): string {
+  const hashes = Object.keys(chunkMap).sort().map((id) => [id, chunkMap[id].slice(-12, -4)]);
+  return `__bnChunk.m=${JSON.stringify(Object.fromEntries(hashes))};`;
 }
 
 /**
@@ -242,7 +246,7 @@ export function lazyRouteScreensPlugin(parseAst: (code: string) => any) {
  * Splits Rolldown's native CommonJS output into a deterministic, zero-cascade boot shell (`app.js`)
  * plus content-hashed on-demand lazy chunks (`chunks/<logical>-<hash8>.hbc`).
  * - Every cross-chunk `require(...)` uses a stable logical ID (no hashes inside chunk bodies),
- *   and `app.js` holds the tiny logical -> content-hashed path table (`__bnChunk.m({...})`).
+ *   and `app.js` holds the tiny logical ID -> hash table (`__bnChunk.m`).
  * - Changing one lazy chunk changes ONLY that chunk and `app.hbc` (which updates `hbcIdentity`
  *   so `frame.baked` pairing stays airtight), leaving `app-main` and all sibling chunks 100%
  *   byte-identical for minimal Delta OTA updates.
@@ -341,12 +345,12 @@ export function splitNativeChunks(
     lazyChunkCode.set(mainHbcRel, mainCode);
     js =
       LAZY_CHUNK_RUNTIME +
-      `__bnChunk.m(${sortedJsonObject(chunkMap)});` +
+      chunkManifest(chunkMap) +
       resumableBootShell('app-main', opts.idleMs ?? null);
   } else {
     js =
       LAZY_CHUNK_RUNTIME +
-      `__bnChunk.m(${sortedJsonObject(chunkMap)});` +
+      chunkManifest(chunkMap) +
       '__bnChunk.d("app.js",function(require,module,exports){' +
       rewrittenEntryCode +
       '\n});__bnChunk.r("app.js");\n//# sourceURL=app.js\n';

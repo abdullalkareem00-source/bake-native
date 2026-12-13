@@ -130,6 +130,12 @@ const build = object({
     }),
     false,
   ),
+  noResumable: withDefault(
+    flag('--no-resumable', {
+      description: message`Evaluate the app immediately instead of deferring startup on baked native builds.`,
+    }),
+    false,
+  ),
   resumableIdle: optional(
     option('--resumable-idle', integer({ min: 1, metavar: 'MS' }), {
       description: message`Implies --resumable and schedules an idle pre-wake timer after MS milliseconds (>= 1) so effects and subsequent taps run against a warm runtime.`,
@@ -360,14 +366,11 @@ async function resolveBuildOptions(input: BuildLikeInput) {
   }
 
   const configFields = configBuildFields(config);
-  const resumable =
-    input.command === 'build'
-      ? Boolean(input.resumable || input.resumableIdle !== undefined || config?.resumable.enabled)
-      : Boolean(config?.resumable.enabled);
-  const resumableIdleMs =
-    input.command === 'build' && input.resumableIdle !== undefined
-      ? input.resumableIdle
-      : (config?.resumable.idleMs ?? null);
+  const enable = input.command === 'build' && (input.resumable || input.resumableIdle !== undefined);
+  const disable = input.command === 'build' && input.noResumable;
+  if (enable && disable) throw new Error('--no-resumable conflicts with --resumable and --resumable-idle.');
+  const resumable = !disable && (enable || configFields.resumable);
+  const resumableIdleMs = (input.command === 'build' ? input.resumableIdle : undefined) ?? configFields.resumableIdleMs;
   if (resumable && configFields.unbaked && targets.some((t) => t !== 'web')) {
     throw new Error(
       'Resumable boot (--resumable / resumable in bake.config.ts) requires a baked first screen and conflicts with bake: false.',

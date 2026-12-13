@@ -68,7 +68,7 @@ The same effect replaces the placeholder with a timestamp on every platform. Che
 
 ## Defer app code until interaction [#resumable-boot-shells-and-lazy-hbc-chunks]
 
-Add this option to the existing object in `bake.config.ts`. Keep your renderer and targets.
+Baked native builds defer startup by default. To run effects even without input, add an idle timer to `bake.config.ts`.
 
 ```ts title="bake.config.ts"
 resumable: { idleMs: 50 },
@@ -82,7 +82,7 @@ npx bake build
 ```
 
 Copy the entire output, including `chunks/`, to the host. Relaunch and test both an immediate tap and a delayed tap.
-Compare the result with the same build without `resumable`.
+Compare the result with `npx bake build --no-resumable` for immediate startup.
 
 <Callout type="info" title="When should I use a timer?">
   Use a timer if an effect needs to start even when nobody taps the screen.

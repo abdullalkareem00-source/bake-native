@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +65,10 @@ test('one Bake config supplies Vite plugins, aliases and defines to web and Herm
   const html = readFileSync(join(root, 'dist/web/index.html'), 'utf8');
   assert.match(html, /<meta name="inline-html"/);
   const web = html.match(/src="([^"]+\.js)"/)![1];
-  for (const file of [join(root, 'dist/web', web), join(root, 'dist/ios/app.js')]) {
+  const chunks = join(root, 'dist/ios/chunks');
+  const main = readdirSync(chunks).find((file) => file.startsWith('app-main-') && file.endsWith('.js'));
+  assert.ok(main);
+  for (const file of [join(root, 'dist/web', web), join(chunks, main)]) {
     const code = readFileSync(file, 'utf8');
     assert.match(code, /inline-label/);
     assert.match(code, /after-plugin/);

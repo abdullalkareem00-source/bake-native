@@ -145,15 +145,15 @@ React and Strong Octane require a predictable first screen. Show a placeholder a
 
 ### Deferred startup [#resumable]
 
-Deferred startup requires a baked native build without hot reload. It conflicts with `bake: false` on any target.
+Deferred startup requires a baked native build without hot reload. Enabling it conflicts with `bake: false`.
 
 | Setting | When the main chunk loads |
 | --- | --- |
-| `resumable: false` (default) | Immediately |
-| `resumable: true` | On the first interaction that needs the main chunk. Octane can handle some taps separately. |
+| `resumable: false` | Immediately |
+| `resumable: true` (default) | On the first interaction that needs the main chunk. Octane can handle some taps separately. |
 | `resumable: { idleMs: 50 }` | On the first interaction that needs it or after 50 ms, whichever comes first. Use a positive integer. |
 
-Without a usable snapshot, the main chunk loads immediately.
+Without a snapshot, startup is immediate. Use `idleMs` for effects that need no input.
 
 ## Choose how code builds
 

@@ -386,6 +386,7 @@ function measureArm(
     }
 
     const cliArgs = [bakeCli, 'build', '--root', root, '--target', 'mac', '--json'];
+    if (mode === 'eager' || mode === 'lazy') cliArgs.push('--no-resumable');
     if (mode === 'resumable') cliArgs.push('--resumable');
     if (mode === 'resumable-idle') cliArgs.push('--resumable-idle', '50');
     const buildRes = spawnSync(process.execPath, cliArgs, { encoding: 'utf8', cwd: repo, maxBuffer: 32 * 1024 * 1024 });
@@ -665,6 +666,7 @@ function measureLargeMultiScreenArm(
       writeFileSync(full, content);
     }
     const cliArgs = [bakeCli, 'build', '--root', root, '--target', 'mac', '--json'];
+    if (monolithic) cliArgs.push('--no-resumable');
     if (variant === 'resumable-idle') cliArgs.push('--resumable-idle', '50');
     else if (variant === 'resumable-qrl') cliArgs.push('--resumable');
     const buildRes = spawnSync(process.execPath, cliArgs, {

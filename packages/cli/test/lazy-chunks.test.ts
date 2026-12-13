@@ -121,7 +121,7 @@ test('only a lazy chunk using WebSocket requires a socket-capable host, not fetc
 });
 
 test(
-  'single-chunk apps without dynamic import emit no chunks/ directory (backward compatible)',
+  'resumable: false keeps single-chunk apps in app.hbc',
   { timeout: 60_000 },
   () => {
     const { distDir, manifest } = buildProject({
@@ -138,6 +138,7 @@ export function App() @{
   </div>
 }
 `,
+      'bake.config.ts': "export default { targets: ['mac'], resumable: false };",
     });
     assert.equal(existsSync(join(distDir, 'chunks')), false);
     assert.equal(manifest.chunks, undefined);
@@ -170,7 +171,7 @@ export function App() @{
 `,
     'src/feature-a.js': `export function runA() { return 'Loaded Feature A'; }\n`,
     'src/feature-b.js': `export function runB() { return 'Loaded Feature B'; }\n`,
-  });
+  }, ['--no-resumable']);
 
   const chunksDir = join(distDir, 'chunks');
   assert.equal(existsSync(chunksDir), true, 'chunks/ directory should be emitted');
@@ -197,7 +198,7 @@ export function App() @{
 });
 
 test(
-  '--resumable emits a tiny Qwik-style boot shell (< 4 KiB app.hbc) for Octane and React and wakes on first tap',
+  'baked native builds default to a tiny Qwik-style boot shell (< 4 KiB app.hbc) for Octane and React and wakes on first tap',
   { timeout: 60_000 },
   () => {
     for (const kind of ['octane', 'react'] as const) {
@@ -243,7 +244,7 @@ export function App() {
               'src/feature.js': `export function answer() { return 'Resumed ' + (20 + 22); }\n`,
             };
 
-      const { distDir, manifest } = buildProject(files, ['--resumable']);
+      const { distDir, manifest } = buildProject(files);
       const bootHbcBytes = statSync(join(distDir, 'app.hbc')).size;
       assert.ok(bootHbcBytes < 4096, `${kind} resumable app.hbc should be < 4 KiB, got ${bootHbcBytes}`);
       assert.equal(manifest.resumable, true);
@@ -374,6 +375,55 @@ export function App() @{
     }
   },
 );
+
+test('Octane adopts the tapped state when idle hydration follows a QRL press', { timeout: 60_000 }, () => {
+  const { distDir, manifest } = buildProject({
+    'src/App.tsrx': `import { useState } from 'octane';
+const items = ['Tea', 'Coffee'];
+export function App() @{
+  const [count, setCount] = useState(2);
+  const [status, setStatus] = useState('Ready');
+  <div>
+    <div>@for (const item of items; key item) { <p>{item}</p> }</div>
+    <p>{'Count: ' + count}</p>
+    <p>{status}</p>
+    <button onClick={() => { setCount(0); setStatus(JSON.stringify({ count })); }}>Reset</button>
+  </div>
+}`,
+  }, ['--resumable-idle', '50']);
+  assert.equal(manifest.resumableQrl, 1);
+  if (!existsSync(headlessBin)) return;
+  const run = spawnSync(headlessBin, [
+    '--bundle', join(distDir, 'app.hbc'), '--tap-text', 'Reset', '--post-tap-advance-ms', '100',
+  ], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.match(out.chunksLoaded[0], /^chunks\/qrl-screen-/);
+  assert.match(out.chunksLoaded[1], /^chunks\/app-main-/);
+  assert.deepEqual(out.postTapTexts, ['Tea', 'Coffee', 'Count: 0', '{"count":2}', 'Reset']);
+});
+
+test('a row that captures component state updates with the rest of the screen', { timeout: 60_000 }, () => {
+  const { distDir, manifest } = buildProject({
+    'src/App.tsrx': `import { useState } from 'octane';
+const items = ['Tea', 'Coffee'];
+export function App() @{
+  const [count, setCount] = useState(0);
+  <div>
+    <div>@for (const item of items; key item) { <p>{item + ': ' + count}</p> }</div>
+    <p>{'Count: ' + count}</p>
+    <button onClick={() => setCount(count + 1)}>Increment</button>
+  </div>
+}`,
+  }, ['--resumable']);
+  assert.equal(manifest.resumableQrl, undefined);
+  if (!existsSync(headlessBin)) return;
+  const run = spawnSync(headlessBin, ['--bundle', join(distDir, 'app.hbc'), '--tap-text', 'Increment'], {
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout).postTapTexts, ['Tea: 1', 'Coffee: 1', 'Count: 1', 'Increment']);
+});
 
 test(
   'Phase 2 Octane QRL safely falls back to Phase 1 escalation on structural @if control flow',
@@ -853,9 +903,14 @@ export function HomeScreen() @{
 }
 `,
         'src/screens/Orders.tsrx': `import { useState } from 'octane';
+const items = ['Tea', 'Coffee'];
 export function OrdersScreen() @{
   const [orders, setOrders] = useState(10);
   <div>
+    <p>Basket</p>
+    @for (const item of items; key item) {
+      <div><p>{item}</p></div>
+    }
     <p>{'Orders: ' + orders}</p>
     <button onClick={() => setOrders(orders + 1)}>Bump Orders</button>
   </div>
@@ -915,7 +970,7 @@ export function OrdersScreen() @{
       const ordersOut = JSON.parse(ordersTap.stdout.trim());
       assert.equal(ordersOut.bakedLoaded, true);
       assert.deepEqual(ordersOut.chunksLoaded, [qrlOrdersScreen]);
-      assert.ok(ordersOut.postTapTexts.includes('Orders: 11'), `got ${JSON.stringify(ordersOut.postTapTexts)}`);
+      assert.deepEqual(ordersOut.postTapTexts, ['Basket', 'Tea', 'Coffee', 'Orders: 11', 'Bump Orders']);
 
       // 3. Tap "Go Checkout" on /home -> unhandled setScreenGroup escalates cleanly to wake() and navigates!
       const navTap = spawnSync(headlessBin, ['--bundle', join(distDir, 'app.hbc'), '--tap-text', 'Go Checkout'], {
@@ -973,7 +1028,7 @@ ${component(
   'const router = useRouter(); const focused = useIsFocused(); const id = useRouterState(s => s.current.params.id);',
 )}
 `,
-    });
+    }, ['--no-resumable']);
     const photo = manifest.chunks?.find((path: string) => path.startsWith('chunks/Photo-'));
     assert.ok(photo, 'Photo must be a separate native chunk');
     if (!existsSync(headlessBin)) return;

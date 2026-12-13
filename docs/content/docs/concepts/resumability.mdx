@@ -8,9 +8,10 @@ Painting `frame.baked` eliminates the white screen, but evaluating a monolithic 
 
 <ResumabilityTimelineDiagram />
 
-## Enable resumability
+## Choose when the app starts
 
-Use the same [config](/docs/reference/config#resumable) for React and Octane. Add `resumable` to your existing settings and keep your app ID and targets.
+Baked native builds without hot reload use `resumable: true` by default for React and Octane.
+Set [`resumable: false`](/docs/reference/config#resumable) or pass `--no-resumable` to start the app immediately.
 
 ```ts title="bake.config.ts"
 import { defineConfig } from 'bake-native';
