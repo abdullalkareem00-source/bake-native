@@ -17,8 +17,6 @@
 
   --lp-accent: #ef4c16;
   --lp-accent-text: var(--ss-primary);
-  --lp-hero-primary: color-mix(in srgb, var(--ss-primary) 75%, var(--lp-accent));
-  --lp-hero-primary-hover: var(--ss-primary-700);
   --lp-accent-2: #ff7b47;
   --lp-accent-contrast: #ffffff;
   --lp-accent-hover: #d63e0c;
@@ -90,8 +88,6 @@
 
   --lp-accent: #ff6a33;
   --lp-accent-text: var(--lp-accent-2);
-  --lp-hero-primary: var(--lp-accent);
-  --lp-hero-primary-hover: var(--lp-accent-2);
   --lp-accent-2: #ff9a6c;
   --lp-accent-contrast: #0f0f0f;
   --lp-accent-hover: #ff8252;
@@ -428,26 +424,6 @@
 
 .dark .lp-hero-actions .lp-btn {
   box-shadow: none;
-}
-
-.lp-hero-actions .lp-btn-primary {
-  background: var(--lp-hero-primary);
-  color: var(--lp-accent-contrast);
-}
-
-.lp-hero-actions .lp-btn-primary:hover {
-  background: var(--lp-hero-primary-hover);
-  box-shadow: none;
-}
-
-.lp-hero-actions .lp-btn-inspect {
-  background: var(--lp-accent-soft);
-  border-color: var(--lp-accent-line);
-  color: var(--lp-accent-text);
-}
-
-.lp-hero-actions .lp-btn-inspect:hover {
-  border-color: var(--lp-accent-text);
 }
 
 .lp-hero-cta .lp-btn-secondary:hover {
