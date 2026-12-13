@@ -1,5 +1,6 @@
+import { Platform } from '@bake-native/core';
 import { popScreen, pushScreen, startPostponedEnterTransition } from '@bake-native/screens';
-import { useEffect, useState } from 'octane';
+import { useEffect, useRef, useState } from 'octane';
 import { NativeModuleRegistry } from '@bake-native/octane';
 import coast from './gallery-photos/coast.jpg';
 import forest from './gallery-photos/forest.jpg';
@@ -29,24 +30,50 @@ export function Gallery() @{
     const galleryScreen = NativeModuleRegistry.get('GalleryScreen');
     if (galleryScreen) setScreen({ route: galleryScreen.route, photoId: galleryScreen.photoId });
   }, []);
+  const start = useRef(null);
+  // Android can deliver a click after pointerup when a swipe ends inside the tile.
+  const ignoreClickUntil = useRef(0);
+  const openPhoto = (item) => pushScreen('photo', {
+    template: 'zoom',
+    context: { sourceId: item.id, destinationId: 'expanded-photo', postpone: true },
+    params: { photoId: item.id },
+  });
   const photo = PHOTOS.find((item) => item.id === screen.photoId);
 
   @if (screen.route === 'gallery') {
     <main class="gallery">
       <header class="gallery-heading">
         <div>
-          <h1>Library</h1>
+          @if (Platform.OS !== 'ios') {
+            <h1>Library</h1>
+          }
           <p>{PHOTOS.length + ' Photos'}</p>
         </div>
-        <button class="gallery-button" onClick={() => popScreen()}>Close</button>
+        @if (Platform.OS !== 'ios') {
+          <button class="gallery-button" onClick={() => popScreen()}>Close</button>
+        }
       </header>
       <div class="gallery-grid">
         @for (const item of PHOTOS; key item.id) {
-          <button class="gallery-tile" aria-label={item.title} onClick={() => pushScreen('photo', {
-            template: 'zoom',
-            context: { sourceId: item.id, destinationId: 'expanded-photo', postpone: true },
-            params: { photoId: item.id },
-          })}>
+          <button class="gallery-tile" aria-label={item.title}
+                  onClick={() => {
+                    if (Date.now() >= ignoreClickUntil.current) openPhoto(item);
+                  }}
+                  onPointerDown={(event) => {
+                    ignoreClickUntil.current = 0;
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    start.current = { x: event.clientX, y: event.clientY, pointer: event.pointerId };
+                  }}
+                  onPointerUp={(event) => {
+                    const point = start.current;
+                    if (!point || point.pointer !== event.pointerId) return;
+                    start.current = null;
+                    const dx = point.x - event.clientX;
+                    const dy = Math.abs(point.y - event.clientY);
+                    if (Math.max(Math.abs(dx), dy) > 48) ignoreClickUntil.current = Date.now() + 500;
+                    if (dx > 48 && dx > dy) openPhoto(item);
+                  }}
+                  onPointerCancel={() => { start.current = null; }}>
             <img class="gallery-thumbnail" id={item.id} src={item.source} alt="" />
           </button>
         }
