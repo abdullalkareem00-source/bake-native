@@ -16,7 +16,8 @@
   ],
   "publishConfig": {
     "executableFiles": [
-      "./bin/hermesc"
+      "./bin/hermesc",
+      "./bin/bakenative-app"
     ],
     "access": "public"
   },
