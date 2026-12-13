@@ -41,7 +41,7 @@ jobs:
         run: |
           sha=$(sed -n 's/.*pinnedSHA = "\([0-9a-f]*\)".*/\1/p' tools/build-hermes/Plugins/BuildHermes/plugin.swift)
           test -n "$sha" || { echo "::error::no pinnedSHA in the build-hermes plugin"; exit 1; }
-          echo "key=hermes-$sha-${{ hashFiles('tools/build-hermes/Package.swift', 'tools/build-hermes/Plugins/**') }}-macosx-static-${{ runner.os }}-${{ runner.arch }}" >> "$GITHUB_OUTPUT"
+          echo "key=hermes-$sha-${{ hashFiles('tools/build-hermes/Package.swift', 'tools/build-hermes/Plugins/**') }}-macosx-iphoneos-iphonesimulator-static-${{ runner.os }}-${{ runner.arch }}" >> "$GITHUB_OUTPUT"
       - name: Look up the cache
         id: cache
         uses: actions/cache/restore@v4
@@ -49,14 +49,15 @@ jobs:
           path: native/hermes/artifacts
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
-      - name: Build Hermes (macOS slice, static VM)
+      - name: Build Hermes (static Apple VM)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           swift package --package-path tools/build-hermes --allow-writing-to-package-directory \
-            --allow-writing-to-directory "$PWD" --allow-network-connections all build-hermes --platforms macosx --static
-          for f in native/hermes/artifacts/static/macosx/libhermes.a native/hermes/artifacts/bin/hermesc \
+            --allow-writing-to-directory "$PWD" --allow-network-connections all build-hermes --platforms macosx,iphoneos,iphonesimulator --static
+          # Package.swift detects static Hermes by the device archive.
+          for f in native/hermes/artifacts/static/{macosx,iphoneos,iphonesimulator}/libhermes.a native/hermes/artifacts/bin/hermesc \
                    native/hermes/artifacts/hermesvm.xcframework/macos-arm64; do
-            test -e "$f" || { echo "::error::missing $f (build-hermes --platforms macosx --static)"; exit 1; }
+            test -e "$f" || { echo "::error::missing $f (build-hermes --platforms macosx,iphoneos,iphonesimulator --static)"; exit 1; }
           done
       - name: Save the cache
         if: steps.cache.outputs.cache-hit != 'true'
@@ -71,11 +72,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 90
     env:
-      # tools/check.ts builds the Rust core for the Swift hosts
-      # (native/rust/artifacts/BakeNativeRust.xcframework, tools/build-rust-apple.sh) when it is missing
-      # or the Rust sources changed: the macOS slice is the only one this runner uses, and the
-      # runner's rustup has no iOS targets.
-      BAKE_RUST_SLICES: macos
+      BAKE_RUST_SLICES: macos ios-sim
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 27.2
@@ -95,6 +92,7 @@ jobs:
           path: native/hermes/artifacts
           key: ${{ needs.hermes.outputs.key }}
           fail-on-cache-miss: true
+      - run: rustup target add aarch64-apple-ios-sim
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -130,6 +128,18 @@ jobs:
           packages: 'platforms;android-37.0 build-tools;37.0.0'
       - name: pnpm check
         run: pnpm check
+
+      - name: Apple host tests (iOS Simulator)
+        shell: bash
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -er '
+            [.devices[] | .[] | select(.deviceTypeIdentifier | contains(".iPhone-"))]
+            | sort_by(.state != "Booted") | .[0].udid // error("No available iPhone simulator")')
+          result="$RUNNER_TEMP/BakeNativeKitTests.xcresult"
+          xcodebuild test -scheme BakeNativeKitTests -destination "platform=iOS Simulator,id=$device" -resultBundlePath "$result"
+          # A green build with UIKit compiled out must fail this gate.
+          xcrun xcresulttool get test-results tests --path "$result" |
+            jq -e 'any(.. | objects; .name == "BakeUIKitTests" and .result == "Passed" and (.children | length) > 0)'
 
       - name: Save SwiftPM builds
         if: always() && env.SAVE_CACHES == 'true' && steps.swiftpm.outputs.cache-hit != 'true'
