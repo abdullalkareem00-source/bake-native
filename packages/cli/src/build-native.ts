@@ -31,6 +31,7 @@ import { framePlan, emitFrames, verifyFrames } from './build-frames.ts';
 import { hasInteractiveNode, interactionWakeError } from './interaction-wake.ts';
 import { writeBundleNotices } from './build-notices.ts';
 import { type NativeDevState, devAppModule, devPatch } from './build-hmr.ts';
+import { createNativeHmrGraph, tryIncrementalNativeHmr } from './native-hmr-incremental.ts';
 import { hermescCompile, compileNative } from './build-hermes.ts';
 import {
   PACKAGED_TARGETS,
@@ -138,6 +139,12 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
         ` BAKE_HERMESC or --hermesc to a hermesc built from Hermes ${COMPAT.hermes.commit.slice(0, 12)}.`,
     );
   }
+  // Fast incremental single-module HMR path: when editing app source files without CSS/dep/capability changes,
+  // compile ONLY the changed app file(s) (~20-50ms) instead of rebuilding the entire bundle.
+  if (hmr?.prev?.incremental && !opts.checkOnly) {
+    const incrementalResult = await tryIncrementalNativeHmr(opts, target, tools, hmr.prev);
+    if (incrementalResult) return incrementalResult;
+  }
   const inputs = await buildNativeSources(opts, gen, target, tools);
   const {
     bundle,
@@ -146,6 +153,7 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
     resumable,
     resumableWake,
     css,
+    stylesSources,
     fonts,
     inline,
     lowering,
@@ -154,6 +162,7 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
     calls,
     linkedViews,
     views,
+    viewTags,
     nativeDeps,
     moduleCheck,
     sourceWarnings,
@@ -186,33 +195,6 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
     withDepsFindings(target, () => {
       if (unpinned.length) throw new NativeDepsError(unpinned);
     });
-  const excluded = bakeExcluded(opts);
-  const previews = previewScreens(
-    {
-      root: opts.root,
-      baked: Boolean(opts.bake && !excluded),
-      screens: opts.screens,
-      viewport: opts.viewport,
-      verifyAdoption: opts.verifyAdoption,
-      strictPreview: opts.strictPreview,
-    },
-    target,
-    tools,
-    inputs,
-  );
-  const { declaredScreens } = previews;
-  if (resumable && resumableWake === 'interaction' && opts.bake && !excluded) {
-    const baked = declaredScreens
-      ? declaredScreens.entries
-          .filter((e) => e.bake !== false)
-          .map((e) => [e.name, previews.screenPreviews.get(e.name)] as const)
-      : [['', previews.preview] as const];
-    const err = interactionWakeError(
-      target,
-      baked.filter(([, p]) => p && !hasInteractiveNode(p.mockBn?._root)).map(([name]) => name),
-    );
-    if (err) throw err;
-  }
   // bake check: the last fail-closed check is a packaged app's own native calls against its
   // modules (as below); then no bundle, bytecode or registration.
   const pkg = PACKAGED_TARGETS.includes(target) ? packageConfig(opts.root, support.absent) : null;
@@ -284,39 +266,49 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
   }
   const nativeSigs = () => (pkg ? packageNative(pkg, activeCalls, target) : appNative(specs, activeCalls, target));
   const sources = appSources(chunks, opts.root);
-  if (opts.checkOnly) {
-    failUnpinned();
-    const native = nativeSigs();
-    calledSpecs(specs, appCalls);
-    const warnings = [...moduleCheck.warnings, ...new Set(sourceWarnings)];
-    return {
-      checked: true,
-      jsBytes: Buffer.byteLength(inputs.js),
-      cssBytes: Buffer.byteLength(css),
-      // What the bundle would require of the native shell (manifest.json requires): the OTA
-      // fingerprint (src/fingerprint.ts) hashes this surface without writing a bundle.
-      surface: {
-        ...(intl ? { intl } : {}),
-        modules: runtimeModules,
-        ...moduleRequirements,
-        ...(native ? { native } : {}),
-        views: viewRequires(views, viewList),
-        ...(requiredPermissions.length ? { permissions: requiredPermissions } : {}),
-      },
-      ...(warnings.length ? { warnings } : {}),
-      ...(lowering.dropped?.length && { webOnly: webOnlyReport(lowering.dropped) }),
-    };
-  }
-  // The fonts native registers, in <bundle>/fonts (hashed), listed in the manifest.
-  // Keep Hermes inline debug info in dev bundles (passing `-output-source-map` strips the
-  // bytecode Debug source table, degrading in-app Error.stack frames to opaque bytecode offsets).
+  const sourceTexts = sources.map((abs) => ({ abs, text: readFileSync(abs, 'utf8') }));
+  // `host.emit` is gone: JS -> native goes through a module the screen registers.
+  // Run BEFORE any dev early-patch return so neither incremental nor fallback patches can bypass it.
+  throwErrors(
+    sourceTexts.flatMap(({ abs, text }) =>
+      hostEmitIssues(text).map((i: any) => ({ ...i, file: relative(opts.root, abs) })),
+    ),
+    target,
+  );
   // Production builds emit composed TS/TSX -> HBC sourcemaps into `dist/symbols/<target>/` by default.
   const emitSymbols = !dev && opts.sourcemap !== false;
   const hermes = { hermesc: opts.hermesc, hermescFlags: opts.hermescFlags, sourceMap: emitSymbols };
-  const { css: appCss, fonts: fontFaces, files: fontFiles, sources: fontSources } = fonts.finish(css, outDir);
-  // bake dev: what the running app lacks, when that is less than a bundle.
+  let appCss = '';
+  let fontFaces: any[] = [];
+  let fontFiles: Record<string, string> = {};
+  let fontSources: string[] = [];
+  let fontsFinished = false;
   let devState: NativeDevState | undefined;
-  if (dev) {
+  if (!opts.checkOnly && dev) {
+    // The fonts native registers, in <bundle>/fonts (hashed), listed in the manifest.
+    // Keep Hermes inline debug info in dev bundles (passing `-output-source-map` strips the
+    // bytecode Debug source table, degrading in-app Error.stack frames to opaque bytecode offsets).
+    ({ css: appCss, fonts: fontFaces, files: fontFiles, sources: fontSources } = fonts.finish(css, outDir));
+    fontsFinished = true;
+    // bake dev: check whether a hot CSS/JS patch suffices BEFORE spinning up the Node VM preview.
+    const incremental = createNativeHmrGraph({
+      opts,
+      target,
+      dev,
+      stylesSources,
+      markedCss: inputs.markedCss,
+      hasCascadeLayers: Boolean(lowering.lowered),
+      capabilities: bundle.capabilities,
+      direct: bundle.direct,
+      nativeModuleNames: support.linked,
+      viewTags,
+      customViewWrappers: bundle.jsx?.wrappers ? [...bundle.jsx.wrappers.keys()] : [],
+      hasIntl: Boolean(intl),
+      hasWorkers: (bundle.workerChunks?.length ?? 0) > 0,
+      assetEntries: images.assets,
+      loadedModules: bundle.loadedModules,
+      fontFilesHash: sha256(JSON.stringify(fontFiles)),
+    });
     devState = {
       target,
       modules: new Map(dev.modules.map((m) => [m.id, m.hash])),
@@ -336,6 +328,8 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
         }),
       ),
       dir: outDir,
+      capabilities: bundle.capabilities,
+      incremental,
     };
     const prev = hmr!.prev;
     if (prev && prev.target === target && prev.base === devState.base) {
@@ -365,6 +359,59 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
         warnings: [...warnings, ...compiled.warnings],
       };
     }
+  }
+  const excluded = bakeExcluded(opts);
+  const previews = previewScreens(
+    {
+      root: opts.root,
+      baked: Boolean(opts.bake && !excluded),
+      screens: opts.screens,
+      viewport: opts.viewport,
+      verifyAdoption: opts.verifyAdoption,
+      strictPreview: opts.strictPreview,
+    },
+    target,
+    tools,
+    inputs,
+  );
+  const { declaredScreens } = previews;
+  if (resumable && resumableWake === 'interaction' && opts.bake && !excluded) {
+    const baked = declaredScreens
+      ? declaredScreens.entries
+          .filter((e) => e.bake !== false)
+          .map((e) => [e.name, previews.screenPreviews.get(e.name)] as const)
+      : [['', previews.preview] as const];
+    const err = interactionWakeError(
+      target,
+      baked.filter(([, p]) => p && !hasInteractiveNode(p.mockBn?._root)).map(([name]) => name),
+    );
+    if (err) throw err;
+  }
+  if (opts.checkOnly) {
+    failUnpinned();
+    const native = nativeSigs();
+    calledSpecs(specs, appCalls);
+    const warnings = [...moduleCheck.warnings, ...new Set(sourceWarnings)];
+    return {
+      checked: true,
+      jsBytes: Buffer.byteLength(inputs.js),
+      cssBytes: Buffer.byteLength(css),
+      // What the bundle would require of the native shell (manifest.json requires): the OTA
+      // fingerprint (src/fingerprint.ts) hashes this surface without writing a bundle.
+      surface: {
+        ...(intl ? { intl } : {}),
+        modules: runtimeModules,
+        ...moduleRequirements,
+        ...(native ? { native } : {}),
+        views: viewRequires(views, viewList),
+        ...(requiredPermissions.length ? { permissions: requiredPermissions } : {}),
+      },
+      ...(warnings.length ? { warnings } : {}),
+      ...(lowering.dropped?.length && { webOnly: webOnlyReport(lowering.dropped) }),
+    };
+  }
+  if (!fontsFinished) {
+    ({ css: appCss, fonts: fontFaces, files: fontFiles, sources: fontSources } = fonts.finish(css, outDir));
   }
   const intlLink = intl && (await intlSdk(opts.root, target, intl));
   const { js: shell, qrlChunkCount, extraChunks: splitChunks } = prepareBootShell(inputs, previews, tools);
@@ -461,14 +508,6 @@ export async function buildNative(opts: Record<string, any>, gen: string, target
   // its writer sends, the events it listens to, the CSS properties it declares and, in a packaged
   // app, each native.<Module>.<member> it calls (checked here against the package's modules).
   const style = new Set([...cssProperties(css), ...inline.flatMap((s) => [...cssProperties(s.css)])]);
-  const sourceTexts = sources.map((abs) => ({ abs, text: readFileSync(abs, 'utf8') }));
-  // `host.emit` is gone: JS -> native goes through a module the screen registers.
-  throwErrors(
-    sourceTexts.flatMap(({ abs, text }) =>
-      hostEmitIssues(text).map((i: any) => ({ ...i, file: relative(opts.root, abs) })),
-    ),
-    target,
-  );
   const native = nativeSigs();
   const requires = bundleRequires({
     events: [...events],

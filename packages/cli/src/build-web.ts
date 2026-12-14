@@ -73,11 +73,21 @@ function findingLedger(collectors: { errors: BuildFinding[] }[]) {
       const out: Record<string, any> = { ...plugin };
       for (const name of ['resolveId', 'load', 'transform'] as const) {
         const hook = plugin[name];
-        if (typeof hook !== 'function') continue;
-        out[name] = function (this: any, ...args: any[]) {
-          const key = clean(name === 'resolveId' ? (args[1] ?? args[0]) : name === 'load' ? args[0] : args[1]);
-          return during(key, () => hook.apply(this, args));
-        };
+        if (typeof hook === 'function') {
+          out[name] = function (this: any, ...args: any[]) {
+            const key = clean(name === 'resolveId' ? (args[1] ?? args[0]) : name === 'load' ? args[0] : args[1]);
+            return during(key, () => hook.apply(this, args));
+          };
+        } else if (hook && typeof hook === 'object' && typeof hook.handler === 'function') {
+          const fn = hook.handler;
+          out[name] = {
+            ...hook,
+            handler(this: any, ...args: any[]) {
+              const key = clean(name === 'resolveId' ? (args[1] ?? args[0]) : name === 'load' ? args[0] : args[1]);
+              return during(key, () => fn.apply(this, args));
+            },
+          };
+        }
       }
       return out as T;
     },
@@ -112,7 +122,8 @@ export function webPlugins(
   const jsx = react?.reactChecks(opts.root, 'web', appViews(opts.root));
   const sources = noticeSources(gen);
   // Screen.web.tsx before Screen.tsx (platform-files.ts).
-  const platform = platformFiles(opts.root, 'web');
+  // Disable FS caches on persistent Vite dev servers so created/deleted platform overrides take effect.
+  const platform = platformFiles(opts.root, 'web', { cache: !dev });
   const baseline = dev ? devBaselineLayer(postcss) : null;
   const ledger = dev ? findingLedger([platform, removed, moved, ui, images]) : null;
   const own = <T extends Record<string, any> | null | undefined | false>(plugin: T): T =>
