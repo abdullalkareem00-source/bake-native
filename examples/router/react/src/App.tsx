@@ -1,7 +1,53 @@
 import { useState } from 'react';
 import { Header } from '@bake-native/react/ui';
-import { createRouter, tab, tabs, group, route, RouterProvider, useRouter, useRouterState, useIsFocused, setScreenGroup, type RouteProps } from '@bake-native/react-router';
+import {
+  createRouter,
+  tab,
+  tabs,
+  group,
+  route,
+  RouterProvider,
+  useRouter,
+  useRouterState,
+  useIsFocused,
+  setScreenGroup,
+  type RouteProps,
+  type ScreenTransition,
+} from '@bake-native/react-router';
 import '../../src/styles.css';
+
+interface TransitionPresetItem {
+  readonly id: string;
+  readonly label: string;
+  readonly bg: string;
+  readonly detail: string;
+  readonly transition: ScreenTransition;
+}
+
+const TRANSITION_PRESETS: readonly TransitionPresetItem[] = [
+  { id: 'default', label: 'default', bg: '#0d5c63', detail: 'Platform default push', transition: { template: 'default' } },
+  { id: 'none', label: 'none', bg: '#334155', detail: 'Instant swap without motion', transition: { template: 'none' } },
+  { id: 'fade', label: 'fade', bg: '#4f46e5', detail: 'Cross-fade · 360ms easeInOut', transition: { template: 'fade', context: { duration: 360, easing: 'easeInOut' } } },
+  { id: 'fadeFromBottom', label: 'fadeFromBottom', bg: '#c84b31', detail: '16% rise + fade · 500ms', transition: { template: 'fadeFromBottom', context: { duration: 500, easing: 'emphasizedDecelerate', distance: '16%' } } },
+  { id: 'fadeFromTop', label: 'fadeFromTop', bg: '#b45309', detail: '56dp drop + fade · 500ms', transition: { template: 'fadeFromTop', context: { duration: 500, distance: 56 } } },
+  { id: 'slideFromRight', label: 'slideFromRight', bg: '#1d6f42', detail: 'Conveyor slide right · 450ms', transition: { template: 'slideFromRight', context: { duration: 450, easing: 'standard' } } },
+  { id: 'slideFromLeft', label: 'slideFromLeft', bg: '#0f766e', detail: 'Conveyor slide left · 450ms', transition: { template: 'slideFromLeft', context: { duration: 450, easing: [0.2, 0, 0, 1] } } },
+  { id: 'slideFromBottom', label: 'slideFromBottom', bg: '#7c2d12', detail: 'Bottom sheet slide · 450ms', transition: { template: 'slideFromBottom', context: { duration: 450 } } },
+  { id: 'slideFromTop', label: 'slideFromTop', bg: '#6b21a8', detail: 'Top drop slide · 450ms', transition: { template: 'slideFromTop', context: { duration: 450 } } },
+  { id: 'iosFromRight', label: 'iosFromRight', bg: '#1e3a8a', detail: '30% parallax right · 450ms', transition: { template: 'iosFromRight', context: { duration: 450 } } },
+  { id: 'iosFromLeft', label: 'iosFromLeft', bg: '#9d174d', detail: '30% parallax left · 450ms', transition: { template: 'iosFromLeft', context: { duration: 450 } } },
+];
+
+const STAGE_BG: Record<string, string> = {
+  ...Object.fromEntries(TRANSITION_PRESETS.map((p) => [p.id, p.bg])),
+  'replaced-push': '#047857',
+  'replaced-pop': '#be123c',
+};
+
+const REPLACE_DETAIL: Record<string, string> = {
+  'replaced-push': 'Replaced with push motion',
+  'replaced-pop': 'Replaced with pop motion',
+};
 
 function Trips() {
   const router = useRouter<typeof appRouter>();
@@ -24,6 +70,75 @@ function Trips() {
       <button onClick={back}>Try back</button>
       <p>{backResult}</p>
       <button onClick={() => setScreenGroup('library')}>Browse tabs</button>
+      <button onClick={() => router.push('/transitions')}>Transitions</button>
+    </main>
+  );
+}
+
+function TransitionsLab() {
+  const router = useRouter<typeof appRouter>();
+  const [runs, setRuns] = useState(0);
+  function openPreset(item: TransitionPresetItem) {
+    setRuns((n) => n + 1);
+    router.push('/transition/$preset', {
+      params: { preset: item.id },
+      transition: item.transition,
+    });
+  }
+  return (
+    <main className="lab">
+      <Header title="Transitions" />
+      <div className="lab-header">
+        <h1>Transition templates</h1>
+        <p className="lab-subtitle">{'Built-in stack motion · ' + runs + ' played'}</p>
+      </div>
+      <div className="lab-grid">
+        {TRANSITION_PRESETS.map((item) => (
+          <button key={item.id} onClick={() => openPreset(item)}>
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <button className="lab-back" onClick={() => router.back()}>Back to trips</button>
+    </main>
+  );
+}
+
+function TransitionStage({ route }: RouteProps<'/transition/$preset'>) {
+  const router = useRouter<typeof appRouter>();
+  const preset = route.params.preset;
+  const info = TRANSITION_PRESETS.find((item) => item.id === preset);
+  const bg = STAGE_BG[preset] ?? '#0d5c63';
+  const detail = info ? info.detail : (REPLACE_DETAIL[preset] ?? 'Atomic replace target');
+  return (
+    <main className="stage" style={{ background: bg }}>
+      <Header title={preset} />
+      <div className="stage-card">
+        <p className="stage-eyebrow">{info ? 'Built-in template' : 'Atomic replace'}</p>
+        <h1>{preset}</h1>
+        <p className="stage-detail">{detail}</p>
+      </div>
+      <button
+        onClick={() =>
+          router.replace('/transition/$preset', {
+            params: { preset: 'replaced-push' },
+            transition: { template: 'slideFromRight', replaceAnimation: 'push', context: { duration: 450 } },
+          })
+        }
+      >
+        Replace push
+      </button>
+      <button
+        onClick={() =>
+          router.replace('/transition/$preset', {
+            params: { preset: 'replaced-pop' },
+            transition: { template: 'fadeFromBottom', replaceAnimation: 'pop', context: { duration: 450 } },
+          })
+        }
+      >
+        Replace pop
+      </button>
+      <button onClick={() => router.back()}>Done</button>
     </main>
   );
 }
@@ -133,6 +248,8 @@ const appRouter = createRouter(
     group('traveler', [
       route('/', { component: Trips }),
       route('/city/$id', { component: City, defaultParams: { id: 'Kyoto' }, defaultSearch: { tab: 'guide' } }),
+      route('/transitions', { component: TransitionsLab }),
+      route('/transition/$preset', { component: TransitionStage, defaultParams: { preset: 'default' } }),
     ]),
     group('library', [tabs([
       tab('places', {title:'Places',icon:'home',hideTabBarOn:['/about'],routes:[
