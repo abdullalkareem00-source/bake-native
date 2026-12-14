@@ -320,6 +320,10 @@
 
   function apply(changed, entries, removed) {
     if (txn) throw new Error('bake dev: an update is already being applied');
+    var errSeqBefore =
+      global.__bakeDevOverlay && typeof global.__bakeDevOverlay.errorSeq === 'function'
+        ? global.__bakeDevOverlay.errorSeq()
+        : 0;
     var t = (txn = {
       dirty: new Set(),
       done: new Set(),
@@ -366,6 +370,12 @@
       // Now, not on the refresh runtime's timer: a host may run timers only when it has a frame to draw.
       if (t.refresh && refresh) refresh.performReactRefresh();
     } catch (error) {
+      var isReload = error && typeof error.message === 'string' && error.message.indexOf(RELOAD) >= 0;
+      if (!isReload && typeof global.__bakeReportHmrError === 'function') {
+        try {
+          global.__bakeReportHmrError(error, changed);
+        } catch (_e) {}
+      }
       (t.pruned || []).forEach(function (rec) {
         records.set(rec.id, rec);
       });
@@ -374,6 +384,16 @@
       throw error;
     }
     txn = null;
+    var errSeqAfter =
+      global.__bakeDevOverlay && typeof global.__bakeDevOverlay.errorSeq === 'function'
+        ? global.__bakeDevOverlay.errorSeq()
+        : 0;
+    // Keep any error modal opened during React Fast Refresh (`onUncaughtError` inside `performReactRefresh`).
+    if (errSeqAfter === errSeqBefore && global.__bakeDevOverlay && typeof global.__bakeDevOverlay.hide === 'function') {
+      try {
+        global.__bakeDevOverlay.hide();
+      } catch (_e) {}
+    }
     api.last = { level: t.level, modules: Array.from(t.done) };
     // The host reads the level of the patch it just ran (and clears it) for its `applied` answer.
     global.__bakeHmrLastLevel = t.level;

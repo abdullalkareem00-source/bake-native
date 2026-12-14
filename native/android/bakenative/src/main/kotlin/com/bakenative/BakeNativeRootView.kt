@@ -3321,7 +3321,10 @@ class BakeNativeRootView(context: Context) : ViewGroup(context) {
         devBuild = build
         devClient = BakeDevClient(devHost, devPort, build) { frame ->
             mainHandler.post { applyDevFrame(frame) }
-        }.also { client -> devShown?.let(client::send) }
+        }.also { client ->
+            host.onConsoleLog = { level, text -> client.send(BakeDevProtocol.console(level, text)) }
+            devShown?.let(client::send)
+        }
         return true
     }
 
@@ -3412,6 +3415,7 @@ class BakeNativeRootView(context: Context) : ViewGroup(context) {
                 noteDevShown(if (hermesStarted) "hydrated" else "baked", took)
             }
             is BakeDevFrame.Restart -> {
+                host.onConsoleLog = null
                 client.close()
                 devClient = null
                 hostActivity()?.finishAffinity()
@@ -3483,6 +3487,7 @@ class BakeNativeRootView(context: Context) : ViewGroup(context) {
         mountedInsets = null
         restoreWindowChrome()
         unregisterLifecycleAndImeObservers()
+        host.onConsoleLog = null
         devClient?.close()
         devClient = null
         mainHandler.removeCallbacksAndMessages(null)
