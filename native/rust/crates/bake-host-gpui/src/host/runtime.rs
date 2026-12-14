@@ -25,7 +25,7 @@ use super::callbacks::{
     default_screen_group_store_path, dev_platform_name, gpui_cancel_raf, gpui_cancel_timeout,
     gpui_console_log, gpui_create_custom_view, gpui_create_view, gpui_fetch_cancel,
     gpui_fetch_start, gpui_invoke_module, gpui_load_chunk, gpui_now_ms, gpui_on_commit,
-    gpui_request_raf, gpui_schedule_timeout, gpui_set_screen_group, read_persisted_screen_group,
+    gpui_request_raf, gpui_schedule_timeout, gpui_set_screen_group, gpui_wake_main, read_persisted_screen_group,
 };
 use super::handle::{BundleSource, SharedHostState, WakeSignal};
 use super::text::{
@@ -46,6 +46,7 @@ impl BakeDesktopHost {
         let platform_cstr = CString::new(platform_os_name()).unwrap();
         Self {
             runtime: None,
+            worker_wake_target: None,
             doc,
             state,
             _platform_cstr: platform_cstr,
@@ -413,6 +414,9 @@ impl BakeDesktopHost {
     ) -> Result<(), String> {
         let before = self.state.views_created;
         self.state.bundle_dir = self.bundle_dir.clone();
+        let wake_target = std::sync::Arc::new(self.state.host_handle.clone());
+        let wake_ctx = std::sync::Arc::as_ptr(&wake_target) as *mut c_void;
+        self.worker_wake_target = Some(wake_target);
         let state_ptr: *mut SharedHostState = &mut *self.state;
         let jsi_env = JsiEnvC {
             ctx: state_ptr as *mut c_void,
@@ -429,6 +433,8 @@ impl BakeDesktopHost {
             set_screen_group: Some(gpui_set_screen_group),
             platform_os: self._platform_cstr.as_ptr(),
             load_chunk: Some(gpui_load_chunk),
+            wake_main: Some(gpui_wake_main),
+            wake_ctx,
             ..Default::default()
         };
         let doc_ptr: *mut Doc = &mut *self.doc;

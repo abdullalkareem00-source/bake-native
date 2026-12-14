@@ -855,6 +855,14 @@ class BakeNativeRootView(context: Context) : ViewGroup(context) {
         host.onSettlePromise = { promiseId, ok, value ->
             settlePromise(promiseId, ok, value)
         }
+        host.onDrainWorkerEvents = {
+            val h = nativeHandle
+            if (h != 0L) {
+                if (nativeDrainWorkerEvents(h) > 0 && hermesStarted) {
+                    onAfterNativeMutation()
+                }
+            }
+        }
         host.onKeyboardCommand = { method, args ->
             handleKeyboardModuleCallTyped(method, args)
         }
@@ -1862,6 +1870,8 @@ class BakeNativeRootView(context: Context) : ViewGroup(context) {
         val res = nativeStartHermesAndHydrate(h, hbc, viewportWDp, viewportHDp, density)
         hermesStarted = true
         hermesStarting = false
+        // Drain any worker events queued during initial bundle evaluation before hermesStarted flipped.
+        nativeDrainWorkerEvents(h)
         // Seed visualViewport dedupe baseline from the exact initial viewport passed to Hermes so
         // hydration does not emit a redundant initial resize event.
         lastVvWidthDp = viewportWDp
@@ -3639,6 +3649,7 @@ class BakeNativeRootView(context: Context) : ViewGroup(context) {
     private external fun nativeSetViewIntrinsicSize(handle: Long, view: View, wDp: Float, hDp: Float)
     private external fun nativeDispatchHostEvent(handle: Long, name: String, payload: Any?)
     private external fun nativeSettlePromise(handle: Long, promiseId: Long, ok: Boolean, value: Any?)
+    private external fun nativeDrainWorkerEvents(handle: Long): Int
     private external fun nativeSetGlobal(handle: Long, name: String, value: Any?)
     private external fun nativeEvalScript(handle: Long, code: String, url: String)
     private external fun nativeRootBgArgb(handle: Long): Int
