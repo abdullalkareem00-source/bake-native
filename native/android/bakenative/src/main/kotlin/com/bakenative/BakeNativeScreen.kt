@@ -39,6 +39,8 @@ object BakeNativeScreen {
             entered = { root.sendEvent("BakeNativeScreen.entered", it) },
             templates = templates,
             onPageChanged = root::showScreenHeader,
+            onTabBarHostChanged = root::setTabBarHostView,
+            onBackToFirstTab = root::selectFirstTab,
         )
         root.screenStack = stack
         root.registerModule("BakeNativeScreen", stack::call)
