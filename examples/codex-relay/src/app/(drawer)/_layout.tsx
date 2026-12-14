@@ -36,6 +36,7 @@ function DrawerLayoutContent({ children }: { children?: ReactNode }) {
     hapticMediumImpact();
   }
 
+  const compactDrawerOpen = !usesExpandedDrawer && drawerOpen;
   const compactDrawerWidth = Math.min(COMPACT_DRAWER_WIDTH + insets.left, width);
 
   return (
@@ -49,7 +50,7 @@ function DrawerLayoutContent({ children }: { children?: ReactNode }) {
           },
         ]}
       >
-        {isSidebarVisible ? (
+        {compactDrawerOpen ? null : isSidebarVisible ? (
           <ThreadDrawerContent
             isPermanent
             showResizeHandle
@@ -64,7 +65,7 @@ function DrawerLayoutContent({ children }: { children?: ReactNode }) {
 
       <View style={styles.scene}>{children}</View>
 
-      <Modal transparent visible={!usesExpandedDrawer && drawerOpen} onRequestClose={closeDrawer}>
+      <Modal transparent visible={compactDrawerOpen} onRequestClose={closeDrawer}>
         <View style={styles.compactOverlay}>
           <SafeAreaView
             edges={["top", "left", "bottom"]}

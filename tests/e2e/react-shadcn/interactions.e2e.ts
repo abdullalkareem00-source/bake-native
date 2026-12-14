@@ -284,13 +284,16 @@ test(
     await expect(saved).toBeHidden();
     await expect(created).toBeHidden();
 
-    await show.tap();
+    // Open the persistent Success toast before the 4s Show Toast so slow cloud taps do not outlast
+    // auto-dismiss (both stacking orders are covered in gallery.headless.test.ts).
     await success.tap();
-    await expect(created).toBeVisible();
     await expect(saved).toBeVisible();
+    await show.tap();
+    await expect(created).toBeVisible();
     if (native) expect(await width()).toEqual(single);
     await dismiss.tap();
     await expect(saved).toBeHidden();
+    await expect(created).toBeHidden({ timeout: 10000 });
     await backToIndex(screen, native);
 
     await openComponent(screen, native, 'Switch');
