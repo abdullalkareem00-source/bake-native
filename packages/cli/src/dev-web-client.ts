@@ -4,6 +4,7 @@
 //   3. Shadow-DOM StyleSeed Swiss Diagnostic Ledger (`<bake-error-overlay>`) for syntax, fail-closed,
 //      build, HMR, runtime, and unhandled rejection errors (all dynamic text via textContent — no HTML injection)
 //   4. Optional dev-only runtime preambles contributed by `BakePlugin.configureDevTools()`.
+import { hotUpdateRunsScript, overlayDismissalTable, SERVER_ERROR_CLOSES_AS } from './dev-overlay-dismissal.ts';
 import { SYNTAX_COLORS_DARK, SYNTAX_COLORS_LIGHT } from './devtools/syntax-highlight.ts';
 
 export interface WebDevClientOptions {
@@ -36,6 +37,11 @@ const OVERLAY_TAG = 'bake-error-overlay';
 let build = window.__bakeBuild;
 let overlayTheme = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 let activeOverlayState = null;
+// The kind of error the overlay shows, and the kinds each passing round closes (see dev-overlay-dismissal.ts).
+let overlayKind = null;
+const OVERLAY_CLOSED_BY = ${JSON.stringify(overlayDismissalTable())};
+const SERVER_ERROR_CLOSES_AS = ${JSON.stringify(SERVER_ERROR_CLOSES_AS)};
+const hotUpdateRunsScript = ${hotUpdateRunsScript.toString()};
 let pendingMountListener = null;
 let previousFocusedEl = null;
 
@@ -994,6 +1000,7 @@ function buildOverlayElement(payload) {
 
 function hideErrorOverlay() {
   activeOverlayState = null;
+  overlayKind = null;
   if (pendingMountListener) {
     removeEventListener('DOMContentLoaded', pendingMountListener);
     pendingMountListener = null;
@@ -1005,8 +1012,14 @@ function hideErrorOverlay() {
   previousFocusedEl = null;
 }
 
-function showErrorOverlay(payload) {
+function closeErrorOverlayOn(event) {
+  if (overlayKind && OVERLAY_CLOSED_BY[event].includes(overlayKind)) hideErrorOverlay();
+}
+
+function showErrorOverlay(payload, closesAs) {
   hideErrorOverlay();
+  const kind = closesAs || payload.kind;
+  overlayKind = OVERLAY_CLOSED_BY.script.includes(kind) ? kind : 'runtime';
   const mount = () => {
     pendingMountListener = null;
     previousFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1050,7 +1063,7 @@ addEventListener('keydown', (ev) => {
   }
 });
 
-async function symbolicateAndShow(kind, errorLike) {
+async function symbolicateAndShow(kind, errorLike, closesAs) {
   const err = errorLike instanceof Error ? errorLike : null;
   const message = err ? err.message : String(errorLike ?? 'Unknown error');
   const name = err ? err.name : 'Error';
@@ -1062,11 +1075,11 @@ async function symbolicateAndShow(kind, errorLike) {
       body: JSON.stringify({ kind, name, message, stack, build }),
     });
     if (res.ok) {
-      showErrorOverlay(await res.json());
+      showErrorOverlay(await res.json(), closesAs);
       return;
     }
   } catch {}
-  showErrorOverlay({ kind, title: name + ': ' + message, message, target: 'web', build, frames: [], codeFrame: null });
+  showErrorOverlay({ kind, title: name + ': ' + message, message, target: 'web', build, frames: [], codeFrame: null }, closesAs);
 }
 
 addEventListener('error', (event) => {
@@ -1117,7 +1130,7 @@ if (import.meta.hot) {
     applied = 0;
     released = null;
     clearTimeout(timer);
-    hideErrorOverlay();
+    closeErrorOverlayOn('build');
   });
   import.meta.hot.on('bake:error', (payload) => {
     showErrorOverlay(payload);
@@ -1125,10 +1138,12 @@ if (import.meta.hot) {
   import.meta.hot.on('vite:error', (data) => {
     const err = data?.err;
     if (err) {
-      void symbolicateAndShow('hmr', Object.assign(new Error(err.message || 'HMR Error'), { stack: err.stack || '' }));
+      const error = Object.assign(new Error(err.message || 'HMR Error'), { stack: err.stack || '' });
+      void symbolicateAndShow('hmr', error, SERVER_ERROR_CLOSES_AS);
     }
   });
-  import.meta.hot.on('vite:afterUpdate', () => {
+  import.meta.hot.on('vite:afterUpdate', (data) => {
+    if (data?.updates?.some(hotUpdateRunsScript)) closeErrorOverlayOn('script');
     applied++;
     settle();
   });
