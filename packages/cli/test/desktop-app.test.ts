@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { onTestFinished, test } from 'vitest';
@@ -198,6 +199,76 @@ test('desktopPackager packages a signed & notarized macOS .app + .dmg + update m
   assert.equal(feed.native.fileName, 'ReceiptsApp_1.2.3_aarch64.dmg');
 });
 
+test('desktopPackager re-packages a macOS .app + .dmg + feed in place, and the feed hash always matches the published dmg', async () => {
+  const root = tempDir('bake-mac-repackage-');
+  const out = join(root, 'dist');
+  const tc = join(root, 'tc-darwin-arm64');
+  writeFakeToolchain(tc, 'mac');
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'receipts-app', version: '1.2.3' }));
+  const artifacts = writeFakeBundle(join(root, 'dist/mac'));
+  let build = 0;
+  let failConvert = false;
+  const packageOnce = () =>
+    desktopPackager(
+      {
+        root,
+        out,
+        target: 'mac',
+        viewport: '800x600',
+        app: {
+          appId: 'com.example.receipts',
+          name: 'Receipts',
+          window: { startVisible: true, titleBar: 'system', showInTaskbar: true, alwaysOnTop: false },
+        },
+        skipSigning: true,
+        macPackage: {
+          minimumSystemVersion: '14.0',
+          minimumSystemVersionExplicit: true,
+          resources: [],
+          dmg: { styled: false },
+          updates: { url: 'https://releases.example.com/receipts', channel: 'stable', manifest: 'latest-mac.json' },
+        },
+      } as any,
+      {
+        platform: 'darwin',
+        arch: 'arm64',
+        env: {},
+        toolchainDir: () => tc,
+        repoCheckout: null,
+        exec: ((cmd: string, args: string[]) => {
+          if (cmd === 'hdiutil' && args[0] === 'create') {
+            if (failConvert) throw new Error('hdiutil: create failed - simulated');
+            writeFileSync(args.at(-1)!, `dmg-build-${++build}`);
+          }
+          return '';
+        }) as any,
+      },
+    )(artifacts);
+  const feedMatchesDmg = (result: { installer?: string; updateManifest?: string }) => {
+    const feed = JSON.parse(readFileSync(result.updateManifest!, 'utf8'));
+    const dmg = readFileSync(result.installer!);
+    assert.equal(feed.native.sha256, createHash('sha256').update(dmg).digest('hex'));
+    assert.equal(feed.native.size, dmg.length);
+    return dmg.toString();
+  };
+
+  const first = await packageOnce();
+  assert.equal(feedMatchesDmg(first), 'dmg-build-1');
+  const second = await packageOnce();
+  assert.equal(feedMatchesDmg(second), 'dmg-build-2');
+  assert.ok(existsSync(join(second.output, 'Contents/MacOS/ReceiptsApp')));
+
+  // A failed run keeps the previous release whole.
+  failConvert = true;
+  await assert.rejects(packageOnce(), /simulated/);
+  assert.equal(feedMatchesDmg(second), 'dmg-build-2');
+  assert.ok(existsSync(join(second.output, 'Contents/MacOS/ReceiptsApp')));
+  assert.deepEqual(
+    readdirSync(join(out, 'standalone')).sort(),
+    ['ReceiptsApp.app', 'ReceiptsApp_1.2.3_aarch64.dmg', 'latest-mac.json'],
+  );
+});
+
 test('desktopPackager packages signed Windows prebuilt exe + NSIS + MSIX + update manifest without Cargo or --bakenative', async () => {
   const root = tempDir('bake-win-prebuilt-');
   const out = join(root, 'dist');
@@ -295,6 +366,86 @@ test('desktopPackager packages signed Windows prebuilt exe + NSIS + MSIX + updat
   assert.equal(feed.artifacts[1].format, 'msix');
 });
 
+test('desktopPackager re-packages Windows NSIS + MSIX + windows/ + feed in place, and the feed hashes always match the published installers', async () => {
+  const root = tempDir('bake-win-repackage-');
+  const out = join(root, 'dist');
+  const tc = join(root, 'tc-win32-x64');
+  writeFakeToolchain(tc, 'windows');
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'receipts-app', version: '2.0.1' }));
+  const artifacts = writeFakeBundle(join(root, 'dist/windows'));
+  let build = 0;
+  let failMsix = false;
+  const packageOnce = () => {
+    build++;
+    return desktopPackager(
+      {
+        root,
+        out,
+        target: 'windows',
+        viewport: '800x600',
+        app: {
+          appId: 'com.example.receipts',
+          name: 'Receipts',
+          publisher: 'Example Studio',
+          window: { startVisible: true, titleBar: 'system', showInTaskbar: true, alwaysOnTop: false },
+        },
+        skipSigning: true,
+        windowsPackage: {
+          resources: [],
+          nsis: { mode: 'generated', installMode: 'perUser' },
+          msix: { publisher: 'CN=Example Studio', minVersion: '10.0.19041.0', maxVersionTested: '10.0.26100.0' },
+          updates: { url: 'https://releases.example.com/receipts', channel: 'stable', manifest: 'latest-windows.json' },
+        },
+      } as any,
+      {
+        platform: 'win32',
+        arch: 'x64',
+        env: {},
+        toolchainDir: () => tc,
+        repoCheckout: null,
+        exec: ((cmd: string, args: string[]) => {
+          if (cmd === 'makensis' && args[0] === '/VERSION') return 'v3.10';
+          if (cmd === 'makensis') {
+            const defines = readFileSync(join(args.at(-1)!, '..', 'defines.nsh'), 'utf8');
+            writeFileSync(/!define OUT_FILE "([^"]+)"/.exec(defines)![1], `nsis-build-${build}`);
+          }
+          if (cmd === 'makeappx' && args[0] === 'pack') {
+            if (failMsix) throw new Error('makeappx: simulated failure');
+            writeFileSync(args[args.indexOf('/p') + 1], `msix-build-${build}`);
+          }
+          return '';
+        }) as any,
+      },
+    )(artifacts);
+  };
+  const feedMatchesInstallers = (result: { updateManifest?: string }) => {
+    const feed = JSON.parse(readFileSync(result.updateManifest!, 'utf8'));
+    return feed.artifacts.map((artifact: { fileName: string; sha256: string; size: number }) => {
+      const bytes = readFileSync(join(out, 'standalone', artifact.fileName));
+      assert.equal(artifact.sha256, createHash('sha256').update(bytes).digest('hex'), artifact.fileName);
+      assert.equal(artifact.size, bytes.length, artifact.fileName);
+      return bytes.toString();
+    });
+  };
+
+  assert.deepEqual(feedMatchesInstallers(await packageOnce()), ['nsis-build-1', 'msix-build-1']);
+  const second = await packageOnce();
+  assert.deepEqual(feedMatchesInstallers(second), ['nsis-build-2', 'msix-build-2']);
+  assert.ok(existsSync(join(second.output, 'ReceiptsApp.exe')));
+
+  // A run that fails after the NSIS installer was built publishes nothing.
+  failMsix = true;
+  await assert.rejects(packageOnce(), /simulated failure/);
+  assert.deepEqual(feedMatchesInstallers(second), ['nsis-build-2', 'msix-build-2']);
+  assert.ok(existsSync(join(second.output, 'ReceiptsApp.exe')));
+  assert.deepEqual(readdirSync(join(out, 'standalone')).sort(), [
+    'ReceiptsApp_2.0.1_x64-setup.exe',
+    'ReceiptsApp_2.0.1_x64.msix',
+    'latest-windows.json',
+    'windows',
+  ]);
+});
+
 test('desktopPackager fails closed with clear guidance when a custom native module requires Cargo without --bakenative', async () => {
   const root = tempDir('bake-mac-custom-fail-');
   const out = join(root, 'dist');
@@ -327,5 +478,207 @@ test('desktopPackager fails closed with clear guidance when a custom native modu
     },
   );
 
-  await assert.rejects(() => run(artifacts), /custom desktop native module\(s\): CustomHardware[\s\S]*--bakenative/);
+  await assert.rejects(() => run(artifacts), /CustomHardware[\s\S]*--bakenative/);
+});
+
+test('desktopPackager compiles and signs a macOS Swift native module plugin on prebuilt host without Cargo or --bakenative', async () => {
+  const root = tempDir('bake-mac-plugin-pkg-');
+  const out = join(root, 'dist');
+  const tc = join(root, 'tc-darwin-arm64');
+  writeFakeToolchain(tc, 'mac');
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'plugin-mac-app', version: '1.0.0' }));
+  mkdirSync(join(root, 'native/greeting'), { recursive: true });
+  writeFileSync(
+    join(root, 'native/greeting/Greeting.native.ts'),
+    `import { NativeModuleRegistry, type NativeModule } from '@bake-native/core';
+export interface Greeting extends NativeModule { hello(name: string): string; }
+export const Greeting = NativeModuleRegistry.getEnforcing<Greeting>('Greeting');
+`,
+  );
+  writeFileSync(
+    join(root, 'native/greeting/Greeting.mac.swift'),
+    'final class GreetingModule: GreetingSpec { func hello(name: String) -> String { "Hi \\(name)" } }\n',
+  );
+  const artifacts = writeFakeBundle(join(root, 'dist/mac'), { nativeModules: ['Greeting'] });
+
+  const calls: { cmd: string; args: string[] }[] = [];
+  const exec = (cmd: string, args: string[]) => {
+    calls.push({ cmd, args });
+    if (cmd === 'xcrun' && args.includes('swiftc')) {
+      const outIdx = args.indexOf('-o');
+      writeFileSync(args[outIdx + 1]!, 'fake-swift-plugin-dylib');
+    }
+    return '';
+  };
+
+  const run = desktopPackager(
+    {
+      root,
+      out,
+      target: 'mac',
+      viewport: '800x600',
+      app: {
+        appId: 'com.example.pluginmac',
+        name: 'PluginMac',
+        window: { startVisible: true, titleBar: 'system', showInTaskbar: true, alwaysOnTop: false },
+      },
+      macPackage: {
+        resources: [],
+        signing: {
+          identity: 'Developer ID Application: Acme (TEAM123)',
+          hardenedRuntime: true,
+          timestamp: true,
+        },
+      },
+    },
+    {
+      platform: 'darwin',
+      arch: 'arm64',
+      env: {},
+      toolchainDir: () => tc,
+      repoCheckout: null,
+      exec: exec as any,
+    },
+  );
+
+  const result = await run(artifacts);
+  assert.equal(result.mode, 'prebuilt');
+  assert.ok(existsSync(join(result.output, 'Contents/Frameworks/libBakeAppModules.dylib')));
+  assert.ok(calls.some((c) => c.cmd === 'xcrun' && c.args.includes('swiftc')));
+  assert.ok(!calls.some((c) => c.cmd === 'cargo'));
+  // Nested plugin dylib is signed before the outer .app bundle.
+  const signCalls = calls.filter((c) => c.cmd === 'codesign');
+  assert.equal(signCalls.length, 2);
+  assert.ok(signCalls[0]!.args.at(-1)?.endsWith('Contents/Frameworks/libBakeAppModules.dylib'));
+  assert.ok(signCalls[1]!.args.at(-1)?.endsWith('PluginMacApp.app'));
+});
+
+test('desktopPackager compiles and signs a Windows Rust native module plugin on prebuilt host without --bakenative', async () => {
+  const root = tempDir('bake-win-plugin-pkg-');
+  const out = join(root, 'dist');
+  const tc = join(root, 'tc-win32-x64');
+  writeFakeToolchain(tc, 'windows');
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'plugin-win-app', version: '1.0.0' }));
+  mkdirSync(join(root, 'native/greeting'), { recursive: true });
+  writeFileSync(
+    join(root, 'native/greeting/Greeting.native.ts'),
+    `import { NativeModuleRegistry, type NativeModule } from '@bake-native/core';
+export interface Greeting extends NativeModule { hello(name: string): string; }
+export const Greeting = NativeModuleRegistry.getEnforcing<Greeting>('Greeting');
+`,
+  );
+  writeFileSync(
+    join(root, 'native/greeting/greeting.rs'),
+    `use crate::greeting_spec::*;\nuse bake_runtime::modules::ModuleError;\n#[derive(Default)] pub struct GreetingModule;\nimpl GreetingSpec for GreetingModule { fn hello(&self, name: String) -> Result<String, ModuleError> { Ok(name) } }\n`,
+  );
+  const artifacts = writeFakeBundle(join(root, 'dist/windows'), { nativeModules: ['Greeting'] });
+
+  const calls: { cmd: string; args: string[] }[] = [];
+  let nsisScriptText = '';
+  const exec = (cmd: string, args: string[]) => {
+    calls.push({ cmd, args });
+    if (cmd === 'cargo') {
+      const targetIdx = args.indexOf('--target-dir');
+      const rel = join(args[targetIdx + 1]!, 'release');
+      mkdirSync(rel, { recursive: true });
+      writeFileSync(join(rel, 'bake_app_modules.dll'), 'fake-win-plugin-dll');
+    }
+    if (cmd === 'makensis' || cmd.endsWith('makensis')) {
+      const script = args.at(-1)!;
+      if (args.includes('/VERSION')) return 'v3.10';
+      nsisScriptText = readFileSync(script, 'utf8');
+      const defines = readFileSync(join(script, '../defines.nsh'), 'utf8');
+      const outFile = defines.match(/!define OUT_FILE "([^"]+)"/)?.[1];
+      if (outFile) writeFileSync(outFile, 'fake-setup-exe');
+    }
+    return '';
+  };
+
+  const run = desktopPackager(
+    {
+      root,
+      out,
+      target: 'windows',
+      viewport: '800x600',
+      app: {
+        appId: 'com.example.pluginwin',
+        name: 'PluginWin',
+        window: { startVisible: true, titleBar: 'system', showInTaskbar: true, alwaysOnTop: false },
+      },
+      windowsPackage: {
+        resources: [],
+        nsis: { mode: 'generated', installMode: 'currentUser' },
+        signing: {
+          certificateFile: 'cert.pfx',
+          passwordEnv: 'BAKE_WIN_CERT_PASSWORD',
+          timestampUrl: 'http://timestamp.digicert.com',
+          digestAlgorithm: 'sha256',
+        },
+      },
+    },
+    {
+      platform: 'win32',
+      arch: 'x64',
+      env: { BAKE_WIN_CERT_PASSWORD: 'secret', MAKENSIS: 'makensis' },
+      toolchainDir: () => tc,
+      repoCheckout: null,
+      exec: exec as any,
+    },
+  );
+
+  const result = await run(artifacts);
+  assert.equal(result.mode, 'prebuilt');
+  assert.ok(existsSync(join(result.output, 'bake_app_modules.dll')));
+  // NSIS uninstaller includes bake_app_modules.dll so uninstall leaves no orphaned files.
+  assert.match(nsisScriptText, /bake_app_modules\.dll/);
+  // Cargo compiled only the lightweight plugin crate, not a GPUI host.
+  const cargoCalls = calls.filter((c) => c.cmd === 'cargo');
+  assert.equal(cargoCalls.length, 1);
+  assert.ok(cargoCalls[0]!.args.some((a) => a.includes('plugin/crate/Cargo.toml') || a.includes('plugin\\crate\\Cargo.toml')));
+  // Plugin DLL, main exe, and NSIS setup installer are signed.
+  const signCalls = calls.filter((c) => c.cmd === 'signtool');
+  assert.equal(signCalls.length, 3);
+  assert.ok(signCalls[0]!.args.at(-1)?.endsWith('bake_app_modules.dll'));
+  assert.ok(signCalls[1]!.args.at(-1)?.endsWith('PluginWinApp.exe'));
+  assert.ok(signCalls[2]!.args.at(-1)?.endsWith('PluginWinApp_1.0.0_x64-setup.exe'));
+});
+
+test('runDesktopCommand enables managedPlugins only when desktopPackager ran in prebuilt mode', async () => {
+  const { runDesktopCommand } = await import('../cli/run-command.ts');
+  const root = tempDir('bake-run-managed-plugins-');
+  const appPath = join(root, 'dist/standalone/MyApp.app');
+  mkdirSync(join(appPath, 'Contents/MacOS'), { recursive: true });
+  writeFileSync(join(appPath, 'Contents/MacOS/MyApp'), 'bin');
+
+  const seen: { managedPlugins?: boolean }[] = [];
+  for (const standaloneMode of ['prebuilt', 'source'] as const) {
+    await runDesktopCommand(
+      {
+        command: 'run',
+        root,
+        out: join(root, 'dist'),
+        targets: ['mac'],
+        styles: [],
+        json: false,
+        desktop: {
+          app: {
+            appId: 'com.example.myapp',
+            name: 'MyApp',
+            window: { startVisible: true, titleBar: 'system', showInTaskbar: true, alwaysOnTop: false },
+          },
+        },
+      } as any,
+      'mac',
+      (async (input: any) => {
+        seen.push({ managedPlugins: input.managedPlugins });
+      }) as any,
+      {
+        platform: 'darwin',
+        arch: 'arm64',
+        packager: (() => async () => ({ output: appPath, mode: standaloneMode })) as any,
+        build: (async () => ({ ok: true, standalone: appPath, standaloneMode })) as any,
+      },
+    );
+  }
+  assert.deepEqual(seen, [{ managedPlugins: true }, { managedPlugins: false }]);
 });

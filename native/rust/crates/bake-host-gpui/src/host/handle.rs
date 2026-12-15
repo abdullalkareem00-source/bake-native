@@ -1,6 +1,7 @@
 //! Thread-safe `DesktopHostHandle`, `WakeSignal`, `HostCommand`, `BundleSource`,
 //! `SharedHostState`, and public host result/outcome types.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -368,7 +369,7 @@ pub(super) struct SharedHostState {
     pub(super) single_face_font: bool,
     pub(super) app_fonts: Rc<RefCell<crate::fonts::AppFontRegistry>>,
     pub(super) ellipsis_cmap_glyph: Option<u32>,
-    pub(super) modules: HashMap<&'static str, crate::ModuleDefinition>,
+    pub(super) modules: HashMap<Cow<'static, str>, crate::ModuleDefinition>,
     pub(super) module_handler: Option<DesktopModuleHandler>,
     pub(super) image_picker: ImagePicker,
     pub(super) host_handle: DesktopHostHandle,
@@ -376,6 +377,8 @@ pub(super) struct SharedHostState {
     pub(super) cmd_rx: mpsc::Receiver<HostCommand>,
     pub(super) cmd_pending: Arc<AtomicBool>,
     pub(super) dev_console: Option<mpsc::Sender<HostFrame>>,
+    /// Console lines while no dev server receives them (`BakeDesktopHost::set_console_sink`).
+    pub(super) console_sink: Option<super::ConsoleSink>,
     pub(super) fetch_cancels: Arc<Mutex<HashMap<u32, Arc<AtomicBool>>>>,
     pub(super) stream_cancels: Arc<Mutex<HashMap<u32, Arc<AtomicBool>>>>,
     pub(super) sockets: HashMap<u32, crate::websocket::Socket>,
@@ -418,6 +421,7 @@ impl Default for SharedHostState {
             cmd_rx,
             cmd_pending,
             dev_console: None,
+            console_sink: None,
             fetch_cancels: Arc::new(Mutex::new(HashMap::new())),
             stream_cancels: Arc::new(Mutex::new(HashMap::new())),
             sockets: HashMap::new(),
