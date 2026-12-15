@@ -1,10 +1,15 @@
 import { createContext, createElement as h, useContext, useLayoutEffect, useRef } from 'react';
+import { submitOnKey } from '@bake-native/core/host';
 import { useKeyboardState } from '../components.js';
 
 const PickerContext = createContext(null);
 const align = { start: 'flex-start', center: 'center', end: 'flex-end' };
 const px = (value) => (typeof value === 'number' ? value + 'px' : value);
 const rem = (value) => (typeof value === 'number' ? value / 16 + 'rem' : value);
+// A textStyle that sets only fontSize gets a line 4/3 of that size, as the default label has (15px
+// on a 20px line), not the default's fixed 20px: a large label's box then fits its text, and a Row
+// can line it up with its siblings.
+const lineHeight = (t) => rem(t.lineHeight ?? (t.fontSize != null ? (t.fontSize * 4) / 3 : undefined));
 const common = (p) => ({ hidden: p.hidden, 'data-testid': p.testID, style: p.style });
 const cls = (...names) => names.filter(Boolean).join(' ');
 
@@ -59,7 +64,7 @@ export function Text(p) {
         fontSize: rem(t.fontSize),
         fontWeight: t.fontWeight,
         letterSpacing: px(t.letterSpacing),
-        lineHeight: rem(t.lineHeight),
+        lineHeight: lineHeight(t),
         textAlign: t.textAlign,
         ...(lines > 1 && {
           display: '-webkit-box',
@@ -267,7 +272,7 @@ export function TextInput(p) {
     onKeyDown:
       web && submit
         ? (e) => {
-            if (e.key === 'Enter') submit({ text: e.target.value });
+            submitOnKey(e, (text) => submit({ text }));
           }
         : undefined,
     onSubmit: !web && submit ? (e) => submit({ text: e?.target?.value ?? e?.nativeEvent?.text ?? '' }) : undefined,
