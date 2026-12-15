@@ -6,6 +6,7 @@
 //   4. Optional dev-only runtime preambles contributed by `BakePlugin.configureDevTools()`.
 import { appUnmountedFrom, WEB_APP_ROOT_ID } from './dev-overlay-app-state.ts';
 import { hotUpdateRunsScript, overlayDismissalTable, SERVER_ERROR_CLOSES_AS } from './dev-overlay-dismissal.ts';
+import { renderAgainAfterUpdate } from './dev-render-again.ts';
 import { SYNTAX_COLORS_DARK, SYNTAX_COLORS_LIGHT } from './devtools/syntax-highlight.ts';
 
 export interface WebDevClientOptions {
@@ -1174,8 +1175,40 @@ if (import.meta.hot) {
       void symbolicateAndShow('hmr', error, SERVER_ERROR_CLOSES_AS);
     }
   });
+  // An app a render error unmounted renders again once new JavaScript ran (dev-render-again.ts),
+  // through the generated web entry's \`__bakeRenderApp\`.
+  const renderAgainAfterUpdate = ${renderAgainAfterUpdate.toString()};
+  let crashed = false;
+  addEventListener('error', () => {
+    crashed = true;
+  });
+  addEventListener('unhandledrejection', () => {
+    crashed = true;
+  });
+  const renderAgain = () => {
+    const action = renderAgainAfterUpdate({
+      root: document.getElementById(APP_ROOT_ID),
+      crashedSinceUpdate: crashed,
+      canRender: typeof window.__bakeRenderApp === 'function',
+    });
+    if (action === 'reload') location.reload();
+    else if (action === 'render') {
+      try {
+        window.__bakeRenderApp();
+      } catch (e) {
+        crashed = true;
+        void symbolicateAndShow('runtime', e);
+      }
+    }
+  };
   import.meta.hot.on('vite:afterUpdate', (data) => {
-    if (data?.updates?.some(hotUpdateRunsScript)) closeErrorOverlayOn('script');
+    if (data?.updates?.some(hotUpdateRunsScript)) {
+      closeErrorOverlayOn('script');
+      if (crashed) {
+        crashed = false;
+        setTimeout(() => frames(renderAgain), 40);
+      }
+    }
     applied++;
     settle();
   });
